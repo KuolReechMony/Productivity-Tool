@@ -1,0 +1,59 @@
+# Open questions
+
+Questions about the design go here — from people or from coding agents. **Do not guess on anything that changes data, rules, security or UX; add a question instead**, implement around it if possible, and leave a `// QUESTION(Q-NNN)` comment at the affected code.
+
+## How to add one
+Append a new entry at the end of **Open** using the next free number:
+
+```markdown
+### Q-NNN — <short title>
+- **Raised by:** <name or agent>, <YYYY-MM-DD>
+- **Docs:** <file and section or rule IDs, e.g. 00-core-spec.md T4>
+- **Question:** <what is unclear or conflicting>
+- **Options:** <A / B / …, with trade-offs>
+- **Suggested default:** <what you would do if no answer comes>
+- **Blocking:** yes | no
+```
+When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <date>)`, and update the design doc in the same commit.
+
+## Open
+
+### Q-001 — Feeds: domestic-league matches of Europe-list clubs
+- **Raised by:** design, 2026-12-11
+- **Docs:** 00-core-spec.md 12.2 (Rules per list); 01-ui.md §15 item 2
+- **Question:** The Stitch mocks show Bayern–Dortmund (Bundesliga), Barcelona–Real Sociedad (La Liga) and Inter–AC Milan (Serie A) under EUROPE. The spec only tracks UEFA competitions for the Europe list. Should domestic leagues of Europe-list clubs be tracked too (e.g. `BothListTeams` in Bundesliga/La Liga/Serie A/Ligue 1, which would add derbies such as Bayern–Dortmund or Inter–Milan)?
+- **Options:** A) keep UEFA only (current spec); B) add the top-5 leagues with `BothListTeams` (only matches between two list clubs); C) `AnyListTeam` in those leagues (many more matches and API calls).
+- **Suggested default:** A.
+- **Blocking:** no
+
+### Q-002 — Task productivity baseline when a task is started after its due date
+- **Raised by:** design, 2026-12-11
+- **Docs:** 00-core-spec.md Tasks → Productivity queries (Ratio)
+- **Question:** With `Baseline::StartedAt`, a task started after its due date has `due_at <= base`; the spec counts any completion as a miss. Confirm that's intended (vs falling back to `CreatedAt`).
+- **Suggested default:** keep "miss".
+- **Blocking:** no
+
+### Q-003 — Full-database encryption (SQLCipher)
+- **Raised by:** design, 2026-12-11
+- **Docs:** 00-core-spec.md 13.1; 03-architecture.md §6
+- **Question:** Secrets are encrypted, but task titles, finances, etc. in `termos.db` are readable by anyone with file access. Use SQLCipher (whole-file encryption, key from the login) or rely on disk encryption (LUKS / BitLocker)?
+- **Options:** A) SQLCipher (stronger; DuckDB can no longer attach the file directly, so analytics needs a decrypted copy or an export step); B) rely on OS disk encryption (simpler; recommended on Fedora with LUKS).
+- **Suggested default:** B for v1, revisit later.
+- **Blocking:** no
+
+### Q-004 — Migration tool
+- **Raised by:** design, 2026-12-11
+- **Docs:** 02-db-schema.md §5
+- **Question:** `refinery` vs a small in-house runner.
+- **Suggested default:** in-house runner (≈100 lines; full control over the FK-off/check/on sequence and pre-migration backups).
+- **Blocking:** no
+
+### Q-005 — Keychain vs login password
+- **Raised by:** design, 2026-12-11
+- **Docs:** 00-core-spec.md 11.2 (Encryption at rest) and 13.1 (Key hierarchy)
+- **Question:** 11.2 puts the master key in the OS keychain; 13.1 (added with login) derives it from the password and makes the keychain optional. Confirm 13.1 replaces 11.2's default.
+- **Suggested default:** yes, 13.1 wins; keychain off by default.
+- **Blocking:** no
+
+## Answered
+_None yet._
