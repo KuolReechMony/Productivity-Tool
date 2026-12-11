@@ -463,6 +463,7 @@ fn balance(&self) -> Money; // derived: Σ effect of Live Completed transactions
 - **FA5** `[ALWAYS]` `opening_transaction_ids` has no duplicates. It is empty only while the account has no Completed transactions.
 - **FA6** `[ON_EDIT currency]` allowed only while no transaction touches the account
 - **FA7** `[ALWAYS]` `(title, institute_id)` is UNIQUE
+- **FA8** `[GUARD mark_reviewed()]` the next review date is after today.
 - No business states. A closed account is simply stashed; its history and balance stay intact.
 
 ```rust
@@ -570,6 +571,7 @@ fn remaining(&self) -> Money; // money − spent (+ rolled-in amount)
 - **FB3** `[ALWAYS]` the rollover chain has no cycles; each budget is rolled into by at most one budget
 - **FB4** `[ON_EDIT start/end]` all linked transactions stay inside the new period
 - **FB5** `[ON_EDIT money.currency]` allowed only while no transaction is linked
+- **FB6** `[GUARD try_update()]` an Ended budget cannot be changed.
 - **Derived phase:** `Upcoming` (today < start), `Active`, `Ended` (today > end). The phase is time-driven, so there are no transitions.
 
 ```rust
@@ -611,6 +613,7 @@ struct Subscription<S: SubState> {
 - **SU3** `[ALWAYS]` `money.currency == account.currency`, and `money.amount > 0`
 - **SU4** `[ALWAYS]` `next_billing_date >= started_on`
 - **SU5** `[ON_CREATE]` the account is Active (L4)
+- **SU6** `[GUARD resume(), reactivate()]` the new next billing date is today or later.
 
 | Transition | From | Guard | Effect |
 |---|---|---|---|

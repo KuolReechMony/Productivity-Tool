@@ -35,6 +35,7 @@ macro_rules! join_table {
 
 pub mod error;
 pub mod events;
+pub mod finance;
 pub mod lifecycle;
 pub mod primitives;
 pub mod repo;

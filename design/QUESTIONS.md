@@ -55,5 +55,13 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Suggested default:** yes, 13.1 wins; keychain off by default.
 - **Blocking:** no
 
+### Q-006 — Opening balance of a debt account
+- **Raised by:** Claude (finance module), 2026-12-11
+- **Docs:** 00-core-spec.md 3.2 `try_record_opening_balance`
+- **Question:** The spec says the opening balance of a Loan/CreditCard is "a Transfer", but a Transfer needs two accounts (FT2) and there is no source account for an existing debt.
+- **Options:** A) an Expense out of the debt account (balance shows the debt as negative); B) a Transfer from a system "Opening balances" equity account; C) allow an opening Transfer with one side empty.
+- **Suggested default:** A (implemented).
+- **Blocking:** no
+
 ## Answered
 _None yet._

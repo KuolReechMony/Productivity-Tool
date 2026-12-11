@@ -4,7 +4,9 @@
 //! system clock (all time comes from [`time::Clock`]). Every rule is identified by its
 //! spec ID in errors ([`rules::DomainError`]).
 
+pub mod enums;
 pub mod events;
+pub mod finance;
 pub mod ids;
 pub mod meta;
 pub mod primitives;
