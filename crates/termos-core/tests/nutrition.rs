@@ -82,5 +82,5 @@ fn scaling_is_view_only() {
     assert_eq!(r.servings, 2);
     c.advance(1.minute());
     let r2 = r.clone().try_update_meta(&c, s("Crepes"), s("thin"), 5, 10, 3).unwrap();
-    assert_eq!(r2.meta.updated_at, jiff::Timestamp::from(r2.meta.updated_at));
+    assert_eq!(r2.meta.updated_at, termos_core::Clock::now(&c));
 }
