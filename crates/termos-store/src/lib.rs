@@ -33,6 +33,7 @@ macro_rules! join_table {
     };
 }
 
+pub mod checklists;
 pub mod error;
 pub mod events;
 pub mod finance;
