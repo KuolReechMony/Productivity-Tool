@@ -4,7 +4,37 @@
 //! macros; `build.rs` builds a scratch database from `migrations/` and points
 //! `DATABASE_URL` at it, so the macros always check against the current schema.
 
+/// Generates insert/delete/select helpers for one `Vec<Ref<_>>` join table. The SQL is
+/// passed as literals so `sqlx::query!` still checks it at compile time.
+macro_rules! join_table {
+    ($ins:ident, $del:ident, $sel:ident, $insert:literal, $delete:literal, $select:literal) => {
+        pub(crate) async fn $ins(
+            conn: &mut sqlx::SqliteConnection,
+            owner: termos_core::Id,
+            ids: &[termos_core::Id],
+        ) -> $crate::StoreResult<()> {
+            for (pos, id) in ids.iter().enumerate() {
+                let pos = pos as i64;
+                sqlx::query!($insert, owner.0, id.0, pos).execute(&mut *conn).await?;
+            }
+            Ok(())
+        }
+        pub(crate) async fn $del(conn: &mut sqlx::SqliteConnection, owner: termos_core::Id) -> $crate::StoreResult<()> {
+            sqlx::query!($delete, owner.0).execute(&mut *conn).await?;
+            Ok(())
+        }
+        pub(crate) async fn $sel(
+            conn: &mut sqlx::SqliteConnection,
+            owner: termos_core::Id,
+        ) -> $crate::StoreResult<Vec<termos_core::Id>> {
+            let rows = sqlx::query_scalar!($select, owner.0).fetch_all(&mut *conn).await?;
+            Ok(rows.into_iter().map(termos_core::Id).collect())
+        }
+    };
+}
+
 pub mod error;
+pub mod events;
 pub mod lifecycle;
 pub mod primitives;
 pub mod repo;

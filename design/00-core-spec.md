@@ -370,6 +370,8 @@ fn end_at(&self)   -> Timestamp { instant(self.end, self.tz) }
 - **E2** `[ALWAYS]` `attended ⇒ end_at() <= now && status == Planned`
 - **E3** `[ALWAYS]` `cancelled_at.is_some() ⇔ status == Cancelled`
 - **E4** `[ON_CREATE]` `status == Planned && attended == false`
+- **E5** `[GUARD cancel(), reinstate()]` only while `now < end_at()`.
+- **E6** `[GUARD cancel(), reschedule()]` the event is not attended.
 
 **Derived phase** (Planned only): `Upcoming` (now < start_at), `Ongoing` (start_at <= now < end_at), `Past` (end_at <= now).
 **Derived** `missed() = status == Planned && !attended && end_at() <= now`

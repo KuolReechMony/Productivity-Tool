@@ -19,28 +19,6 @@ use crate::store::WriteTx;
 
 const T: &str = "tasks";
 
-/// Generates insert/delete/select helpers for one `Vec<Ref<_>>` join table. The SQL is
-/// passed as literals so `sqlx::query!` still checks it at compile time.
-macro_rules! join_table {
-    ($ins:ident, $del:ident, $sel:ident, $insert:literal, $delete:literal, $select:literal) => {
-        async fn $ins(conn: &mut SqliteConnection, owner: Id, ids: &[Id]) -> StoreResult<()> {
-            for (pos, id) in ids.iter().enumerate() {
-                let pos = pos as i64;
-                sqlx::query!($insert, owner.0, id.0, pos).execute(&mut *conn).await?;
-            }
-            Ok(())
-        }
-        async fn $del(conn: &mut SqliteConnection, owner: Id) -> StoreResult<()> {
-            sqlx::query!($delete, owner.0).execute(&mut *conn).await?;
-            Ok(())
-        }
-        async fn $sel(conn: &mut SqliteConnection, owner: Id) -> StoreResult<Vec<Id>> {
-            let rows = sqlx::query_scalar!($select, owner.0).fetch_all(&mut *conn).await?;
-            Ok(rows.into_iter().map(Id).collect())
-        }
-    };
-}
-
 join_table!(
     ins_deps,
     del_deps,
