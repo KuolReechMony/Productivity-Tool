@@ -39,7 +39,7 @@ termos-app ─► termos-tui ─► termos-core
 | Decimals, currency | `rust_decimal`, `iso_currency` |
 | Availability | `opening-hours` |
 | URLs, email, phone | `url`, `email_address`, `phonenumber` |
-| SQLite | `rusqlite` (bundled, features: `bundled`, `serde_json`, `uuid`) |
+| SQLite | `sqlx` (sqlite, runtime-tokio, macros, migrate, uuid, json) — **compile-time checked queries** with `sqlx::query!` |
 | DuckDB | `duckdb` (bundled) |
 | TUI | `ratatui`, `crossterm`, `tui-textarea` (command-line editing only) |
 | QR in terminal | `qrcode` (rendered with half-block chars) |
@@ -66,7 +66,11 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: &'static s
 - **Change records:** each method returns `(new_value, Vec<Change>)` where `Change { action, before, after }` holds the changed fields; the store writes them to `change_log`.
 
 ## 4. Store layer (`termos-store`)
-- `Store::write(|tx| { … })` — the only way to write. Opens a `BEGIN IMMEDIATE` transaction, gives the closure typed repositories, appends change-log rows, commits. Errors roll back everything.
+- **sqlx with compile-time checked queries.** `build.rs` applies `migrations/` to a scratch database in `OUT_DIR` and sets `DATABASE_URL` for the crate, so every `sqlx::query!` is checked against the current schema at build time (a typo in a column name is a compile error). `SQLX_OFFLINE=true` skips this for builds that must not touch the filesystem.
+- `Store::write().await` returns a `WriteTx` — the only way to write. Repositories implement the `Repo` trait (`insert`, `update`, `get`); `tx.create(&v)` / `tx.save(action, &before, &after)` write the row **and** one change-log row with only the changed fields; `tx.commit()` commits; dropping the `WriteTx` rolls back.
+- Writes use a pool with **one** connection (serialised writer); reads use a separate read-only pool (`query_only`).
+- **Exception to compile-time checking:** the generic lifecycle operations (trash/restore/purge checks, L4–L7) build SQL from table and column names read from the schema itself (`PRAGMA foreign_key_list`), never from user input, so they use runtime queries. They are exercised for every table by tests.
+- DB constraint failures are mapped back to rule IDs: CHECK constraints are named `CONSTRAINT <RULE>[_suffix]`, unique indexes are named after the rule, triggers `RAISE(ABORT, '<RULE>: …')`.
 - Repositories per record type: `get`, `list(query)`, `insert`, `update`, plus lifecycle `archive/unarchive/trash/restore/purge` implementing L3–L9 generically from a per-table **reference map** (which tables hold required / optional / vec refs to it), generated from the schema at build time and checked by a test against `PRAGMA foreign_key_list`.
 - `purge` sets `_purge_guard.active = 1`, deletes change-log rows for the record (CH3), inserts a tombstone, applies module rules (FT10, series `skipped` on instance purge), deletes the row, resets the guard.
 - Reads use a pool of read-only connections; list queries are paged (`LIMIT/OFFSET` on indexed sort keys, keyset pagination for change_log).
@@ -76,7 +80,7 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: &'static s
 ```
 main thread: UI loop (crossterm events + 50 ms tick) ── draws ratatui frames
 tokio runtime (2 workers): FetchJob scheduler, HTTP, feed sync, DuckDB queries
-writer: a dedicated thread owning the write connection; receives commands over a channel
+writer: a single-connection sqlx pool; write commands are serialised through it
 ```
 - The UI never blocks on I/O: actions send a command (`WriteCmd`, `QueryCmd`) and render the result when the reply message arrives. Long operations show the status-line spinner.
 - **App events** (`AppEvent::DataChanged { record_type, seq }`) invalidate cached list pages; the change-log `seq` is the cache version.

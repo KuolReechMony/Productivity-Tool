@@ -22,7 +22,14 @@ PRAGMA trusted_schema = OFF;
 PRAGMA secure_delete = ON;      -- overwrite deleted content (credentials, purged records)
 PRAGMA recursive_triggers = OFF;
 ```
-The app uses **one writer connection** (all writes serialised through the store) and a small pool of read-only connections (`PRAGMA query_only = ON`).
+The app uses **one writer connection** (all writes serialised through the store) and a small pool of read-only connections (`PRAGMA query_only = ON`). Access is through `sqlx` with compile-time checked queries (`03-architecture.md` §4).
+
+### 2.1 Naming constraints after rules
+So database errors can be reported with the rule they enforce:
+- CHECK constraints are named `CONSTRAINT <RULE> CHECK (…)`, with `_a`, `_b`, … when one rule needs several (`CONSTRAINT L2_b CHECK (…)`). Purely technical checks (encodings) stay unnamed.
+- Unique indexes are named after the rule (`CREATE UNIQUE INDEX TG1 ON tags (lower(name))`).
+- Triggers abort with `RAISE(ABORT, '<RULE>: message')`.
+The DDL below shows rule IDs as trailing comments for readability; the migrations use the named form.
 
 ## 3. Conventions
 
@@ -650,7 +657,7 @@ CREATE TABLE purged_tombstones (record_type TEXT NOT NULL, record_id BLOB NOT NU
 CREATE TABLE ui_view_log (at INTEGER NOT NULL, session_id BLOB, module TEXT NOT NULL, view TEXT NOT NULL,
   record_type TEXT, record_id BLOB) STRICT;          -- "fetched but never opened" insight (11.3); kept 365 days
 ```
-- `before`/`after` hold **changed fields only**, encoded with the same text encodings as the columns (so DuckDB can parse them uniformly). Secrets never appear (CD4): credential entries carry `fingerprint` only.
+- `before`/`after` hold **changed fields only** (header fields flattened to the top level), as the serde JSON of the core types: timestamps RFC 3339, decimals as strings, ids as UUID strings. Secrets never appear (CD4): credential entries carry `fingerprint` only.
 - `log_cooked` and other "log-only" actions insert a change-log row with no record update.
 
 ## 5. Migrations

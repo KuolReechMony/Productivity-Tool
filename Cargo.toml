@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/termos-core", "crates/termos-store", "xtask"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+rust-version = "1.90"
+
+[workspace.dependencies]
+jiff = { version = "0.2", features = ["serde"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+rust_decimal = { version = "1", features = ["serde-str"] }
+iso_currency = { version = "0.5", features = ["with-serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = { version = "2", features = ["serde"] }
+email_address = "0.2"
+opening-hours-syntax = "2"
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "uuid", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+termos-core = { path = "crates/termos-core" }
+
+
+[profile.dev.package.sqlx-macros]
+opt-level = 3

@@ -1,0 +1,17 @@
+//! TermOS domain model.
+//!
+//! Implements `design/00-core-spec.md`. This crate does no I/O and never reads the
+//! system clock (all time comes from [`time::Clock`]). Every rule is identified by its
+//! spec ID in errors ([`rules::DomainError`]).
+
+pub mod ids;
+pub mod meta;
+pub mod primitives;
+pub mod rules;
+pub mod time;
+pub mod types;
+
+pub use ids::{Id, Ref};
+pub use meta::{LifecycleState, Meta, Record};
+pub use rules::{DomainError, DomainResult, RuleId, Violation};
+pub use time::Clock;
