@@ -15,6 +15,7 @@ pub mod rules;
 pub mod tasks;
 pub mod time;
 pub mod types;
+pub mod wikis;
 
 pub use ids::{Id, Ref};
 pub use meta::{LifecycleState, Meta, Record};

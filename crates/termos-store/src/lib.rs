@@ -42,6 +42,7 @@ pub mod primitives;
 pub mod repo;
 pub mod store;
 pub mod tasks;
+pub mod wikis;
 
 pub use error::{StoreError, StoreResult};
 pub use repo::Repo;

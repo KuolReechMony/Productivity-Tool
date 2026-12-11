@@ -875,7 +875,7 @@ impl Recipe {
 struct Wiki {
     meta: Meta,
     title: NonEmptyString,
-    notes: NonEmptyString,
+    notes: Markdown,                 // non-empty; kept as written (01-ui.md renders it)
     resources: Vec<Ref<Resource>>,
     tags: Vec<Ref<Tag>>,
 }
