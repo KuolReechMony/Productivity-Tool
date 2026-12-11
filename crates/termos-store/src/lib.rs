@@ -9,6 +9,7 @@ pub mod lifecycle;
 pub mod primitives;
 pub mod repo;
 pub mod store;
+pub mod tasks;
 
 pub use error::{StoreError, StoreResult};
 pub use repo::Repo;

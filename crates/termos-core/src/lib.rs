@@ -8,6 +8,7 @@ pub mod ids;
 pub mod meta;
 pub mod primitives;
 pub mod rules;
+pub mod tasks;
 pub mod time;
 pub mod types;
 

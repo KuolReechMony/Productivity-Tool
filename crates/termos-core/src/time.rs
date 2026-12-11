@@ -99,3 +99,21 @@ impl Clock for FakeClock {
         Id::deterministic(self.now(), n)
     }
 }
+
+/// A [`Span`] that can be compared field by field (jiff's `Span` has no `PartialEq`,
+/// because `1h` and `60m` are different spans with equal length). Stored as ISO 8601.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct SpanVal(pub Span);
+
+impl PartialEq for SpanVal {
+    fn eq(&self, o: &Self) -> bool {
+        self.0.fieldwise() == o.0.fieldwise()
+    }
+}
+impl Eq for SpanVal {}
+impl From<Span> for SpanVal {
+    fn from(s: Span) -> Self {
+        Self(s)
+    }
+}

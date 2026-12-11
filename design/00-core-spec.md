@@ -235,6 +235,8 @@ fn due_at(&self) -> Timestamp { instant(self.due_date, self.tz) }
 - **T10** `[ALWAYS]` `assignment_id == Some(a) ⇒ course_id == Some(a.course_id)`
 - **T11** `[ALWAYS]` `available_from.map_or(true, |a| a < due_date)`
 - **T12** `[GUARD start()]` `available_from.map_or(true, |a| instant(a, tz) <= now)`. Starting before the available date is rejected.
+- **T13** `[GUARD start()]` every `depends_on` task is Done or Cancelled.
+- **T14** `[ALWAYS]` `estimate.map_or(true, |e| e > 0)` (a positive span).
 - **Derived phase** (Todo only): `NotYetAvailable` (now < available_from), `Available`
 - **T9** `[ON_CREATE via reopen]` the new `due_date` must be in the future (`due_at() > now`); T3 applies to the new `review_date`.
 
@@ -251,7 +253,7 @@ fn due_at(&self) -> Timestamp { instant(self.due_date, self.tz) }
 
 | Transition | From | Guard | Effect |
 |---|---|---|---|
-| `start()` | Todo | now >= `available_from` (T12); every `depends_on` task is Done or Cancelled | `started_at = now` |
+| `start()` | Todo | now >= `available_from` (T12); every `depends_on` task is Done or Cancelled (T13) | `started_at = now` |
 | `wait(reason)` | InProgress | — | `waiting_on = Some(reason)` |
 | `resume()` | Waiting | — | `waiting_on = None` |
 | `complete()` | InProgress, Waiting | — | `completed_at = now`, `waiting_on = None` |
