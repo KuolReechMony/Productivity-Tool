@@ -9,6 +9,7 @@ pub mod events;
 pub mod finance;
 pub mod ids;
 pub mod meta;
+pub mod nutrition;
 pub mod primitives;
 pub mod rules;
 pub mod tasks;

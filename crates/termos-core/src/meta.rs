@@ -132,3 +132,18 @@ pub trait Record {
     fn meta(&self) -> &Meta;
     fn meta_mut(&mut self) -> &mut Meta;
 }
+
+/// Runs `f` on an Active record, bumps `updated_at` (**L9**) and re-validates.
+/// Shared by record types without typestates.
+pub fn edit_record<T: Record>(
+    mut v: T,
+    clock: &dyn crate::time::Clock,
+    validate: impl Fn(&T, &dyn crate::time::Clock) -> crate::rules::DomainResult<()>,
+    f: impl FnOnce(&mut T) -> crate::rules::DomainResult<()>,
+) -> crate::rules::DomainResult<T> {
+    v.meta().ensure_active()?;
+    f(&mut v)?;
+    v.meta_mut().touch(clock);
+    validate(&v, clock)?;
+    Ok(v)
+}

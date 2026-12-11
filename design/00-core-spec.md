@@ -850,6 +850,7 @@ struct Recipe {
 - **RE1** `[ALWAYS]` `servings >= 1`; `ingredients` and `instructions` are non-empty
 - **RE2** `[ALWAYS]` `title.to_lowercase()` is UNIQUE
 - **RE3** `[ALWAYS]` no two ingredients have the same `name.to_lowercase()`
+- **RE4** `[GUARD log_cooked()]` the cooked time is not in the future; servings ≥ 1.
 - No states.
 
 ```rust

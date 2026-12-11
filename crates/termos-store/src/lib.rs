@@ -37,6 +37,7 @@ pub mod error;
 pub mod events;
 pub mod finance;
 pub mod lifecycle;
+pub mod nutrition;
 pub mod primitives;
 pub mod repo;
 pub mod store;
