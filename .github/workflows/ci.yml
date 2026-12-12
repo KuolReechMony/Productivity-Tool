@@ -2,9 +2,29 @@ name: ci
 on:
   push:
   pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Smaller target dir => smaller, faster cache uploads/restores; keeps file:line in backtraces.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
+  # Formatting needs no build, so it runs on its own. A formatting slip then no longer
+  # fails the build job before it can save the cargo cache.
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
   test:
     strategy:
+      # Let every OS finish (and save its cache) even if another one fails.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -12,9 +32,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
+        with:
+          # One cache per OS, shared by every branch: branches restore main's cache and
+          # only main writes it, so feature branches can't evict it from the 10 GB quota.
+          shared-key: ${{ matrix.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo xtask rule-coverage
