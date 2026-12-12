@@ -39,7 +39,18 @@ fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
 
 async fn write_joins(conn: &mut SqliteConnection, v: &EventData) -> StoreResult<()> {
     ins_res(conn, v.meta.id, &ids(&v.resources)).await?;
-    ins_tags(conn, v.meta.id, &ids(&v.tags)).await
+    ins_tags(conn, v.meta.id, &ids(&v.tags)).await?;
+    let (sid, occ, det) = crate::recurrence::link_cols(&v.series);
+    sqlx::query!(
+        "UPDATE events SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+        sid,
+        occ,
+        det,
+        v.meta.id.0
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 impl Repo for EventData {
@@ -113,7 +124,14 @@ impl Repo for EventData {
         .fetch_optional(&mut *conn)
         .await?;
         let Some(r) = r else { return Ok(None) };
+        let link = sqlx::query!(
+            r#"SELECT series_id as "s: uuid::Uuid", series_occurrence, series_detached as "d: bool" FROM events WHERE id = ?"#,
+            id.0
+        )
+        .fetch_one(&mut *conn)
+        .await?;
         Ok(Some(EventData {
+            series: crate::recurrence::link_from("events", link.s, link.series_occurrence, link.d)?,
             meta: MetaRow {
                 id: r.id,
                 created_at: r.created_at,
@@ -168,6 +186,16 @@ impl<'s> WriteTx<'s> {
     }
 
     pub async fn save_event(&mut self, action: &str, before: &EventData, after: &EventData) -> StoreResult<()> {
+        let owned;
+        let after = match after.series {
+            Some(l) if !l.detached && crate::recurrence::event_edited(before, after) => {
+                let mut x = after.clone();
+                x.series = Some(termos_core::recurrence::SeriesLink { detached: true, ..l });
+                owned = x;
+                &owned
+            }
+            _ => after,
+        };
         self.check_event_refs(Some(before), after).await?;
         self.save(action, before, after).await
     }

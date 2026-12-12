@@ -519,6 +519,10 @@ CREATE TABLE series (
 ) STRICT;
 CREATE TABLE series_skipped (series_id BLOB NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   occurrence TEXT NOT NULL, PRIMARY KEY (series_id, occurrence)) STRICT;                     -- SE4
+-- Implemented so far for Task and Event targets (migration 0014): `ALTER TABLE tasks/events ADD COLUMN series_id …
+-- ON DELETE SET NULL, series_occurrence, series_detached`, with partial unique indexes SE3_tasks / SE3_events on
+-- (series_id, series_occurrence) WHERE series_id IS NOT NULL. Purging an instance records its date in
+-- series_skipped inside the purge savepoint. An instance saved with changed template fields is marked detached.
 ```
 
 ### 4.12 Integrations

@@ -1,0 +1,533 @@
+//! Recurrence (core spec "Recurrence"): a `Series` materialises ordinary records, one per
+//! occurrence. This module holds the pattern maths and the series bookkeeping (SE1, SE2, SE4, SE8,
+//! G1, G3); the store creates the instances (SE3, SE5, G2, G4).
+
+use serde::{Deserialize, Serialize};
+
+use crate::events::{Event, NewEvent, Planned};
+use crate::ids::{Id, Ref};
+use crate::meta::{Meta, edit_record};
+use crate::primitives::{Location, Resource, Tag};
+use crate::rules::{Checks, DomainError, DomainResult};
+use crate::tasks::TzName;
+use crate::tasks::{NewTask, Task, Todo};
+use crate::time::{Clock, Date, DateTime, SpanVal};
+use crate::types::NonEmptyString;
+use crate::{impl_record, str_enum};
+
+str_enum! { pub enum Day { Mon, Tue, Wed, Thu, Fri, Sat, Sun } }
+str_enum! { pub enum Nth { First, Second, Third, Fourth, Last } }
+str_enum! { pub enum SeriesTarget { Task, Event, CourseSession, Assignment, Transaction, Budget, ChecklistRun } }
+str_enum! { pub enum RepeatFrom { Schedule, Completion } }
+
+impl Day {
+    fn of(d: Date) -> Self {
+        Self::ALL[d.weekday().to_monday_zero_offset() as usize]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum Repeat {
+    EveryNDays { n: u16 },
+    Weekly { every_n_weeks: u16, days: Vec<Day> },
+    MonthlyOnDay { every_n_months: u16, day: u8 },
+    MonthlyOnWeekday { every_n_months: u16, nth: Nth, day: Day },
+    Yearly { month: u8, day: u8 },
+    Weekdays,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value")]
+pub enum SeriesEnd {
+    Never,
+    Until(Date),
+    Count(u32),
+}
+
+/// Relative fields of an instance, from the occurrence date-time.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offsets {
+    pub duration: Option<SpanVal>,
+    pub due: Option<SpanVal>,
+    pub available_from: Option<SpanVal>,
+    pub review: Option<SpanVal>,
+}
+
+/// Embedded on every instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesLink {
+    pub series_id: Ref<Series>,
+    pub occurrence: Date,
+    /// True once the instance was edited on its own: bulk edits leave it alone.
+    pub detached: bool,
+}
+
+fn months_between(a: Date, b: Date) -> i32 {
+    (i32::from(b.year()) - i32::from(a.year())) * 12 + i32::from(b.month()) - i32::from(a.month())
+}
+
+fn monday_of(d: Date) -> Date {
+    d.checked_sub(jiff::Span::new().days(i64::from(d.weekday().to_monday_zero_offset()))).expect("in range")
+}
+
+impl Repeat {
+    /// **SE1** (pattern part): positive intervals, valid days.
+    fn check(&self, c: &mut Checks) {
+        let positive = |n: u16| n >= 1;
+        match self {
+            Repeat::EveryNDays { n } => {
+                c.require(positive(*n), "SE1", || "every N days needs N ≥ 1".into());
+            }
+            Repeat::Weekly { every_n_weeks, days } => {
+                c.require(positive(*every_n_weeks), "SE1", || "every N weeks needs N ≥ 1".into());
+                let mut d = days.clone();
+                d.sort_by_key(|x| x.as_str());
+                d.dedup();
+                c.require(!days.is_empty() && d.len() == days.len(), "SE1", || {
+                    "pick at least one weekday, no repeats".into()
+                });
+            }
+            Repeat::MonthlyOnDay { every_n_months, day } => {
+                c.require(positive(*every_n_months), "SE1", || "every N months needs N ≥ 1".into());
+                c.require((1..=31).contains(day), "SE1", || "day of month is 1–31".into());
+            }
+            Repeat::MonthlyOnWeekday { every_n_months, .. } => {
+                c.require(positive(*every_n_months), "SE1", || "every N months needs N ≥ 1".into());
+            }
+            Repeat::Yearly { month, day } => {
+                let ok = (1..=12).contains(month) && *day >= 1 && Date::new(2024, *month as i8, *day as i8).is_ok();
+                c.require(ok, "SE1", || "not a calendar date".into());
+            }
+            Repeat::Weekdays => {}
+        }
+    }
+
+    /// Whether `d` is an occurrence of a series anchored on `anchor` (`d >= anchor`).
+    pub fn matches(&self, d: Date, anchor: Date) -> bool {
+        if d < anchor {
+            return false;
+        }
+        match self {
+            Repeat::EveryNDays { n } => (d - anchor).get_days() % i32::from((*n).max(1)) == 0,
+            Repeat::Weekly { every_n_weeks, days } => {
+                let weeks = (monday_of(d) - monday_of(anchor)).get_days() / 7;
+                days.contains(&Day::of(d)) && weeks % i32::from((*every_n_weeks).max(1)) == 0
+            }
+            Repeat::MonthlyOnDay { every_n_months, day } => {
+                let target = i8::try_from(*day).unwrap_or(31).min(d.days_in_month());
+                months_between(anchor, d) % i32::from((*every_n_months).max(1)) == 0 && d.day() == target
+            }
+            Repeat::MonthlyOnWeekday { every_n_months, nth, day } => {
+                if months_between(anchor, d) % i32::from((*every_n_months).max(1)) != 0 || Day::of(d) != *day {
+                    return false;
+                }
+                match nth {
+                    Nth::Last => d.day() + 7 > d.days_in_month(),
+                    n => (d.day() - 1) / 7 == Nth::ALL.iter().position(|x| x == n).unwrap_or(0) as i8,
+                }
+            }
+            Repeat::Yearly { month, day } => {
+                let m = *month as i8;
+                let target = (*day as i8).min(Date::new(d.year(), m, 1).map(|x| x.days_in_month()).unwrap_or(28));
+                d.month() == m && d.day() == target
+            }
+            Repeat::Weekdays => !matches!(Day::of(d), Day::Sat | Day::Sun),
+        }
+    }
+
+    /// First occurrence strictly after `d` (looks ahead at most ~5 years).
+    pub fn next_after(&self, d: Date, anchor: Date) -> Option<Date> {
+        let mut x = d.max(anchor.yesterday().ok()?);
+        for _ in 0..(366 * 5) {
+            x = x.tomorrow().ok()?;
+            if self.matches(x, anchor) {
+                return Some(x);
+            }
+        }
+        None
+    }
+}
+
+/// A recurring series (stored record).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Series {
+    pub meta: Meta,
+    pub target: SeriesTarget,
+    /// Course for sessions/assignments, Subscription for billing, Checklist for runs.
+    pub parent_id: Option<Id>,
+    /// Field values copied into each instance (checked by building one: **SE5**).
+    pub template: serde_json::Value,
+    pub offsets: Offsets,
+    pub pattern: Repeat,
+    /// The first occurrence; its time of day is used for every occurrence.
+    pub anchor: DateTime,
+    pub tz: TzName,
+    pub end: SeriesEnd,
+    pub mode: RepeatFrom,
+    pub horizon: SpanVal,
+    /// **G1** high-water mark: nothing on or before it is generated again.
+    pub generated_until: Date,
+    pub skipped: Vec<Date>,
+    pub stopped_at: Option<Date>,
+}
+impl_record!(Series, "Series");
+
+/// Input for [`Series::try_new`].
+#[derive(Debug, Clone)]
+pub struct NewSeries {
+    pub target: SeriesTarget,
+    pub parent_id: Option<Id>,
+    pub template: serde_json::Value,
+    pub offsets: Offsets,
+    pub pattern: Repeat,
+    pub anchor: DateTime,
+    pub end: SeriesEnd,
+    pub mode: RepeatFrom,
+    /// Default 3 months.
+    pub horizon: Option<SpanVal>,
+}
+
+impl Series {
+    pub fn try_new(clock: &dyn Clock, n: NewSeries) -> DomainResult<Self> {
+        let v = Self {
+            meta: Meta::new(clock),
+            target: n.target,
+            parent_id: n.parent_id,
+            template: n.template,
+            offsets: n.offsets,
+            pattern: n.pattern,
+            anchor: n.anchor,
+            tz: TzName::from_tz(&clock.tz()),
+            end: n.end,
+            mode: n.mode,
+            horizon: n.horizon.unwrap_or(SpanVal(jiff::Span::new().months(3))),
+            generated_until: n.anchor.date().yesterday().map_err(|e| DomainError::invalid("anchor", e.to_string()))?,
+            skipped: vec![],
+            stopped_at: None,
+        };
+        v.validate(clock)?;
+        Ok(v)
+    }
+
+    pub fn anchor_date(&self) -> Date {
+        self.anchor.date()
+    }
+
+    /// SE1, SE2, SE4. (SE3, SE5–SE7 need other records: the store checks them.)
+    pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
+        let mut c = Checks::new();
+        c.extend(self.meta.validate(clock.now()));
+        self.pattern.check(&mut c);
+        c.require(self.pattern.matches(self.anchor_date(), self.anchor_date()), "SE1", || {
+            "the first occurrence must match the pattern".into()
+        });
+        match self.end {
+            SeriesEnd::Until(d) => {
+                c.require(d >= self.anchor_date(), "SE1", || "the end date is before the first occurrence".into())
+            }
+            SeriesEnd::Count(n) => c.require(n >= 1, "SE1", || "a count must be at least 1".into()),
+            SeriesEnd::Never => &mut c,
+        };
+        c.require(self.mode == RepeatFrom::Schedule || self.target == SeriesTarget::Task, "SE2", || {
+            "only task series can repeat from completion".into()
+        });
+        c.require(self.horizon.0.is_positive(), "SE1", || "the horizon must be positive".into());
+        // QUESTION(Q-008): SE4's "<= generated_until" conflicts with skipping not-yet-generated dates.
+        let mut s = self.skipped.clone();
+        s.sort();
+        s.dedup();
+        c.require(s.len() == self.skipped.len(), "SE4", || "a date is skipped twice".into());
+        c.require(self.skipped.iter().all(|d| self.pattern.matches(*d, self.anchor_date())), "SE4", || {
+            "only occurrence dates can be skipped".into()
+        });
+        c.finish()
+    }
+
+    /// The last date this series may produce (end, stop).
+    fn last_date(&self) -> Option<Date> {
+        let until = match self.end {
+            SeriesEnd::Until(d) => Some(d),
+            _ => None,
+        };
+        match (until, self.stopped_at.and_then(|s| s.yesterday().ok())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// **SE8**: the 0-based index of `d` among all occurrences since the anchor (generated and skipped).
+    fn index_of(&self, d: Date) -> u32 {
+        let mut n = 0;
+        let mut x = self.anchor_date();
+        while x < d {
+            if self.pattern.matches(x, self.anchor_date()) {
+                n += 1;
+            }
+            match x.tomorrow() {
+                Ok(t) => x = t,
+                Err(_) => break,
+            }
+        }
+        n
+    }
+
+    fn allowed(&self, d: Date) -> bool {
+        self.last_date().is_none_or(|l| d <= l) && !matches!(self.end, SeriesEnd::Count(n) if self.index_of(d) >= n)
+    }
+
+    /// **G1**: the dates to generate in `(generated_until, until]`, minus skipped ones and past
+    /// the end. Schedule mode only (Completion mode uses [`Series::next_after_completion`]).
+    pub fn due_dates(&self, until: Date) -> Vec<Date> {
+        if self.mode == RepeatFrom::Completion {
+            return vec![];
+        }
+        let mut out = vec![];
+        let mut x = self.generated_until;
+        while let Some(d) = self.pattern.next_after(x, self.anchor_date()) {
+            if d > until || !self.allowed(d) {
+                break;
+            }
+            if !self.skipped.contains(&d) {
+                out.push(d);
+            }
+            x = d;
+        }
+        out
+    }
+
+    /// The generation window end: today + horizon (**G1**).
+    pub fn window_end(&self, clock: &dyn Clock) -> Date {
+        clock.today().checked_add(self.horizon.0).unwrap_or(clock.today())
+    }
+
+    /// The occurrence date-time for `d` (the anchor's time of day).
+    pub fn occurrence_at(&self, d: Date) -> DateTime {
+        d.to_datetime(self.anchor.time())
+    }
+
+    /// Move the high-water mark (**G1**); never backwards.
+    pub fn mark_generated(&mut self, clock: &dyn Clock, until: Date) {
+        if until > self.generated_until {
+            self.generated_until = until;
+            self.meta.touch(clock);
+        }
+    }
+
+    /// **G3**: the first occurrence after `completed_on`, counted from the completion date.
+    pub fn next_after_completion(&self, completed_on: Date) -> Option<Date> {
+        if self.mode != RepeatFrom::Completion {
+            return None;
+        }
+        let d = match self.pattern {
+            Repeat::EveryNDays { n } => completed_on.checked_add(jiff::Span::new().days(i64::from(n))).ok()?,
+            _ => self.pattern.next_after(completed_on, completed_on)?,
+        };
+        self.allowed_completion(d).then_some(d)
+    }
+
+    fn allowed_completion(&self, d: Date) -> bool {
+        self.last_date().is_none_or(|l| d <= l) && !self.skipped.contains(&d)
+    }
+
+    fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
+        edit_record(self, clock, Self::validate, f)
+    }
+
+    /// `skip_occurrence(date)` for a date not generated yet (**SE4**).
+    pub fn try_skip(self, clock: &dyn Clock, d: Date) -> DomainResult<Self> {
+        if d <= self.generated_until {
+            return Err(DomainError::rule(
+                "SE4",
+                "that occurrence exists already: trash or purge the instance instead",
+            ));
+        }
+        self.edit(clock, |s| {
+            s.skipped.push(d);
+            s.skipped.sort();
+            Ok(())
+        })
+    }
+
+    /// Records a purged instance's date (same transaction as the purge).
+    pub fn try_record_purged(self, clock: &dyn Clock, d: Date) -> DomainResult<Self> {
+        if self.skipped.contains(&d) {
+            return Ok(self);
+        }
+        self.edit(clock, |s| {
+            s.skipped.push(d);
+            s.skipped.sort();
+            Ok(())
+        })
+    }
+
+    /// `unskip_occurrence(date)`: if `date <= generated_until`, the store creates it now.
+    pub fn try_unskip(self, clock: &dyn Clock, d: Date) -> DomainResult<Self> {
+        if !self.skipped.contains(&d) {
+            return Err(DomainError::invalid("occurrence", format!("{d} is not skipped")));
+        }
+        self.edit(clock, |s| {
+            s.skipped.retain(|x| *x != d);
+            Ok(())
+        })
+    }
+
+    /// `stop(from)`: `stopped_at = from`, `end = Until(from − 1 day)`.
+    pub fn try_stop(self, clock: &dyn Clock, from: Date) -> DomainResult<Self> {
+        let until = from.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?;
+        if until < self.anchor_date() {
+            return Err(DomainError::rule("SE1", "stop after the first occurrence, or trash the series"));
+        }
+        self.edit(clock, |s| {
+            s.stopped_at = Some(from);
+            s.end = SeriesEnd::Until(until);
+            Ok(())
+        })
+    }
+
+    /// `edit_future(from)`: ends this series the day before `from` and returns the new one,
+    /// which starts at the first matching date `>= from` and inherits the skipped dates `>= from`.
+    pub fn try_split(
+        self,
+        clock: &dyn Clock,
+        from: Date,
+        template: serde_json::Value,
+        offsets: Offsets,
+        pattern: Repeat,
+    ) -> DomainResult<(Self, Self)> {
+        let first = pattern
+            .next_after(from.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?, from)
+            .ok_or_else(|| DomainError::rule("SE1", "the new pattern has no occurrence"))?;
+        let mut new = Series::try_new(
+            clock,
+            NewSeries {
+                target: self.target,
+                parent_id: self.parent_id,
+                template,
+                offsets,
+                pattern,
+                anchor: first.to_datetime(self.anchor.time()),
+                end: match self.end {
+                    // the remaining count carries over
+                    SeriesEnd::Count(n) => SeriesEnd::Count(n.saturating_sub(self.index_of(from)).max(1)),
+                    e => e,
+                },
+                mode: self.mode,
+                horizon: Some(self.horizon),
+            },
+        )?;
+        new.skipped = self.skipped.iter().copied().filter(|d| *d >= from && new.pattern.matches(*d, first)).collect();
+        new.tz = self.tz.clone();
+        new.validate(clock)?;
+        let old = self.edit(clock, |s| {
+            s.end = SeriesEnd::Until(from.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?);
+            s.skipped.retain(|d| *d < from);
+            Ok(())
+        })?;
+        Ok((old, new))
+    }
+}
+
+// ───────────── instance templates (Task, Event) ─────────────
+
+/// `template` of a Task series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTemplate {
+    pub title: NonEmptyString,
+    #[serde(default)]
+    pub description: Option<NonEmptyString>,
+    #[serde(default)]
+    pub estimate: Option<SpanVal>,
+    #[serde(default)]
+    pub tags: Vec<Ref<Tag>>,
+    #[serde(default)]
+    pub resources: Vec<Ref<Resource>>,
+    #[serde(default)]
+    pub locations: Vec<Ref<Location>>,
+}
+
+/// `template` of an Event series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTemplate {
+    pub title: NonEmptyString,
+    #[serde(default)]
+    pub description: Option<NonEmptyString>,
+    #[serde(default)]
+    pub location: Option<Ref<Location>>,
+    #[serde(default)]
+    pub tags: Vec<Ref<Tag>>,
+    #[serde(default)]
+    pub resources: Vec<Ref<Resource>>,
+}
+
+fn shift(dt: DateTime, s: Option<SpanVal>) -> DomainResult<DateTime> {
+    match s {
+        Some(s) => dt.checked_add(s.0).map_err(|e| DomainError::invalid("offset", e.to_string())),
+        None => Ok(dt),
+    }
+}
+
+fn template<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> DomainResult<T> {
+    serde_json::from_value(v.clone()).map_err(|e| DomainError::rule("SE5", format!("template: {e}")))
+}
+
+impl Series {
+    fn link(&self, d: Date) -> SeriesLink {
+        SeriesLink { series_id: Ref::new(self.meta.id), occurrence: d, detached: false }
+    }
+
+    /// The task fields for occurrence `d` (offsets: due, available_from, review).
+    pub fn task_fields(&self, d: Date) -> DomainResult<NewTask> {
+        let t: TaskTemplate = template(&self.template)?;
+        let at = self.occurrence_at(d);
+        let mut n = NewTask::new(t.title, shift(at, self.offsets.due)?);
+        n.description = t.description;
+        n.estimate = t.estimate;
+        n.tags = t.tags;
+        n.resources = t.resources;
+        n.locations = t.locations;
+        n.available_from = self.offsets.available_from.map(|s| shift(at, Some(s))).transpose()?;
+        n.review_date = self.offsets.review.map(|s| shift(at, Some(s)).map(|x| x.date())).transpose()?;
+        Ok(n)
+    }
+
+    /// The event fields for occurrence `d` (offset: duration, default 1 hour).
+    pub fn event_fields(&self, d: Date) -> DomainResult<NewEvent> {
+        let t: EventTemplate = template(&self.template)?;
+        let start = self.occurrence_at(d);
+        let end = shift(start, Some(self.offsets.duration.unwrap_or(SpanVal(jiff::Span::new().hours(1)))))?;
+        let mut n = NewEvent::new(t.title, start, end);
+        n.description = t.description;
+        n.location = t.location;
+        n.tags = t.tags;
+        n.resources = t.resources;
+        Ok(n)
+    }
+
+    pub fn build_task(&self, clock: &dyn Clock, d: Date) -> DomainResult<Task<Todo>> {
+        if self.target != SeriesTarget::Task {
+            return Err(DomainError::invalid("series", "not a task series"));
+        }
+        Task::try_new_generated(clock, self.task_fields(d)?, self.link(d))
+    }
+
+    pub fn build_event(&self, clock: &dyn Clock, d: Date) -> DomainResult<Event<Planned>> {
+        if self.target != SeriesTarget::Event {
+            return Err(DomainError::invalid("series", "not an event series"));
+        }
+        Event::try_new_generated(clock, self.event_fields(d)?, self.link(d))
+    }
+
+    /// **SE5**: the template must produce a valid first instance, with every `[ON_CREATE]` rule
+    /// of the target (so a task series can't start in the past).
+    pub fn check_template(&self, clock: &dyn Clock) -> DomainResult<()> {
+        let d = self.anchor_date();
+        match self.target {
+            SeriesTarget::Task => Task::try_new(clock, self.task_fields(d)?).map(|_| ()),
+            SeriesTarget::Event => Event::try_new(clock, self.event_fields(d)?).map(|_| ()),
+            other => {
+                Err(DomainError::invalid("series target", format!("{} series aren't supported yet", other.as_str())))
+            }
+        }
+    }
+}

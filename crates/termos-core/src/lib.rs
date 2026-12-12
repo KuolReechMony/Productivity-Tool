@@ -16,6 +16,7 @@ pub mod inventory;
 pub mod meta;
 pub mod nutrition;
 pub mod primitives;
+pub mod recurrence;
 pub mod rules;
 pub mod settings;
 pub mod tasks;

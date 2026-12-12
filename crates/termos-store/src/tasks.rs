@@ -108,6 +108,16 @@ async fn write_joins(conn: &mut SqliteConnection, v: &TaskData) -> StoreResult<(
     sqlx::query!("UPDATE tasks SET course_id = ?, assignment_id = ? WHERE id = ?", course, assignment, id.0)
         .execute(&mut *conn)
         .await?;
+    let (sid, occ, det) = crate::recurrence::link_cols(&v.series);
+    sqlx::query!(
+        "UPDATE tasks SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+        sid,
+        occ,
+        det,
+        id.0
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -200,7 +210,8 @@ impl Repo for TaskData {
         let Some(r) = r else { return Ok(None) };
         let dt = |s: String| parse(T, parse_datetime(&s));
         let link = sqlx::query!(
-            r#"SELECT course_id as "c: uuid::Uuid", assignment_id as "a: uuid::Uuid" FROM tasks WHERE id = ?"#,
+            r#"SELECT course_id as "c: uuid::Uuid", assignment_id as "a: uuid::Uuid", series_id as "s: uuid::Uuid",
+                 series_occurrence, series_detached as "d: bool" FROM tasks WHERE id = ?"#,
             id.0
         )
         .fetch_one(&mut *conn)
@@ -208,6 +219,7 @@ impl Repo for TaskData {
         let d = TaskData {
             course_id: link.c.map(|u| Ref::new(Id(u))),
             assignment_id: link.a.map(|u| Ref::new(Id(u))),
+            series: crate::recurrence::link_from(T, link.s, link.series_occurrence, link.d)?,
             meta: MetaRow {
                 id: r.id,
                 created_at: r.created_at,
@@ -343,13 +355,28 @@ impl<'s> WriteTx<'s> {
 
     /// Saves an edited or transitioned task, logging `action` with the changed fields.
     pub async fn save_task(&mut self, action: &str, before: &TaskData, after: &TaskData) -> StoreResult<()> {
+        // An instance edited on its own leaves future bulk edits alone (recurrence `detach`).
+        let mut owned;
+        let after = match after.series {
+            Some(l) if !l.detached && crate::recurrence::task_edited(before, after) => {
+                owned = after.clone();
+                owned.series = Some(termos_core::recurrence::SeriesLink { detached: true, ..l });
+                &owned
+            }
+            _ => after,
+        };
         self.check_task_refs(Some(before), after).await?;
         if before.depends_on != after.depends_on {
             let mut g = self.task_graph().await?;
             g.remove(&after.meta.id);
             check_no_cycle(after.meta.id, &after.depends_on, &g)?;
         }
-        self.save(action, before, after).await
+        self.save(action, before, after).await?;
+        // G3: completion-mode series generate the next instance when this one finishes.
+        if crate::recurrence::finished(before, after) {
+            self.on_task_finished(after).await?;
+        }
+        Ok(())
     }
 
     /// `start()` with the **T12**/**T13** guards evaluated against stored dependencies.
