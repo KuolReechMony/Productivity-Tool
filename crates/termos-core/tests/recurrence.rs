@@ -193,3 +193,48 @@ fn stop_and_split() {
     assert_eq!(new.skipped, vec![date(2026, 12, 23)]);
     assert_eq!(upto(&new, date(2027, 1, 6)), vec![date(2026, 12, 30), date(2027, 1, 6)]);
 }
+
+#[test]
+fn rule_se6_course_bounds() {
+    let c = c();
+    let course = termos_core::college::Course::try_new(
+        &c,
+        termos_core::types::NonEmptyString::parse("CS").unwrap(),
+        termos_core::types::NonEmptyString::parse("Intro").unwrap(),
+        termos_core::types::NonEmptyString::parse("T").unwrap(),
+        date(2026, 12, 14),
+        date(2027, 1, 29),
+    )
+    .unwrap();
+    let mon = Repeat::Weekly { every_n_weeks: 1, days: vec![Day::Mon] };
+    let s = series(&c, mon.clone(), "2026-12-14T09:00", SeriesEnd::Count(7), RepeatFrom::Schedule).unwrap();
+    assert!(s.check_course_bounds(&course).is_ok());
+    let s = series(&c, mon.clone(), "2026-12-14T09:00", SeriesEnd::Count(8), RepeatFrom::Schedule).unwrap();
+    assert!(s.check_course_bounds(&course).unwrap_err().has_rule("SE6"));
+    let s = series(&c, mon, "2026-12-14T09:00", SeriesEnd::Until(date(2027, 2, 1)), RepeatFrom::Schedule).unwrap();
+    assert!(s.check_course_bounds(&course).unwrap_err().has_rule("SE6"));
+}
+
+#[test]
+fn rule_se7_finance_template_fixed_fields() {
+    let c = c();
+    let money = |amt: &str, cur: &str| {
+        termos_core::types::Money::new(amt.parse().unwrap(), termos_core::types::parse_currency(cur).unwrap()).unwrap()
+    };
+    let tpl = |m: termos_core::types::Money| serde_json::json!({ "title": "Food", "description": "d", "money": m });
+    let mut n = NewSeries {
+        target: SeriesTarget::Budget,
+        parent_id: None,
+        template: tpl(money("400", "USD")),
+        offsets: Offsets::default(),
+        pattern: Repeat::MonthlyOnDay { every_n_months: 1, day: 1 },
+        anchor: "2027-01-01T00:00".parse().unwrap(),
+        end: SeriesEnd::Never,
+        mode: RepeatFrom::Schedule,
+        horizon: None,
+    };
+    n.target = SeriesTarget::Budget;
+    let s = Series::try_new(&c, n).unwrap();
+    assert!(s.check_fixed_fields(&tpl(money("500", "USD"))).is_ok());
+    assert!(s.check_fixed_fields(&tpl(money("400", "EUR"))).unwrap_err().has_rule("SE7"));
+}

@@ -519,7 +519,10 @@ CREATE TABLE series (
 ) STRICT;
 CREATE TABLE series_skipped (series_id BLOB NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   occurrence TEXT NOT NULL, PRIMARY KEY (series_id, occurrence)) STRICT;                     -- SE4
--- Implemented so far for Task and Event targets (migration 0014): `ALTER TABLE tasks/events ADD COLUMN series_id …
+-- All seven targets are implemented (Task/Event: 0014; CourseSession, Assignment, Transaction, Budget: 0015;
+-- ChecklistRun instances are tasks). Generated instances go through each module's create path and are logged
+-- as `generate` (G4). edit_future updates Task/Event/ChecklistRun instances in place and replaces the others.
+-- Task and Event link columns (migration 0014): `ALTER TABLE tasks/events ADD COLUMN series_id …
 -- ON DELETE SET NULL, series_occurrence, series_detached`, with partial unique indexes SE3_tasks / SE3_events on
 -- (series_id, series_occurrence) WHERE series_id IS NOT NULL. Purging an instance records its date in
 -- series_skipped inside the purge savepoint. An instance saved with changed template fields is marked detached.

@@ -182,7 +182,8 @@ impl<'s> WriteTx<'s> {
     pub async fn create_event(&mut self, v: &EventData) -> StoreResult<()> {
         self.check_event_refs(None, v).await?;
         EventData::insert(self, v).await?;
-        self.log(EventData::RECORD_TYPE, v.meta.id, "create", None::<&EventData>, Some(v)).await
+        let action = self.create_action;
+        self.log(EventData::RECORD_TYPE, v.meta.id, action, None::<&EventData>, Some(v)).await
     }
 
     pub async fn save_event(&mut self, action: &str, before: &EventData, after: &EventData) -> StoreResult<()> {
