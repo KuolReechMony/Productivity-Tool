@@ -1471,7 +1471,7 @@ struct Player { name: NonEmptyString, number: Option<u8>, position: Option<NonEm
 - **M2** `score.is_some() ⇔ status ∈ {Live, HalfTime, FullTime, Abandoned}`; `minute.is_some() ⇒ status ∈ {Live, HalfTime}`
 - **M3** `lineups.is_some() ⇒` each side has 11 starters (warning only, as data can be partial)
 - **M4** `tracked_by` is non-empty; a match no list tracks any more is dropped at the next sync
-- **Status flow** (set by the provider; the app only checks that it moves forward): `Scheduled → Live ⇄ HalfTime → FullTime`; `Scheduled → Postponed → Scheduled` (new kickoff); `Scheduled | Postponed → Cancelled`; `Live | HalfTime → Abandoned`
+- **Status flow** (set by the provider; the app only checks that it moves forward): `Scheduled → Live ⇄ HalfTime → FullTime`; `Scheduled → Postponed → Scheduled` (new kickoff); `Scheduled | Postponed → Cancelled`; `Live | HalfTime → Abandoned`. A missed live poll may jump straight from Scheduled/Postponed to any later state (e.g. FullTime from `soccer.results`).
 
 **Tracking lists (user-curated)**
 ```rust

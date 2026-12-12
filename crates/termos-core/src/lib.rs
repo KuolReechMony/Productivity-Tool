@@ -11,6 +11,7 @@ pub mod checklists;
 pub mod college;
 pub mod enums;
 pub mod events;
+pub mod feeds;
 pub mod finance;
 pub mod ids;
 pub mod integrations;

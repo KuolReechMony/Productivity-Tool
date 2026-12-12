@@ -39,6 +39,7 @@ pub mod checklists;
 pub mod college;
 pub mod error;
 pub mod events;
+pub mod feeds;
 pub mod finance;
 pub mod integrations;
 pub mod inventory;
