@@ -1638,6 +1638,8 @@ struct AuthConfig {
     locked_until: Option<Timestamp>,
     password_changed_at: Timestamp,
     auto_lock_after: Option<Span>,          // lock the app after this much idle time; None = never
+    recovery_key: KeyEscrow,                // AU8: data key wrapped under the 24-word recovery key
+    recovery_key_created_at: Timestamp,
 }
 struct TotpConfig {
     secret: EncryptedSecret,                // RFC 6238 secret, encrypted with the data key
@@ -1648,7 +1650,8 @@ struct TotpConfig {
     enabled_at: Timestamp,
     last_used_step: Option<u64>,            // rejects reuse of the same 30 s code
 }
-struct RecoveryCode { hash: NonEmptyString, used_at: Option<Timestamp> }
+struct RecoveryCode { escrow: KeyEscrow, used_at: Option<Timestamp> }
+struct KeyEscrow { hash: NonEmptyString /* Argon2id PHC of the recovery secret */, salt: [u8; 16], wrapped: EncryptedSecret /* the data key */ }
 ```
 - **AU1** `[ALWAYS]` exactly one AuthConfig; it cannot be archived, trashed or purged.
 - **AU2** `[GUARD unlock]` password verified with Argon2id; if `totp.is_some()`, a valid code for the current step ±1 (or an unused recovery code) is also required. A code whose step `<= last_used_step` is rejected.
@@ -1656,18 +1659,23 @@ struct RecoveryCode { hash: NonEmptyString, used_at: Option<Timestamp> }
 - **AU4** Changing the password re-wraps the data key with the new KEK; secrets are not re-encrypted.
 - **AU5** Enabling TOTP requires entering one valid code from the authenticator app before it is saved (proves the QR was scanned). Disabling requires password + a code.
 - **AU6** Using a recovery code marks it used; the UI warns when ≤ 3 remain.
-- **Key hierarchy:** `password --Argon2id(kek_salt)--> KEK --wraps--> data key --encrypts--> credential secrets, TOTP secret`. The OS keychain (11.2) becomes an **optional convenience** for remembering the unlocked data key between sessions; it is off by default because the app has a login.
+- **AU7** `[GUARD reset_password]` A forgotten password can be reset two ways, and neither loses a secret: (1) an unused **recovery code** (only exists with 2FA on; marked used, AU6), or (2) the **recovery key**. Each recovery code and the recovery key hold their own copy of the data key, wrapped under `Argon2id(recovery secret, salt)`. Reset attempts count toward the AU3 lockout. A recovery code may also stand in for the authenticator code when changing the password (Q-007).
+- **AU8** `[ALWAYS]` The account always has a **recovery key**: 24 BIP-39 words (256 bits) created at setup and shown once. It works with or without 2FA and is not used up. Replacing it (`regenerate_recovery_key`) needs the password plus, with 2FA on, an authenticator or recovery code; the old key stops working. New **recovery codes** can only be generated while logged in, with an authenticator code (not a recovery code).
+- **Key hierarchy:** `password --Argon2id(kek_salt)--> KEK --wraps--> data key --encrypts--> credential secrets, TOTP secret`. The recovery key and each recovery code wrap the same data key (AU7). The OS keychain (11.2) becomes an **optional convenience** for remembering the unlocked data key between sessions; it is off by default because the app has a login.
 - Local-only threat model: the login protects the app and all encrypted secrets. Non-secret data in the SQLite file is readable by anyone with file access unless full-database encryption (SQLCipher) is enabled — see `QUESTIONS.md` Q-003.
 
 ```rust
 impl AuthConfig {
-    fn setup(username, password: SecretString) -> Result<(Self, DataKey), Error>;   // first run
+    fn setup(username, password: SecretString) -> Result<(Self, DataKey, SecretString /* recovery key, shown once */), Error>;
     fn unlock(&mut self, password: SecretString, code: Option<TotpCode>) -> Result<DataKey, Error>;
     fn change_password(&mut self, old: SecretString, new: SecretString, code: Option<TotpCode>) -> Result<(), Error>;
     fn begin_totp_enrollment(&self, key: &DataKey) -> Result<TotpEnrollment, Error>; // secret + otpauth:// URI for the QR
     fn confirm_totp(&mut self, e: TotpEnrollment, code: TotpCode) -> Result<Vec<SecretString>, Error>; // returns recovery codes once
     fn disable_totp(&mut self, password: SecretString, code: TotpCode) -> Result<(), Error>;
-    fn regenerate_recovery_codes(&mut self, code: TotpCode) -> Result<Vec<SecretString>, Error>;
+    fn regenerate_recovery_codes(&mut self, key: &DataKey, code: TotpCode) -> Result<Vec<SecretString>, Error>; // logged in + authenticator
+    fn reset_password_with_recovery_code(&mut self, code, new: SecretString) -> Result<DataKey, Error>;  // AU7
+    fn reset_password_with_recovery_key(&mut self, words: SecretString, new: SecretString) -> Result<DataKey, Error>; // AU7
+    fn regenerate_recovery_key(&mut self, password: SecretString, code: Option<Code>) -> Result<SecretString, Error>; // AU8
 }
 ```
 

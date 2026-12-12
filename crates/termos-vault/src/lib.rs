@@ -14,7 +14,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::rand_core::RngCore;
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use termos_core::auth::EncryptedSecret;
+use termos_core::auth::{EncryptedSecret, KeyEscrow, Redacted};
 use termos_core::rules::{DomainError, DomainResult};
 use zeroize::Zeroizing;
 
@@ -139,6 +139,22 @@ pub(crate) fn unwrap_data_key(
     let raw = open(&kek, wrapped)?;
     let bytes: [u8; 32] = raw.as_slice().try_into().map_err(|_| DomainError::invalid("data key", "wrong length"))?;
     Ok(DataKey { bytes: SecretBox::new(Box::new(bytes)), version: wrapped.key_version })
+}
+
+/// Wraps the data key under a recovery secret (**AU7**).
+pub(crate) fn make_escrow(params: KdfParams, secret: &[u8], key: &DataKey) -> DomainResult<KeyEscrow> {
+    let hash = hash_secret(params, secret);
+    let salt: [u8; 16] = random();
+    let wrapped = wrap_data_key(&hash, secret, &salt, key)?;
+    Ok(KeyEscrow { hash: Redacted(hash), salt: Redacted(salt), wrapped: Redacted(wrapped) })
+}
+
+/// The data key, if `secret` matches this escrow.
+pub(crate) fn open_escrow(e: &KeyEscrow, secret: &[u8]) -> Option<DataKey> {
+    if !verify_secret(&e.hash.0, secret) {
+        return None;
+    }
+    unwrap_data_key(&e.hash.0, secret, &e.salt.0, &e.wrapped.0).ok()
 }
 
 /// Constant-time equality for codes.

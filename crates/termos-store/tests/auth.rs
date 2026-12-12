@@ -28,7 +28,7 @@ fn code(b32: &str, now: jiff::Timestamp) -> String {
 async fn auth_round_trip_with_totp() {
     let t = store().await;
     let st = &t.store;
-    let (mut a, k) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
+    let (mut a, k, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
     let mut tx = st.write().await.unwrap();
     tx.create_auth(&a).await.unwrap();
     assert_eq!(load_auth(tx.conn()).await.unwrap().unwrap(), a);
@@ -50,8 +50,8 @@ async fn auth_round_trip_with_totp() {
 async fn rule_au1_single_account_never_trashed_or_purged() {
     let t = store().await;
     let st = &t.store;
-    let (a, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
-    let (b, _) = v().setup(st.clock(), s("other"), &pw(PW)).unwrap();
+    let (a, _, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
+    let (b, _, _) = v().setup(st.clock(), s("other"), &pw(PW)).unwrap();
     let mut tx = st.write().await.unwrap();
     tx.create_auth(&a).await.unwrap();
     assert!(tx.create_auth(&b).await.unwrap_err().has_rule("AU1"));
@@ -64,7 +64,7 @@ async fn rule_au1_single_account_never_trashed_or_purged() {
 async fn rule_au3_lockout_survives_restart() {
     let t = store().await;
     let st = &t.store;
-    let (a, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
+    let (a, _, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
     let mut tx = st.write().await.unwrap();
     tx.create_auth(&a).await.unwrap();
     for _ in 0..5 {
@@ -83,7 +83,7 @@ async fn rule_au3_lockout_survives_restart() {
 async fn no_secret_reaches_the_change_log() {
     let t = store().await;
     let st = &t.store;
-    let (mut a, k) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
+    let (mut a, k, _) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
     let mut tx = st.write().await.unwrap();
     tx.create_auth(&a).await.unwrap();
     let before = a.clone();
@@ -113,6 +113,36 @@ async fn no_secret_reaches_the_change_log() {
         rows.iter().flat_map(|(b, a)| [b.clone().unwrap_or_default(), a.clone().unwrap_or_default()]).collect();
     assert!(all.contains("password_changed_at"), "{all}");
     for secret in [PW, "n3w passw0rd", b32.as_str(), codes[1].expose_secret(), "$argon2id$"] {
+        assert!(!all.contains("recovery_key\":{\"hash\":\"$"), "{all}");
         assert!(!all.contains(secret), "change log leaks {secret:?}: {all}");
     }
+}
+
+#[tokio::test]
+async fn rule_au7_au8_recovery_escrows_round_trip() {
+    let t = store().await;
+    let st = &t.store;
+    let (mut a, k, phrase) = v().setup(st.clock(), s("kuol"), &pw(PW)).unwrap();
+    let mut tx = st.write().await.unwrap();
+    tx.create_auth(&a).await.unwrap();
+    let before = a.clone();
+    let e = v().begin_totp_enrollment(&a, &k).unwrap();
+    let b32 = e.base32.expose_secret().to_string();
+    let codes = v().confirm_totp(&mut a, st.clock(), &k, e, &code(&b32, st.clock().now())).unwrap();
+    tx.save_auth("enable_totp", &before, &a).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // a fresh load (as after a restart) can still reset with either method
+    let mut r = st.read().await.unwrap();
+    let loaded = load_auth(&mut r).await.unwrap().unwrap();
+    assert_eq!(loaded, a);
+    let mut x = loaded.clone();
+    v().reset_password_with_recovery_key(&mut x, st.clock(), &phrase, &pw("one")).unwrap();
+    let mut y = loaded.clone();
+    v().reset_password_with_recovery_code(&mut y, st.clock(), codes[2].expose_secret(), &pw("two")).unwrap();
+    // AU8: an account row without a recovery key is rejected
+    let e = termos_store::StoreError::from(
+        sqlx::query("UPDATE auth_config SET recovery_key_hash = NULL").execute(st.raw_writer()).await.unwrap_err(),
+    );
+    assert!(e.has_rule("AU8"), "{e}");
 }

@@ -5,7 +5,7 @@
 
 use sqlx::SqliteConnection;
 use termos_core::Id;
-use termos_core::auth::{AuthConfig, EncryptedSecret, RecoveryCode, Redacted, TotpConfig};
+use termos_core::auth::{AuthConfig, EncryptedSecret, KeyEscrow, RecoveryCode, Redacted, TotpConfig};
 use termos_core::rules::DomainError;
 use termos_core::time::{SpanVal, from_micros, to_micros};
 use termos_core::types::NonEmptyString;
@@ -50,16 +50,62 @@ fn totp_cols(t: &Option<TotpConfig>) -> TotpCols {
     }
 }
 
+struct EscrowCols {
+    hash: String,
+    salt: Vec<u8>,
+    ct: Vec<u8>,
+    nonce: Vec<u8>,
+    ver: i64,
+}
+fn escrow_cols(e: &KeyEscrow) -> EscrowCols {
+    EscrowCols {
+        hash: e.hash.0.clone(),
+        salt: e.salt.0.to_vec(),
+        ct: e.wrapped.0.ciphertext.clone(),
+        nonce: e.wrapped.0.nonce.to_vec(),
+        ver: i64::from(e.wrapped.0.key_version),
+    }
+}
+fn corrupt(m: &str) -> crate::error::StoreError {
+    crate::error::StoreError::Corrupt { table: T, message: m.into() }
+}
+fn escrow_from(
+    hash: Option<String>,
+    salt: Option<Vec<u8>>,
+    ct: Option<Vec<u8>>,
+    nonce: Option<Vec<u8>>,
+    ver: Option<i64>,
+) -> StoreResult<KeyEscrow> {
+    let (Some(hash), Some(salt), Some(ct), Some(nonce), Some(ver)) = (hash, salt, ct, nonce, ver) else {
+        return Err(corrupt("recovery escrow missing"));
+    };
+    Ok(KeyEscrow {
+        hash: Redacted(hash),
+        salt: Redacted(parse(T, <[u8; 16]>::try_from(salt.as_slice()).map_err(|e| bad("salt", e)))?),
+        wrapped: Redacted(EncryptedSecret {
+            ciphertext: ct,
+            nonce: parse(T, <[u8; 24]>::try_from(nonce.as_slice()).map_err(|e| bad("nonce", e)))?,
+            key_version: parse(T, u16::try_from(ver).map_err(|e| bad("key_version", e)))?,
+        }),
+    })
+}
+
 async fn insert_codes(conn: &mut SqliteConnection, a: &AuthConfig) -> StoreResult<()> {
     sqlx::query!("DELETE FROM recovery_codes WHERE auth_id = ?", a.meta.id.0).execute(&mut *conn).await?;
     for (i, c) in a.totp.iter().flat_map(|t| t.recovery_codes.iter()).enumerate() {
-        let (pos, hash, used) = (i as i64, c.hash.0.as_str(), c.used_at.map(to_micros));
+        let (pos, used) = (i as i64, c.used_at.map(to_micros));
+        let e = escrow_cols(&c.escrow);
         sqlx::query!(
-            "INSERT INTO recovery_codes (auth_id, position, hash, used_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO recovery_codes (auth_id, position, hash, used_at, salt, key_ciphertext, key_nonce, key_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             a.meta.id.0,
             pos,
-            hash,
-            used
+            e.hash,
+            used,
+            e.salt,
+            e.ct,
+            e.nonce,
+            e.ver
         )
         .execute(&mut *conn)
         .await?;
@@ -76,6 +122,7 @@ impl Repo for AuthConfig {
         let dk = &v.wrapped_data_key.0;
         let (dk_ct, dk_nonce, dk_ver) = (dk.ciphertext.clone(), dk.nonce.to_vec(), i64::from(dk.key_version));
         let tc = totp_cols(&v.totp);
+        let (rk, rk_at) = (escrow_cols(&v.recovery_key), to_micros(v.recovery_key_created_at));
         let (fails, locked, changed, auto) = (
             i64::from(v.failed_attempts),
             v.locked_until.map(to_micros),
@@ -86,10 +133,11 @@ impl Repo for AuthConfig {
             "INSERT INTO auth_config (id, created_at, updated_at, archived_at, trashed_at, username, password_hash, kek_salt,
                data_key_ciphertext, data_key_nonce, data_key_version, totp_secret_ciphertext, totp_secret_nonce, totp_key_version,
                totp_digits, totp_period_secs, totp_enabled_at, totp_last_used_step, failed_attempts, locked_until,
-               password_changed_at, auto_lock_after)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               password_changed_at, auto_lock_after, recovery_key_hash, recovery_key_salt, recovery_key_ciphertext,
+               recovery_key_nonce, recovery_key_version, recovery_key_created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             id, c, u, a, t, user, hash, salt, dk_ct, dk_nonce, dk_ver, tc.ct, tc.nonce, tc.ver, tc.digits, tc.period, tc.enabled,
-            tc.last, fails, locked, changed, auto
+            tc.last, fails, locked, changed, auto, rk.hash, rk.salt, rk.ct, rk.nonce, rk.ver, rk_at
         )
         .execute(tx.conn())
         .await?;
@@ -102,6 +150,7 @@ impl Repo for AuthConfig {
         let dk = &v.wrapped_data_key.0;
         let (dk_ct, dk_nonce, dk_ver) = (dk.ciphertext.clone(), dk.nonce.to_vec(), i64::from(dk.key_version));
         let tc = totp_cols(&v.totp);
+        let (rk, rk_at) = (escrow_cols(&v.recovery_key), to_micros(v.recovery_key_created_at));
         let (fails, locked, changed, auto) = (
             i64::from(v.failed_attempts),
             v.locked_until.map(to_micros),
@@ -112,9 +161,11 @@ impl Repo for AuthConfig {
             "UPDATE auth_config SET updated_at = ?, archived_at = ?, trashed_at = ?, username = ?, password_hash = ?, kek_salt = ?,
                data_key_ciphertext = ?, data_key_nonce = ?, data_key_version = ?, totp_secret_ciphertext = ?, totp_secret_nonce = ?,
                totp_key_version = ?, totp_digits = ?, totp_period_secs = ?, totp_enabled_at = ?, totp_last_used_step = ?,
-               failed_attempts = ?, locked_until = ?, password_changed_at = ?, auto_lock_after = ? WHERE id = ?",
+               failed_attempts = ?, locked_until = ?, password_changed_at = ?, auto_lock_after = ?,
+               recovery_key_hash = ?, recovery_key_salt = ?, recovery_key_ciphertext = ?, recovery_key_nonce = ?,
+               recovery_key_version = ?, recovery_key_created_at = ? WHERE id = ?",
             u, a, t, user, hash, salt, dk_ct, dk_nonce, dk_ver, tc.ct, tc.nonce, tc.ver, tc.digits, tc.period, tc.enabled, tc.last,
-            fails, locked, changed, auto, id
+            fails, locked, changed, auto, rk.hash, rk.salt, rk.ct, rk.nonce, rk.ver, rk_at, id
         )
         .execute(tx.conn())
         .await?;
@@ -126,7 +177,8 @@ impl Repo for AuthConfig {
             r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, username, password_hash, kek_salt,
                  data_key_ciphertext, data_key_nonce, data_key_version, totp_secret_ciphertext, totp_secret_nonce, totp_key_version,
                  totp_digits, totp_period_secs, totp_enabled_at, totp_last_used_step, failed_attempts, locked_until,
-                 password_changed_at, auto_lock_after FROM auth_config WHERE id = ?"#,
+                 password_changed_at, auto_lock_after, recovery_key_hash, recovery_key_salt, recovery_key_ciphertext,
+                 recovery_key_nonce, recovery_key_version, recovery_key_created_at FROM auth_config WHERE id = ?"#,
             id.0
         )
         .fetch_optional(&mut *conn)
@@ -146,13 +198,21 @@ impl Repo for AuthConfig {
             r.totp_enabled_at,
         ) {
             (Some(ct), Some(n), Some(ver), Some(d), Some(p), Some(at)) => {
-                let codes =
-                    sqlx::query!("SELECT hash, used_at FROM recovery_codes WHERE auth_id = ? ORDER BY position", id.0)
-                        .fetch_all(&mut *conn)
-                        .await?
-                        .into_iter()
-                        .map(|c| RecoveryCode { hash: Redacted(c.hash), used_at: c.used_at.map(from_micros) })
-                        .collect();
+                let codes = sqlx::query!(
+                    "SELECT hash, used_at, salt, key_ciphertext, key_nonce, key_version FROM recovery_codes
+                     WHERE auth_id = ? ORDER BY position",
+                    id.0
+                )
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .map(|c| {
+                    Ok(RecoveryCode {
+                        escrow: escrow_from(Some(c.hash), c.salt, c.key_ciphertext, c.key_nonce, c.key_version)?,
+                        used_at: c.used_at.map(from_micros),
+                    })
+                })
+                .collect::<StoreResult<Vec<_>>>()?;
                 Some(TotpConfig {
                     secret: Redacted(EncryptedSecret {
                         ciphertext: ct,
@@ -195,6 +255,14 @@ impl Repo for AuthConfig {
                     parse(T, s.parse::<termos_core::time::Span>().map(SpanVal).map_err(|e| bad("auto_lock_after", e)))
                 })
                 .transpose()?,
+            recovery_key: escrow_from(
+                r.recovery_key_hash,
+                r.recovery_key_salt,
+                r.recovery_key_ciphertext,
+                r.recovery_key_nonce,
+                r.recovery_key_version,
+            )?,
+            recovery_key_created_at: from_micros(r.recovery_key_created_at.ok_or_else(|| corrupt("no recovery key"))?),
         }))
     }
 }
