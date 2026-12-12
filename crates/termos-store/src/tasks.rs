@@ -103,6 +103,11 @@ async fn write_joins(conn: &mut SqliteConnection, v: &TaskData) -> StoreResult<(
     ins_tags(conn, id, &ids(&v.tags)).await?;
     ins_res(conn, id, &ids(&v.resources)).await?;
     ins_locs(conn, id, &ids(&v.locations)).await?;
+    // Course links (added with the College module; trigger T10 checks the pair).
+    let (course, assignment) = (v.course_id.map(|r| r.id.0), v.assignment_id.map(|r| r.id.0));
+    sqlx::query!("UPDATE tasks SET course_id = ?, assignment_id = ? WHERE id = ?", course, assignment, id.0)
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
@@ -194,7 +199,15 @@ impl Repo for TaskData {
         .await?;
         let Some(r) = r else { return Ok(None) };
         let dt = |s: String| parse(T, parse_datetime(&s));
+        let link = sqlx::query!(
+            r#"SELECT course_id as "c: uuid::Uuid", assignment_id as "a: uuid::Uuid" FROM tasks WHERE id = ?"#,
+            id.0
+        )
+        .fetch_one(&mut *conn)
+        .await?;
         let d = TaskData {
+            course_id: link.c.map(|u| Ref::new(Id(u))),
+            assignment_id: link.a.map(|u| Ref::new(Id(u))),
             meta: MetaRow {
                 id: r.id,
                 created_at: r.created_at,
@@ -284,6 +297,26 @@ impl<'s> WriteTx<'s> {
         }
         for id in new(f_locs, had(f_locs)) {
             self.ensure_ref_active::<Location>("L4", id).await?;
+        }
+        // T10 + L4 for course links.
+        if let Some(c) = after.course_id.filter(|c| before.is_none_or(|b| b.course_id != Some(*c))) {
+            self.ensure_ref_active::<termos_core::college::Course>("L4", c.id).await?;
+        }
+        if let Some(a) = after.assignment_id {
+            if before.is_none_or(|b| b.assignment_id != Some(a)) {
+                self.ensure_ref_active::<termos_core::college::AssignmentData>("L4", a.id).await?;
+            }
+            let course =
+                sqlx::query_scalar!(r#"SELECT course_id as "c: uuid::Uuid" FROM assignments WHERE id = ?"#, a.id.0)
+                    .fetch_optional(self.conn())
+                    .await?;
+            if course != after.course_id.map(|c| c.id.0) {
+                return Err(termos_core::rules::DomainError::rule(
+                    "T10",
+                    "the task's course must be the assignment's course",
+                )
+                .into());
+            }
         }
         for id in new(f_reo, had(f_reo)) {
             // T8: the reopened task must be terminal (also guaranteed by the typestate API).
