@@ -174,8 +174,24 @@ impl<'s> WriteTx<'s> {
         if !blockers.is_empty() {
             return Err(DomainError::rule("L7", format!("still required by {}", blockers.join(", "))).into());
         }
+        // A trigger (US3, MD1, …) may still reject the DELETE; the savepoint undoes the change-log
+        // deletion and the guard flag so a failed purge leaves no trace.
+        sqlx::query("SAVEPOINT purge").execute(self.conn()).await?;
+        match self.purge_rows(T::RECORD_TYPE, T::TABLE, id).await {
+            Ok(()) => {
+                sqlx::query("RELEASE purge").execute(self.conn()).await?;
+                Ok(())
+            }
+            Err(e) => {
+                sqlx::query("ROLLBACK TO purge").execute(self.conn()).await?;
+                sqlx::query("RELEASE purge").execute(self.conn()).await?;
+                Err(e)
+            }
+        }
+    }
+
+    async fn purge_rows(&mut self, rt: &str, table: &str, id: Id) -> StoreResult<()> {
         let now = termos_core::time::to_micros(self.clock().now());
-        let rt = T::RECORD_TYPE;
         sqlx::query!("UPDATE _purge_guard SET active = 1").execute(self.conn()).await?;
         sqlx::query!("DELETE FROM change_log WHERE record_type = ? AND record_id = ?", rt, id.0)
             .execute(self.conn())
@@ -189,7 +205,7 @@ impl<'s> WriteTx<'s> {
         .execute(self.conn())
         .await?;
         sqlx::query!("UPDATE _purge_guard SET active = 0").execute(self.conn()).await?;
-        sqlx::query(&format!("DELETE FROM {} WHERE id = ?", q(T::TABLE))).bind(id.0).execute(self.conn()).await?;
+        sqlx::query(&format!("DELETE FROM {} WHERE id = ?", q(table))).bind(id.0).execute(self.conn()).await?;
         Ok(())
     }
 

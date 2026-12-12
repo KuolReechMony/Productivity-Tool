@@ -72,7 +72,7 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: &'static s
 - **Exception to compile-time checking:** the generic lifecycle operations (trash/restore/purge checks, L4–L7) build SQL from table and column names read from the schema itself (`PRAGMA foreign_key_list`), never from user input, so they use runtime queries. They are exercised for every table by tests.
 - DB constraint failures are mapped back to rule IDs: CHECK constraints are named `CONSTRAINT <RULE>[_suffix]`, unique indexes are named after the rule, triggers `RAISE(ABORT, '<RULE>: …')`.
 - Repositories per record type: `get`, `list(query)`, `insert`, `update`, plus lifecycle `archive/unarchive/trash/restore/purge` implementing L3–L9 generically from a per-table **reference map** (which tables hold required / optional / vec refs to it), generated from the schema at build time and checked by a test against `PRAGMA foreign_key_list`.
-- `purge` sets `_purge_guard.active = 1`, deletes change-log rows for the record (CH3), inserts a tombstone, applies module rules (FT10, series `skipped` on instance purge), deletes the row, resets the guard.
+- `purge` sets `_purge_guard.active = 1`, deletes change-log rows for the record (CH3), inserts a tombstone, applies module rules (FT10, series `skipped` on instance purge), deletes the row, resets the guard. All of it runs inside `SAVEPOINT purge`: if a trigger rejects the DELETE (US3, MD1, …) the savepoint is rolled back, so the history and the guard flag are untouched.
 - Reads use a pool of read-only connections; list queries are paged (`LIMIT/OFFSET` on indexed sort keys, keyset pagination for change_log).
 - Backups: `VACUUM INTO` daily on first start of the day; keep 14.
 

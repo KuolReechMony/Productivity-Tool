@@ -42,6 +42,7 @@ pub mod lifecycle;
 pub mod nutrition;
 pub mod primitives;
 pub mod repo;
+pub mod settings;
 pub mod store;
 pub mod tasks;
 pub mod wikis;
