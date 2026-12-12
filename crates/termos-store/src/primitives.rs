@@ -12,9 +12,11 @@ use crate::error::StoreResult;
 use crate::repo::{MetaRow, Repo, meta_cols, parse};
 use crate::store::WriteTx;
 
+/// Parses a stored non-empty string.
 fn nes(table: &'static str, s: String) -> StoreResult<NonEmptyString> {
     parse(table, NonEmptyString::parse(s))
 }
+/// Parses an optional stored non-empty string.
 fn opt_nes(table: &'static str, s: Option<String>) -> StoreResult<Option<NonEmptyString>> {
     s.map(|s| nes(table, s)).transpose()
 }
@@ -87,6 +89,7 @@ impl Repo for Location {
     }
 }
 
+/// Coordinates as decimal-text columns.
 fn latlon_cols(c: Option<LatLon>) -> (Option<String>, Option<String>) {
     c.map_or((None, None), |c| (Some(c.lat().to_string()), Some(c.lon().to_string())))
 }

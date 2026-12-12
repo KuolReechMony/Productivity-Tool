@@ -18,6 +18,7 @@ use termos_core::{Clock, Id};
 use crate::error::{StoreError, StoreResult};
 use crate::lifecycle::RefMap;
 
+/// The embedded migrations (`crates/termos-store/migrations/*.sql`), applied by [`Store::open`].
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Handle to the primary database.
@@ -63,6 +64,7 @@ impl Store {
         Ok(id)
     }
 
+    /// The clock all records and change-log rows are stamped with.
     pub fn clock(&self) -> &dyn Clock {
         &*self.clock
     }
@@ -98,9 +100,11 @@ pub struct WriteTx<'s> {
 }
 
 impl<'s> WriteTx<'s> {
+    /// The store's clock (for calling domain methods inside the transaction).
     pub fn clock(&self) -> &dyn Clock {
         &*self.store.clock
     }
+    /// The underlying connection, for repository code and runtime queries.
     pub fn conn(&mut self) -> &mut SqliteConnection {
         &mut self.tx
     }
@@ -147,12 +151,14 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Commits every row and change-log entry written through this transaction, atomically.
     pub async fn commit(self) -> StoreResult<()> {
         self.tx.commit().await?;
         Ok(())
     }
 }
 
+/// Serialises a record for the change log.
 fn to_value<T: Serialize>(v: &T) -> Value {
     serde_json::to_value(v).expect("records serialise to JSON")
 }

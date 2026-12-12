@@ -27,8 +27,8 @@
 //! fn f(t: Task<Done>, c: &dyn termos_core::Clock, d: termos_core::time::DateTime) { let _ = t.reopen_as_new(c, d, None); }
 //! ```
 //!
-//! Not yet implemented here (added with their modules): `course_id` / `assignment_id`
-//! (College, **T10**) and `series` (Recurrence).
+//! Links to other modules: `course_id` / `assignment_id` (College, **T10**) and `series`
+//! (Recurrence: set on instances a [`crate::recurrence`] series generated).
 
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
@@ -43,15 +43,22 @@ use crate::time::{Clock, Date, DateTime, SpanVal, Timestamp, Tz, instant};
 use crate::types::NonEmptyString;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Stored status of a task. The typestate markers ([`Todo`], [`InProgress`], …) mirror these one-to-one.
 pub enum TaskStatus {
+    /// Not started.
     Todo,
+    /// Started (`started_at` set).
     InProgress,
+    /// Started but blocked on something outside the user's control (`waiting_on` set).
     Waiting,
+    /// Finished (`completed_at` set).
     Done,
+    /// Dropped (`cancelled_at` set; may or may not have been started).
     Cancelled,
 }
 
 impl TaskStatus {
+    /// Stored name (the variant name).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Todo => "Todo",
@@ -61,6 +68,7 @@ impl TaskStatus {
             Self::Cancelled => "Cancelled",
         }
     }
+    /// Inverse of [`TaskStatus::as_str`].
     pub fn parse(s: &str) -> DomainResult<Self> {
         Ok(match s {
             "Todo" => Self::Todo,
@@ -75,6 +83,7 @@ impl TaskStatus {
     pub fn is_open(self) -> bool {
         matches!(self, Self::Todo | Self::InProgress | Self::Waiting)
     }
+    /// Done or Cancelled.
     pub fn is_terminal(self) -> bool {
         !self.is_open()
     }
@@ -86,16 +95,20 @@ impl TaskStatus {
 pub struct TzName(String);
 
 impl TzName {
+    /// Accepts only names known to the bundled tz database.
     pub fn parse(s: &str) -> DomainResult<Self> {
         Tz::get(s).map_err(|e| DomainError::invalid("time zone", e.to_string()))?;
         Ok(Self(s.to_string()))
     }
+    /// The IANA name of `tz`, or `UTC` for zones without a name (fixed offsets).
     pub fn from_tz(tz: &Tz) -> Self {
         Self(tz.iana_name().unwrap_or("UTC").to_string())
     }
+    /// The time zone itself (looked up again; the name was validated on construction).
     pub fn tz(&self) -> Tz {
         Tz::get(&self.0).expect("validated on construction")
     }
+    /// The IANA name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -115,30 +128,51 @@ impl From<TzName> for String {
 /// The stored task record (any status).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskData {
+    /// Record header.
     pub meta: Meta,
+    /// Title.
     pub title: NonEmptyString,
+    /// Optional longer description.
     pub description: Option<NonEmptyString>,
+    /// Current status; must agree with the timestamp fields (**T1**).
     pub status: TaskStatus,
+    /// Day to look at the task again; today or later on create (**T3**), never after the due date (**T4**).
     pub review_date: Option<Date>,
+    /// Due date as a wall-clock time in [`TaskData::tz`] (see [`TaskData::due_at`]).
     pub due_date: DateTime,
+    /// The first due date. Never changes (**T6**), so "on time" metrics can't be gamed by moving the due date.
     pub original_due_date: DateTime,
+    /// Effort guess, positive if set (**T14**); enables estimate-vs-actual insights.
     pub estimate: Option<SpanVal>,
+    /// When the task was last marked reviewed.
     pub last_reviewed_at: Option<Timestamp>,
+    /// The effective time zone when the task was created; resolves `due_date` / `available_from` to instants.
     pub tz: TzName,
+    /// What the task waits on; set exactly when the status is Waiting (**T1**).
     pub waiting_on: Option<NonEmptyString>,
+    /// The Done/Cancelled task this one reopens (**T8**); set only by [`Task::reopen_as_new`].
     pub reopened_from: Option<Ref<TaskData>>,
+    /// Earliest time the task may be started (**T11**, **T12**), in `tz`. `None` = available now.
     pub available_from: Option<DateTime>,
+    /// Tasks that must be Done or Cancelled before this one starts (**T7**, **T13**).
     pub depends_on: Vec<Ref<TaskData>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Linked locations (no duplicates, **TG2**).
     pub locations: Vec<Ref<Location>>,
     /// Course work link (**T10**: an assignment implies its course).
     pub course_id: Option<Ref<crate::college::Course>>,
+    /// The assignment this task works on; requires `course_id` to be that assignment's course (**T10**).
     pub assignment_id: Option<Ref<crate::college::AssignmentData>>,
     /// Set on instances generated by a recurring series.
     pub series: Option<crate::recurrence::SeriesLink>,
+    /// When `start()` ran.
     pub started_at: Option<Timestamp>,
+    /// When `complete()` ran.
     pub completed_at: Option<Timestamp>,
+    /// When `cancel()` ran.
     pub cancelled_at: Option<Timestamp>,
 }
 
@@ -155,7 +189,9 @@ impl Record for TaskData {
 /// Derived phase of a Todo task (**T12**).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TodoPhase {
+    /// Todo, but `available_from` is still in the future.
     NotYetAvailable,
+    /// Todo and startable (as far as **T12** goes).
     Available,
 }
 
@@ -164,6 +200,7 @@ impl TaskData {
     pub fn due_at(&self) -> Timestamp {
         instant(self.due_date, &self.tz.tz())
     }
+    /// `original_due_date` resolved in the task's time zone.
     pub fn original_due_at(&self) -> Timestamp {
         instant(self.original_due_date, &self.tz.tz())
     }
@@ -171,6 +208,7 @@ impl TaskData {
     pub fn is_available(&self, clock: &dyn Clock) -> bool {
         self.available_from.is_none_or(|a| instant(a, &self.tz.tz()) <= clock.now())
     }
+    /// The Todo sub-phase (**T12**); `None` for any other status.
     pub fn phase(&self, clock: &dyn Clock) -> Option<TodoPhase> {
         (self.status == TaskStatus::Todo)
             .then(|| if self.is_available(clock) { TodoPhase::Available } else { TodoPhase::NotYetAvailable })
@@ -234,7 +272,9 @@ fn check_t1(t: &TaskData) -> DomainResult<()> {
 
 // ───────────────────────────── typestates ─────────────────────────────
 
+/// Typestate marker for [`Task`]. Implemented by the zero-sized types [`Todo`], [`InProgress`], [`Waiting`], [`Done`], [`Cancelled`].
 pub trait TaskState {
+    /// The stored status this marker stands for.
     const STATUS: TaskStatus;
 }
 /// States from which a task can still be edited and cancelled.
@@ -244,6 +284,7 @@ pub trait TerminalTaskState: TaskState {}
 
 macro_rules! state {
     ($name:ident, $open:ident) => {
+        #[doc = concat!("Typestate marker: a task whose status is `", stringify!($name), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name;
         impl TaskState for $name {
@@ -266,16 +307,20 @@ pub struct Task<S: TaskState> {
 }
 
 impl<S: TaskState> Task<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: TaskData) -> Self {
         debug_assert_eq!(data.status, S::STATUS);
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &TaskData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> TaskData {
         self.data
     }
+    /// The task's id.
     pub fn id(&self) -> Id {
         self.data.meta.id
     }
@@ -302,12 +347,14 @@ impl<S: TaskState> Task<S> {
             Ok(())
         })
     }
+    /// Set the linked resources (**TG2**; **L4** is checked by the store).
     pub fn set_resources(self, clock: &dyn Clock, resources: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.resources = resources;
             Ok(())
         })
     }
+    /// Set the linked locations (**TG2**; **L4** is checked by the store).
     pub fn set_locations(self, clock: &dyn Clock, locations: Vec<Ref<Location>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.locations = locations;
@@ -352,19 +399,30 @@ impl<S: TaskState> Task<S> {
 /// Input for [`Task::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewTask {
+    /// Title.
     pub title: NonEmptyString,
+    /// Optional description.
     pub description: Option<NonEmptyString>,
+    /// Optional review date (**T3**, **T4**).
     pub review_date: Option<Date>,
+    /// Due date in the effective time zone; must be in the future (**T5**).
     pub due_date: DateTime,
+    /// Optional effort estimate (**T14**).
     pub estimate: Option<SpanVal>,
+    /// Optional earliest start (**T11**).
     pub available_from: Option<DateTime>,
+    /// Dependencies (**T7**; cycles are checked by the store).
     pub depends_on: Vec<Ref<TaskData>>,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
+    /// Resources.
     pub resources: Vec<Ref<Resource>>,
+    /// Locations.
     pub locations: Vec<Ref<Location>>,
 }
 
 impl NewTask {
+    /// A draft with only the required fields; set the rest with struct update syntax.
     pub fn new(title: NonEmptyString, due_date: DateTime) -> Self {
         Self {
             title,
@@ -392,8 +450,8 @@ impl Task<Todo> {
         Ok(Task::wrap(d))
     }
 
-    /// Creates a Todo task. Checks **T3** (review ≥ today), **T5** (due in the future,
-    /// original = due) plus all `[ALWAYS]` rules. The task's `tz` is the effective tz.
+    /// Builds an unchecked Todo record from a draft (shared by `try_new` and
+    /// `try_new_generated`). The task's `tz` is the clock's effective tz.
     fn draft(clock: &dyn Clock, n: NewTask) -> TaskData {
         let meta = Meta::new(clock);
         let tz = TzName::from_tz(&clock.tz());
@@ -424,6 +482,7 @@ impl Task<Todo> {
         }
     }
 
+    /// Creates a Todo task. Checks **T3** (review ≥ today), **T5** (due in the future, original = due) plus all `[ALWAYS]` rules. The task's `tz` is the clock's effective tz.
     pub fn try_new(clock: &dyn Clock, n: NewTask) -> DomainResult<Self> {
         let d = Self::draft(clock, n);
         let mut c = Checks::new();
@@ -485,6 +544,7 @@ impl Task<Waiting> {
             Ok(())
         })
     }
+    /// Changes what the task is waiting on.
     pub fn try_update_waiting_on(self, clock: &dyn Clock, reason: NonEmptyString) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.waiting_on = Some(reason);
@@ -497,6 +557,7 @@ impl Task<Waiting> {
     }
 }
 
+/// Shared by `Task<InProgress>::try_complete` and `Task<Waiting>::try_complete`.
 fn complete<S: TaskState>(t: Task<S>, clock: &dyn Clock) -> DomainResult<Task<Done>> {
     let now = clock.now();
     t.edit(clock, |d| {
@@ -507,12 +568,14 @@ fn complete<S: TaskState>(t: Task<S>, clock: &dyn Clock) -> DomainResult<Task<Do
 }
 
 impl<S: OpenTaskState> Task<S> {
+    /// Changes the title.
     pub fn try_update_title(self, clock: &dyn Clock, title: NonEmptyString) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.title = title;
             Ok(())
         })
     }
+    /// Sets or clears the description.
     pub fn try_update_description(self, clock: &dyn Clock, description: Option<NonEmptyString>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.description = description;
@@ -630,6 +693,7 @@ impl<S: TerminalTaskState> Task<S> {
 
 /// Status of other tasks (for the `start()` dependency guard).
 pub trait TaskLookup {
+    /// Status of task `id`, or `None` if it doesn't exist.
     fn status_of(&self, id: Id) -> Option<TaskStatus>;
 }
 impl TaskLookup for HashMap<Id, TaskStatus> {
@@ -640,6 +704,7 @@ impl TaskLookup for HashMap<Id, TaskStatus> {
 
 /// Dependency edges of all tasks (for **T7** cycle checks).
 pub trait TaskGraph {
+    /// The ids task `id` depends on (empty if none or unknown).
     fn dependencies_of(&self, id: Id) -> Vec<Id>;
 }
 impl TaskGraph for HashMap<Id, Vec<Id>> {
@@ -668,10 +733,15 @@ pub fn check_no_cycle(me: Id, deps: &[Ref<TaskData>], graph: &dyn TaskGraph) -> 
 /// A task loaded from storage, with its typestate recovered from `status`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnyTask {
+    /// Status Todo.
     Todo(Task<Todo>),
+    /// Status InProgress.
     InProgress(Task<InProgress>),
+    /// Status Waiting.
     Waiting(Task<Waiting>),
+    /// Status Done.
     Done(Task<Done>),
+    /// Status Cancelled.
     Cancelled(Task<Cancelled>),
 }
 
@@ -687,6 +757,7 @@ impl AnyTask {
             TaskStatus::Cancelled => Self::Cancelled(Task::wrap(d)),
         })
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &TaskData {
         match self {
             Self::Todo(t) => t.data(),
@@ -696,6 +767,7 @@ impl AnyTask {
             Self::Cancelled(t) => t.data(),
         }
     }
+    /// Unwraps the record, whatever the state.
     pub fn into_data(self) -> TaskData {
         match self {
             Self::Todo(t) => t.into_data(),
@@ -705,6 +777,7 @@ impl AnyTask {
             Self::Cancelled(t) => t.into_data(),
         }
     }
+    /// The stored status.
     pub fn status(&self) -> TaskStatus {
         self.data().status
     }
@@ -715,12 +788,14 @@ impl AnyTask {
             other => Err(DomainError::wrong_state(other.status(), action)),
         }
     }
+    /// Like [`AnyTask::into_todo`], for InProgress.
     pub fn into_in_progress(self, action: &'static str) -> DomainResult<Task<InProgress>> {
         match self {
             Self::InProgress(t) => Ok(t),
             other => Err(DomainError::wrong_state(other.status(), action)),
         }
     }
+    /// Like [`AnyTask::into_todo`], for Waiting.
     pub fn into_waiting(self, action: &'static str) -> DomainResult<Task<Waiting>> {
         match self {
             Self::Waiting(t) => Ok(t),

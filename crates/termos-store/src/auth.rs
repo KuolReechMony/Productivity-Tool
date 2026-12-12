@@ -16,10 +16,12 @@ use crate::store::WriteTx;
 
 const T: &str = "auth_config";
 
+/// An `Invalid` error for a column that failed to parse.
 fn bad(field: &'static str, e: impl ToString) -> DomainError {
     DomainError::invalid(field, e.to_string())
 }
 
+/// ISO 8601 text of an optional span.
 fn span_text(s: &Option<SpanVal>) -> Option<String> {
     s.map(|s| s.0.to_string())
 }
@@ -35,6 +37,7 @@ struct TotpCols {
     last: Option<i64>,
 }
 
+/// Flattens the optional TOTP config into nullable columns.
 fn totp_cols(t: &Option<TotpConfig>) -> TotpCols {
     match t {
         None => TotpCols { ct: None, nonce: None, ver: None, digits: None, period: None, enabled: None, last: None },
@@ -50,6 +53,7 @@ fn totp_cols(t: &Option<TotpConfig>) -> TotpCols {
     }
 }
 
+/// The record's columns, ready to bind.
 struct EscrowCols {
     hash: String,
     salt: Vec<u8>,
@@ -57,6 +61,7 @@ struct EscrowCols {
     nonce: Vec<u8>,
     ver: i64,
 }
+/// Flattens a key escrow into its columns.
 fn escrow_cols(e: &KeyEscrow) -> EscrowCols {
     EscrowCols {
         hash: e.hash.0.clone(),
@@ -66,9 +71,11 @@ fn escrow_cols(e: &KeyEscrow) -> EscrowCols {
         ver: i64::from(e.wrapped.0.key_version),
     }
 }
+/// A `Corrupt` error for this table.
 fn corrupt(m: &str) -> crate::error::StoreError {
     crate::error::StoreError::Corrupt { table: T, message: m.into() }
 }
+/// Rebuilds a key escrow from its columns; all must be present.
 fn escrow_from(
     hash: Option<String>,
     salt: Option<Vec<u8>>,
@@ -90,6 +97,7 @@ fn escrow_from(
     })
 }
 
+/// Replaces the recovery-code rows of the account.
 async fn insert_codes(conn: &mut SqliteConnection, a: &AuthConfig) -> StoreResult<()> {
     sqlx::query!("DELETE FROM recovery_codes WHERE auth_id = ?", a.meta.id.0).execute(&mut *conn).await?;
     for (i, c) in a.totp.iter().flat_map(|t| t.recovery_codes.iter()).enumerate() {

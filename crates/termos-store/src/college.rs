@@ -77,27 +77,33 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM course_requirement_resources WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
+/// Ids back into typed refs.
 fn refs<X>(v: Vec<Id>) -> Vec<Ref<X>> {
     v.into_iter().map(Ref::new).collect()
 }
 fn meta(id: uuid::Uuid, c: i64, u: i64, a: Option<i64>, t: Option<i64>) -> termos_core::Meta {
     MetaRow { id, created_at: c, updated_at: u, archived_at: a, trashed_at: t }.into_meta()
 }
+/// Parses a stored `YYYY-MM-DD` date.
 fn date(t: &'static str, s: String) -> StoreResult<termos_core::time::Date> {
     parse(t, s.parse().map_err(|e: jiff::Error| DomainError::invalid("date", e.to_string())))
 }
+/// Parses optional stored Markdown.
 fn md(t: &'static str, s: Option<String>) -> StoreResult<Option<Markdown>> {
     s.map(|s| parse(t, Markdown::parse(s))).transpose()
 }
+/// Parses an optional stored percentage.
 fn pct(t: &'static str, s: Option<String>) -> StoreResult<Option<Percent>> {
     s.map(|s| parse(t, Percent::parse(&s))).transpose()
 }
 
 // ───────────── Course ─────────────
 
+/// Replaces the instructor/resource/tag join rows of a course.
 async fn course_joins(conn: &mut SqliteConnection, v: &Course) -> StoreResult<()> {
     let id = v.meta.id;
     del_c_inst(conn, id).await?;
@@ -380,16 +386,19 @@ impl Repo for CourseRequirementData {
 
 // ───────────── operations ─────────────
 
+/// Refs in `after` that `before` didn't hold (only those need the **L4** check).
 fn added<X>(before: Option<&[Ref<X>]>, after: &[Ref<X>]) -> Vec<Id> {
     let had: HashSet<Id> = before.map(ids).unwrap_or_default().into_iter().collect();
     ids(after).into_iter().filter(|i| !had.contains(i)).collect()
 }
 
+/// `NotFound` for `T` with `id`.
 fn not_found<T: Record>(id: Id) -> StoreError {
     StoreError::NotFound { record_type: T::RECORD_TYPE, id }
 }
 
 impl<'s> WriteTx<'s> {
+    /// **L4** for each id in `ids`.
     async fn refs_active<T: Repo>(&mut self, ids: Vec<Id>) -> StoreResult<()> {
         for id in ids {
             self.ensure_ref_active::<T>("L4", id).await?;
@@ -397,10 +406,12 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Loads a course or `NotFound`.
     async fn course(&mut self, id: Id) -> StoreResult<Course> {
         Course::get(self.conn(), id).await?.ok_or_else(|| not_found::<Course>(id))
     }
 
+    /// Saves a new course (**L4** on instructors, location, resources, tags) and logs `create`.
     pub async fn create_course(&mut self, v: &Course) -> StoreResult<()> {
         self.refs_active::<Contact>(ids(&v.instructors)).await?;
         self.refs_active::<Location>(v.location.map(|l| vec![l.id]).unwrap_or_default()).await?;
@@ -453,6 +464,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves a new session: its course must be Active (**L4**) and contain the session dates (**CS1**).
     pub async fn create_session(&mut self, s: &CourseSession<Scheduled>) -> StoreResult<()> {
         let d = s.data();
         self.ensure_ref_active::<Course>("L4", d.course_id.id).await?;
@@ -463,6 +475,7 @@ impl<'s> WriteTx<'s> {
         self.create(d).await
     }
 
+    /// Saves an edited session; re-checks **CS1** against the course when the times change, **L4** on new refs.
     pub async fn save_session(
         &mut self,
         action: &str,
@@ -481,6 +494,7 @@ impl<'s> WriteTx<'s> {
         self.save(action, b, a).await
     }
 
+    /// Loads a session with its typestate. `NotFound` if missing.
     pub async fn load_session(&mut self, id: Id) -> StoreResult<AnyCourseSession> {
         let d = CourseSessionData::get(self.conn(), id).await?.ok_or_else(|| not_found::<CourseSessionData>(id))?;
         Ok(AnyCourseSession::from_data(d))
@@ -508,6 +522,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves a new assignment: course Active (**L4**), weights of the course ≤ 100 % (**AG5**).
     pub async fn create_assignment(&mut self, v: &Assignment<Pending>) -> StoreResult<()> {
         let d = v.data();
         self.ensure_ref_active::<Course>("L4", d.course_id.id).await?;
@@ -517,6 +532,7 @@ impl<'s> WriteTx<'s> {
         self.create(d).await
     }
 
+    /// Saves an edited assignment; re-checks **AG5** when the weight changes, **L4** on new refs. `original_due` is protected by a DB trigger (**AG1**).
     pub async fn save_assignment(&mut self, action: &str, b: &AssignmentData, a: &AssignmentData) -> StoreResult<()> {
         if b.weight != a.weight {
             self.check_weights(a).await?;
@@ -534,11 +550,13 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Loads an assignment with its typestate. `NotFound` if missing.
     pub async fn load_assignment(&mut self, id: Id) -> StoreResult<AnyAssignment> {
         let d = AssignmentData::get(self.conn(), id).await?.ok_or_else(|| not_found::<AssignmentData>(id))?;
         Ok(AnyAssignment::from_data(d))
     }
 
+    /// Saves a new requirement (course Active, **L4**).
     pub async fn create_requirement(&mut self, v: &CourseRequirement<Needed>) -> StoreResult<()> {
         let d = v.data();
         self.ensure_ref_active::<Course>("L4", d.course_id.id).await?;
@@ -546,6 +564,7 @@ impl<'s> WriteTx<'s> {
         self.create(d).await
     }
 
+    /// Saves an edited requirement (**L4** on a newly linked asset and new resources).
     pub async fn save_requirement(
         &mut self,
         action: &str,

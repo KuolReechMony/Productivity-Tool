@@ -15,9 +15,13 @@ use crate::{impl_record, setters};
 /// A value object inside a recipe (no id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ingredient {
+    /// Ingredient name; unique case-insensitively within a recipe (**RE3**).
     pub name: NonEmptyString,
+    /// Amount, positive when given (**IN1**).
     pub quantity: Option<Decimal>,
+    /// Unit of `quantity` (`g`, `cup`, …); only allowed with a quantity (**IN1**).
     pub unit: Option<NonEmptyString>,
+    /// The recipe works without it.
     pub is_optional: bool,
 }
 
@@ -33,6 +37,7 @@ impl Ingredient {
         v.validate()?;
         Ok(v)
     }
+    /// Checks **IN1**.
     pub fn validate(&self) -> DomainResult<()> {
         let mut c = Checks::new();
         c.require(self.quantity.is_none_or(|q| q > Decimal::ZERO), "IN1", || "quantity must be > 0".into());
@@ -42,22 +47,34 @@ impl Ingredient {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A recipe. Title unique (**RE2**, store).
 pub struct Recipe {
+    /// Record header.
     pub meta: Meta,
+    /// Title; unique case-insensitively (**RE2**).
     pub title: NonEmptyString,
+    /// Short description.
     pub description: NonEmptyString,
+    /// Preparation time in minutes.
     pub prep_time_mins: u32,
+    /// Cooking time in minutes.
     pub cook_time_mins: u32,
+    /// How many servings the quantities make; at least 1 (**RE1**).
     pub servings: u8,
+    /// Ingredients; at least one, names unique (**RE1**, **RE3**).
     pub ingredients: Vec<Ingredient>,
+    /// Instruction steps in order; at least one (**RE1**).
     pub instructions: Vec<NonEmptyString>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(Recipe, "Recipe");
 
 impl Recipe {
     #[allow(clippy::too_many_arguments)]
+    /// A new recipe; checks **RE1**, **RE3**, **IN1**.
     pub fn try_new(
         clock: &dyn Clock,
         title: NonEmptyString,
@@ -103,10 +120,12 @@ impl Recipe {
         c.finish()
     }
 
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
 
+    /// Replaces title, description, prep/cook times and servings in one edit.
     pub fn try_update_meta(
         self,
         clock: &dyn Clock,
@@ -125,12 +144,14 @@ impl Recipe {
             Ok(())
         })
     }
+    /// Appends an ingredient (**RE3**, **IN1**).
     pub fn try_add_ingredient(self, clock: &dyn Clock, i: Ingredient) -> DomainResult<Self> {
         self.edit(clock, |v| {
             v.ingredients.push(i);
             Ok(())
         })
     }
+    /// Replaces the ingredient at `index` (`Invalid` if out of range).
     pub fn try_update_ingredient(self, clock: &dyn Clock, index: usize, i: Ingredient) -> DomainResult<Self> {
         self.edit(clock, |v| {
             let slot = v
@@ -141,6 +162,7 @@ impl Recipe {
             Ok(())
         })
     }
+    /// Removes the ingredient at `index` (`Invalid` if out of range; **RE1** keeps at least one).
     pub fn try_remove_ingredient(self, clock: &dyn Clock, index: usize) -> DomainResult<Self> {
         self.edit(clock, |v| {
             if index >= v.ingredients.len() {
@@ -174,11 +196,14 @@ impl Recipe {
 /// Payload of a `log_cooked` change-log entry (cooking-frequency insight; no record update).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CookedLog {
+    /// When it was cooked (wall-clock time in the effective tz); not in the future (**RE4**).
     pub on: crate::time::DateTime,
+    /// How many servings were made (≥ 1, **RE1**).
     pub servings: u8,
 }
 
 impl CookedLog {
+    /// Checks **RE1** (servings ≥ 1) and **RE4** (not in the future).
     pub fn new(clock: &dyn Clock, on: crate::time::DateTime, servings: u8) -> DomainResult<Self> {
         if servings == 0 {
             return Err(DomainError::rule("RE1", "servings must be >= 1"));

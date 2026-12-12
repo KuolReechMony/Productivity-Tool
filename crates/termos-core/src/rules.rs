@@ -19,15 +19,20 @@ impl fmt::Display for RuleId {
 /// One violated rule, with a human-readable message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
+    /// The rule that was broken.
     pub rule: RuleId,
+    /// The field the violation is about, when it concerns one field (lets the UI highlight it).
     pub field: Option<&'static str>,
+    /// Human-readable explanation, shown to the user after the rule ID.
     pub message: String,
 }
 
 impl Violation {
+    /// A violation of `rule` that is not tied to one field.
     pub fn new(rule: &'static str, message: impl Into<String>) -> Self {
         Self { rule: RuleId(rule), field: None, message: message.into() }
     }
+    /// A violation of `rule` about `field`.
     pub fn on(rule: &'static str, field: &'static str, message: impl Into<String>) -> Self {
         Self { rule: RuleId(rule), field: Some(field), message: message.into() }
     }
@@ -45,25 +50,39 @@ pub enum DomainError {
     /// One or more rules failed.
     #[error("{}", display_violations(.0))]
     Violations(Vec<Violation>),
-    /// The action is not allowed from the record's current state.
+    /// The action is not allowed from the record's current state (typestate or status).
     #[error("cannot {action} from state {from}")]
-    WrongState { from: String, action: &'static str },
-    /// An input value could not be parsed into a verified type.
+    WrongState {
+        /// The current state, in its `Debug` form.
+        from: String,
+        /// The attempted action (`start`, `cancel`, …).
+        action: &'static str,
+    },
+    /// An input value (from the UI or a corrupt DB row) could not be parsed into a verified type.
     #[error("invalid {kind}: {message}")]
-    Invalid { kind: &'static str, message: String },
+    Invalid {
+        /// What was being parsed (`email`, `currency`, …).
+        kind: &'static str,
+        /// Why it was rejected.
+        message: String,
+    },
 }
 
+/// Joins violations as `RULE: message; RULE: message`.
 fn display_violations(v: &[Violation]) -> String {
     v.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
 }
 
 impl DomainError {
+    /// Shorthand for a single [`Violation`] of `rule`.
     pub fn rule(rule: &'static str, message: impl Into<String>) -> Self {
         Self::Violations(vec![Violation::new(rule, message)])
     }
+    /// Shorthand for [`DomainError::Invalid`].
     pub fn invalid(kind: &'static str, message: impl Into<String>) -> Self {
         Self::Invalid { kind, message: message.into() }
     }
+    /// Shorthand for [`DomainError::WrongState`]; `from` is formatted with `Debug`.
     pub fn wrong_state(from: impl fmt::Debug, action: &'static str) -> Self {
         Self::WrongState { from: format!("{from:?}"), action }
     }
@@ -80,6 +99,7 @@ impl DomainError {
     }
 }
 
+/// Result alias used by every domain method.
 pub type DomainResult<T> = Result<T, DomainError>;
 
 /// Collects violations and turns them into a result.
@@ -87,6 +107,7 @@ pub type DomainResult<T> = Result<T, DomainError>;
 pub struct Checks(Vec<Violation>);
 
 impl Checks {
+    /// An empty collector.
     pub fn new() -> Self {
         Self::default()
     }
@@ -97,16 +118,19 @@ impl Checks {
         }
         self
     }
+    /// Records a violation unconditionally.
     pub fn push(&mut self, v: Violation) -> &mut Self {
         self.0.push(v);
         self
     }
+    /// Merges the violations from another check. Non-rule errors in `other` are ignored.
     pub fn extend(&mut self, other: DomainResult<()>) -> &mut Self {
         if let Err(DomainError::Violations(v)) = other {
             self.0.extend(v);
         }
         self
     }
+    /// `Ok(())` when nothing was recorded, otherwise all violations at once (so the UI can show every problem, not just the first).
     pub fn finish(self) -> DomainResult<()> {
         if self.0.is_empty() { Ok(()) } else { Err(DomainError::Violations(self.0)) }
     }

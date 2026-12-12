@@ -31,6 +31,7 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM wiki_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
@@ -99,6 +100,7 @@ impl Repo for Wiki {
 }
 
 impl<'s> WriteTx<'s> {
+    /// **L4** for tags and resources added by this change.
     async fn wiki_refs(&mut self, before: Option<&Wiki>, v: &Wiki) -> StoreResult<()> {
         let had: HashSet<Id> =
             before.map(|b| ids(&b.tags).into_iter().chain(ids(&b.resources)).collect()).unwrap_or_default();
@@ -110,10 +112,12 @@ impl<'s> WriteTx<'s> {
         }
         Ok(())
     }
+    /// Saves a new wiki page (**L4** on tags, resources) and logs `create`.
     pub async fn create_wiki(&mut self, v: &Wiki) -> StoreResult<()> {
         self.wiki_refs(None, v).await?;
         self.create(v).await
     }
+    /// Saves an edited wiki page (**L4** on newly added refs) and logs `action`.
     pub async fn save_wiki(&mut self, action: &str, b: &Wiki, a: &Wiki) -> StoreResult<()> {
         self.wiki_refs(Some(b), a).await?;
         self.save(action, b, a).await

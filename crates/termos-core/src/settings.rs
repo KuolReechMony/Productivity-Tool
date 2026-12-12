@@ -15,12 +15,16 @@ use crate::{impl_record, str_enum};
 /// The period is half-open: it covers `min <= at < max`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsOverride {
+    /// When the override applies (half-open, see the type docs); periods must not overlap (**US2**).
     pub period: Range<Timestamp>,
+    /// Time zone to use instead of the base one.
     pub home_tz: Option<TzName>,
+    /// Active hours to use instead of the base ones.
     pub active_hours: Option<Availability>,
 }
 
 impl SettingsOverride {
+    /// Whether the override applies at `at` (half-open period).
     fn covers(&self, at: Timestamp) -> bool {
         *self.period.min() <= at && at < *self.period.max()
     }
@@ -29,10 +33,15 @@ impl SettingsOverride {
 /// Singleton record (**US3**: never trashed or purged; the store enforces it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
+    /// Record header.
     pub meta: Meta,
+    /// When TermOS was first started (analytics baseline); not after `meta.created_at` (**US1**).
     pub app_started_at: Timestamp,
+    /// The user's base time zone (see [`UserSettings::effective_settings`]).
     pub home_tz: TzName,
+    /// When the user is normally active (opening-hours syntax).
     pub active_hours: Availability,
+    /// Temporary overrides, sorted by start; each changes something and none overlap (**US2**).
     pub overrides: Vec<SettingsOverride>,
 }
 impl_record!(UserSettings, "UserSettings");
@@ -46,6 +55,7 @@ impl UserSettings {
         Ok(v)
     }
 
+    /// **US1**, **US2**, **US3** plus **L1**/**L2**.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(clock.now()));
@@ -65,15 +75,18 @@ impl UserSettings {
         c.finish()
     }
 
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
+    /// Changes the base time zone.
     pub fn set_home_tz(self, clock: &dyn Clock, tz: TzName) -> DomainResult<Self> {
         self.edit(clock, |v| {
             v.home_tz = tz;
             Ok(())
         })
     }
+    /// Changes the base active hours.
     pub fn set_active_hours(self, clock: &dyn Clock, a: Availability) -> DomainResult<Self> {
         self.edit(clock, |v| {
             v.active_hours = a;
@@ -88,6 +101,7 @@ impl UserSettings {
             Ok(())
         })
     }
+    /// Removes the override at `index` (`Invalid` if out of range).
     pub fn try_remove_override(self, clock: &dyn Clock, index: usize) -> DomainResult<Self> {
         self.edit(clock, |v| {
             if index >= v.overrides.len() {
@@ -110,22 +124,53 @@ impl UserSettings {
 // ───────────── Mode ─────────────
 
 str_enum! {
-    pub enum Module { Tasks, Events, Finance, Career, College, Nutrition, Wikis, Checklists, Inventory, Feeds, Account }
+    /// A top-level area of the app that a [`Mode`] can enable.
+    pub enum Module {
+        /// Tasks module.
+        Tasks,
+        /// Events module.
+        Events,
+        /// Finance module.
+        Finance,
+        /// Career module.
+        Career,
+        /// College module.
+        College,
+        /// Nutrition module.
+        Nutrition,
+        /// Wikis module.
+        Wikis,
+        /// Checklists module.
+        Checklists,
+        /// Inventory module.
+        Inventory,
+        /// Feeds: weather, soccer, F1, films (not implemented yet).
+        Feeds,
+        /// Account, settings and modes (always enabled, **MD2**).
+        Account,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A named set of enabled modules (core spec §13.2). Exactly one mode is active (**MD1**, store).
 pub struct Mode {
+    /// Record header.
     pub meta: Meta,
+    /// Display name (`Work`, `Study`, …).
     pub name: NonEmptyString,
+    /// Modules shown in this mode; always includes Account (**MD2**), no repeats (**MD3**).
     pub modules: Vec<Module>,
+    /// When true, background jobs of modules not in `modules` are paused (**MD5**).
     pub pause_jobs_of_disabled: bool,
     /// Changed only by the store's `activate_mode` (**MD1**).
     pub is_active: bool,
+    /// Position in the mode switcher.
     pub sort_order: u8,
 }
 impl_record!(Mode, "Mode");
 
 impl Mode {
+    /// A new, inactive mode that pauses jobs of disabled modules.
     pub fn try_new(
         clock: &dyn Clock,
         name: NonEmptyString,
@@ -151,9 +196,11 @@ impl Mode {
         c.finish()
     }
 
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
+    /// Replaces name, modules and the job-pausing flag.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -168,6 +215,7 @@ impl Mode {
             Ok(())
         })
     }
+    /// Changes the position in the mode switcher.
     pub fn set_sort_order(self, clock: &dyn Clock, sort_order: u8) -> DomainResult<Self> {
         self.edit(clock, |v| {
             v.sort_order = sort_order;

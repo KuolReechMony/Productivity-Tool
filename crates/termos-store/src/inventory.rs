@@ -63,9 +63,11 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM lent_item_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
+/// Ids back into typed refs.
 fn refs<X>(v: Vec<Id>) -> Vec<Ref<X>> {
     v.into_iter().map(Ref::new).collect()
 }
@@ -270,6 +272,7 @@ fn added<X>(before: Option<&[Ref<X>]>, after: &[Ref<X>]) -> Vec<Id> {
 }
 
 impl<'s> WriteTx<'s> {
+    /// **L4** for tags and resources.
     async fn inv_refs(&mut self, tags: Vec<Id>, resources: Vec<Id>) -> StoreResult<()> {
         for id in tags {
             self.ensure_ref_active::<Tag>("L4", id).await?;
@@ -280,6 +283,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves a new asset (**L4** on location, tags, resources) and logs `create`.
     pub async fn create_asset(&mut self, v: &Asset) -> StoreResult<()> {
         if let Some(l) = v.location {
             self.ensure_ref_active::<Location>("L4", l.id).await?;
@@ -287,6 +291,7 @@ impl<'s> WriteTx<'s> {
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
         self.create(v).await
     }
+    /// Saves an edited asset (**L4** on newly added refs) and logs `action`.
     pub async fn save_asset(&mut self, action: &str, b: &Asset, a: &Asset) -> StoreResult<()> {
         if let Some(l) = a.location.filter(|l| b.location != Some(*l)) {
             self.ensure_ref_active::<Location>("L4", l.id).await?;
@@ -295,6 +300,7 @@ impl<'s> WriteTx<'s> {
         self.save(action, b, a).await
     }
 
+    /// Saves a new document (**L4** on asset, tags, resources) and logs `create`.
     pub async fn create_document(&mut self, v: &Document) -> StoreResult<()> {
         if let Some(x) = v.asset_id {
             self.ensure_ref_active::<Asset>("L4", x.id).await?;
@@ -302,6 +308,7 @@ impl<'s> WriteTx<'s> {
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
         self.create(v).await
     }
+    /// Saves an edited document (**L4** on newly added refs) and logs `action`.
     pub async fn save_document(&mut self, action: &str, b: &Document, a: &Document) -> StoreResult<()> {
         if let Some(x) = a.asset_id.filter(|x| b.asset_id != Some(*x)) {
             self.ensure_ref_active::<Asset>("L4", x.id).await?;
@@ -319,6 +326,7 @@ impl<'s> WriteTx<'s> {
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
         self.create(v).await
     }
+    /// Saves an edited or returned/un-returned item. **L4** on a changed contact and new refs; **LI2** via the unique index.
     pub async fn save_lent_item(&mut self, action: &str, b: &LentItemData, a: &LentItemData) -> StoreResult<()> {
         if b.contact != a.contact {
             self.ensure_ref_active::<Contact>("L4", a.contact.id).await?;
@@ -326,6 +334,7 @@ impl<'s> WriteTx<'s> {
         self.inv_refs(added(Some(&b.tags), &a.tags), added(Some(&b.resources), &a.resources)).await?;
         self.save(action, b, a).await
     }
+    /// Loads a lent item with its typestate. `NotFound` if missing.
     pub async fn load_lent_item(&mut self, id: Id) -> StoreResult<AnyLentItem> {
         let d = LentItemData::get(self.conn(), id)
             .await?

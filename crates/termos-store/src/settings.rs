@@ -91,6 +91,7 @@ impl Repo for UserSettings {
     }
 }
 
+/// Replaces the settings-override rows.
 async fn insert_overrides(conn: &mut SqliteConnection, v: &UserSettings) -> StoreResult<()> {
     for o in &v.overrides {
         let (s, e) = (to_micros(*o.period.min()), to_micros(*o.period.max()));
@@ -177,6 +178,7 @@ impl Repo for Mode {
     }
 }
 
+/// Replaces the module rows of a mode.
 async fn insert_modules(conn: &mut SqliteConnection, v: &Mode) -> StoreResult<()> {
     for (i, m) in v.modules.iter().enumerate() {
         let (pos, name) = (i as i64, m.as_str());
@@ -246,6 +248,7 @@ impl<'s> WriteTx<'s> {
         Ok(s)
     }
 
+    /// Saves edited settings and logs `action`. (The singleton can't be archived, trashed or purged: **US3**, a CHECK plus a trigger.)
     pub async fn save_settings(
         &mut self,
         action: &str,
@@ -255,6 +258,7 @@ impl<'s> WriteTx<'s> {
         self.save(action, before, after).await
     }
 
+    /// Saves a new, inactive mode. **MD1**: making a mode active goes through [`WriteTx::activate_mode`].
     pub async fn create_mode(&mut self, m: &Mode) -> StoreResult<()> {
         if m.is_active {
             return Err(DomainError::rule("MD1", "use activate_mode to make a mode active").into());

@@ -15,12 +15,74 @@ use crate::time::{Clock, Date, DateTime, SpanVal};
 use crate::types::NonEmptyString;
 use crate::{impl_record, str_enum};
 
-str_enum! { pub enum Day { Mon, Tue, Wed, Thu, Fri, Sat, Sun } }
-str_enum! { pub enum Nth { First, Second, Third, Fourth, Last } }
-str_enum! { pub enum SeriesTarget { Task, Event, CourseSession, Assignment, Transaction, Budget, ChecklistRun } }
-str_enum! { pub enum RepeatFrom { Schedule, Completion } }
+str_enum! {
+    /// Day of the week (Monday first, matching `ALL` order used by `Day::of`).
+    pub enum Day {
+        /// Monday.
+        Mon,
+        /// Tuesday.
+        Tue,
+        /// Wednesday.
+        Wed,
+        /// Thursday.
+        Thu,
+        /// Friday.
+        Fri,
+        /// Saturday.
+        Sat,
+        /// Sunday.
+        Sun,
+    }
+}
+str_enum! {
+    /// Which weekday of the month, for [`Repeat::MonthlyOnWeekday`]. The order matters:
+    /// `First`..`Fourth` are matched by their position in `ALL`.
+    pub enum Nth {
+        /// Days 1–7.
+        First,
+        /// Days 8–14.
+        Second,
+        /// Days 15–21.
+        Third,
+        /// Days 22–28.
+        Fourth,
+        /// The last seven days of the month.
+        Last,
+    }
+}
+str_enum! {
+    /// The record type a series generates. Only `Task` and `Event` are implemented; the
+    /// others are reserved by the spec and rejected by [`Series::check_template`].
+    pub enum SeriesTarget {
+        /// Generates [`Task`]s.
+        Task,
+        /// Generates [`Event`]s.
+        Event,
+        /// Course sessions (not implemented yet).
+        CourseSession,
+        /// Assignments (not implemented yet).
+        Assignment,
+        /// Finance transactions, e.g. subscription billing (not implemented yet).
+        Transaction,
+        /// Budget periods (not implemented yet).
+        Budget,
+        /// Checklist runs (not implemented yet).
+        ChecklistRun,
+    }
+}
+str_enum! {
+    /// What the next occurrence is counted from.
+    pub enum RepeatFrom {
+        /// The fixed pattern from the anchor; instances are generated ahead up to the horizon.
+        Schedule,
+        /// The previous instance's completion date; the next instance is generated when the
+        /// current one finishes (**G3**). Task series only (**SE2**).
+        Completion,
+    }
+}
 
 impl Day {
+    /// The weekday of `d` (relies on `ALL` being in Monday-first order).
     fn of(d: Date) -> Self {
         Self::ALL[d.weekday().to_monday_zero_offset() as usize]
     }
@@ -28,45 +90,91 @@ impl Day {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
+/// When a series repeats. Stored as JSON tagged by `kind`.
 pub enum Repeat {
-    EveryNDays { n: u16 },
-    Weekly { every_n_weeks: u16, days: Vec<Day> },
-    MonthlyOnDay { every_n_months: u16, day: u8 },
-    MonthlyOnWeekday { every_n_months: u16, nth: Nth, day: Day },
-    Yearly { month: u8, day: u8 },
+    /// Every `n` days from the anchor.
+    EveryNDays {
+        /// Interval in days (≥ 1).
+        n: u16,
+    },
+    /// On the listed weekdays, every `every_n_weeks` weeks (weeks counted Monday to Monday
+    /// from the anchor's week).
+    Weekly {
+        /// Interval in weeks (≥ 1).
+        every_n_weeks: u16,
+        /// Weekdays; at least one, no repeats.
+        days: Vec<Day>,
+    },
+    /// On day `day` of every `every_n_months` months; clamped to the month's last day
+    /// (31 → 30/28/29).
+    MonthlyOnDay {
+        /// Interval in months (≥ 1).
+        every_n_months: u16,
+        /// Day of the month, 1–31.
+        day: u8,
+    },
+    /// On the `nth` `day` of every `every_n_months` months (e.g. the last Friday).
+    MonthlyOnWeekday {
+        /// Interval in months (≥ 1).
+        every_n_months: u16,
+        /// Which one in the month.
+        nth: Nth,
+        /// The weekday.
+        day: Day,
+    },
+    /// Once a year on `month`/`day`; Feb 29 falls on Feb 28 in non-leap years.
+    Yearly {
+        /// Month, 1–12.
+        month: u8,
+        /// Day of the month (must exist in a leap year).
+        day: u8,
+    },
+    /// Monday to Friday.
     Weekdays,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value")]
+/// When a series stops producing occurrences.
 pub enum SeriesEnd {
+    /// Runs until stopped.
     Never,
+    /// Last allowed occurrence date (inclusive).
     Until(Date),
+    /// Total number of occurrences, counting skipped ones (**SE8**).
     Count(u32),
 }
 
 /// Relative fields of an instance, from the occurrence date-time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offsets {
+    /// Event length (default 1 hour).
     pub duration: Option<SpanVal>,
+    /// Task due date = occurrence + this (default: the occurrence itself).
     pub due: Option<SpanVal>,
+    /// Task `available_from` = occurrence + this.
     pub available_from: Option<SpanVal>,
+    /// Task review date = (occurrence + this).date().
     pub review: Option<SpanVal>,
 }
 
 /// Embedded on every instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeriesLink {
+    /// The series that generated the instance.
     pub series_id: Ref<Series>,
+    /// Which occurrence this is; unique per series and table (**SE3**).
     pub occurrence: Date,
     /// True once the instance was edited on its own: bulk edits leave it alone.
     pub detached: bool,
 }
 
+/// Whole calendar months from `a`'s month to `b`'s month (days ignored).
 fn months_between(a: Date, b: Date) -> i32 {
     (i32::from(b.year()) - i32::from(a.year())) * 12 + i32::from(b.month()) - i32::from(a.month())
 }
 
+/// The Monday of `d`'s week.
 fn monday_of(d: Date) -> Date {
     d.checked_sub(jiff::Span::new().days(i64::from(d.weekday().to_monday_zero_offset()))).expect("in range")
 }
@@ -152,23 +260,33 @@ impl Repeat {
 /// A recurring series (stored record).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Series {
+    /// Record header.
     pub meta: Meta,
+    /// What kind of record each occurrence becomes (only Task and Event are generated so far).
     pub target: SeriesTarget,
     /// Course for sessions/assignments, Subscription for billing, Checklist for runs.
     pub parent_id: Option<Id>,
     /// Field values copied into each instance (checked by building one: **SE5**).
     pub template: serde_json::Value,
+    /// Relative fields of each instance (due, duration, …).
     pub offsets: Offsets,
+    /// The repeat rule (**SE1**).
     pub pattern: Repeat,
     /// The first occurrence; its time of day is used for every occurrence.
     pub anchor: DateTime,
+    /// Effective time zone when the series was created; occurrences are wall-clock times in it.
     pub tz: TzName,
+    /// When the series ends.
     pub end: SeriesEnd,
+    /// Repeat on a fixed schedule, or from each completion (Task series only, **SE2**).
     pub mode: RepeatFrom,
+    /// How far ahead instances are generated (default 3 months, **G1**).
     pub horizon: SpanVal,
     /// **G1** high-water mark: nothing on or before it is generated again.
     pub generated_until: Date,
+    /// Occurrence dates that must not be generated (**SE4**, **G1**), sorted.
     pub skipped: Vec<Date>,
+    /// Set by `stop(from)`: no occurrence on or after this date.
     pub stopped_at: Option<Date>,
 }
 impl_record!(Series, "Series");
@@ -176,19 +294,28 @@ impl_record!(Series, "Series");
 /// Input for [`Series::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewSeries {
+    /// Target record type.
     pub target: SeriesTarget,
+    /// Parent record, for targets that have one (see [`Series::parent_id`]).
     pub parent_id: Option<Id>,
+    /// Instance field values ([`TaskTemplate`] / [`EventTemplate`] as JSON).
     pub template: serde_json::Value,
+    /// Relative instance fields.
     pub offsets: Offsets,
+    /// The repeat rule.
     pub pattern: Repeat,
+    /// First occurrence; must match the pattern (**SE1**).
     pub anchor: DateTime,
+    /// When the series ends.
     pub end: SeriesEnd,
+    /// Schedule or completion mode.
     pub mode: RepeatFrom,
     /// Default 3 months.
     pub horizon: Option<SpanVal>,
 }
 
 impl Series {
+    /// A new series. Checks **SE1**, **SE2**, **SE4**; the store also runs [`Series::check_template`] (**SE5**). Nothing is generated yet (`generated_until` = the day before the anchor).
     pub fn try_new(clock: &dyn Clock, n: NewSeries) -> DomainResult<Self> {
         let v = Self {
             meta: Meta::new(clock),
@@ -210,6 +337,7 @@ impl Series {
         Ok(v)
     }
 
+    /// The date of the first occurrence.
     pub fn anchor_date(&self) -> Date {
         self.anchor.date()
     }
@@ -272,6 +400,7 @@ impl Series {
         n
     }
 
+    /// Schedule mode: `d` is on or before the last allowed date and within `Count(n)` (**SE8**).
     fn allowed(&self, d: Date) -> bool {
         self.last_date().is_none_or(|l| d <= l) && !matches!(self.end, SeriesEnd::Count(n) if self.index_of(d) >= n)
     }
@@ -326,10 +455,12 @@ impl Series {
         self.allowed_completion(d).then_some(d)
     }
 
+    /// Completion mode: `d` is on or before the last allowed date and not skipped.
     fn allowed_completion(&self, d: Date) -> bool {
         self.last_date().is_none_or(|l| d <= l) && !self.skipped.contains(&d)
     }
 
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
@@ -433,33 +564,45 @@ impl Series {
 /// `template` of a Task series.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskTemplate {
+    /// Instance title.
     pub title: NonEmptyString,
     #[serde(default)]
+    /// Instance description.
     pub description: Option<NonEmptyString>,
     #[serde(default)]
+    /// Instance estimate.
     pub estimate: Option<SpanVal>,
     #[serde(default)]
+    /// Instance tags.
     pub tags: Vec<Ref<Tag>>,
     #[serde(default)]
+    /// Instance resources.
     pub resources: Vec<Ref<Resource>>,
     #[serde(default)]
+    /// Instance locations.
     pub locations: Vec<Ref<Location>>,
 }
 
 /// `template` of an Event series.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventTemplate {
+    /// Instance title.
     pub title: NonEmptyString,
     #[serde(default)]
+    /// Instance description.
     pub description: Option<NonEmptyString>,
     #[serde(default)]
+    /// Instance location.
     pub location: Option<Ref<Location>>,
     #[serde(default)]
+    /// Instance tags.
     pub tags: Vec<Ref<Tag>>,
     #[serde(default)]
+    /// Instance resources.
     pub resources: Vec<Ref<Resource>>,
 }
 
+/// `dt + s`, or `dt` when there is no offset.
 fn shift(dt: DateTime, s: Option<SpanVal>) -> DomainResult<DateTime> {
     match s {
         Some(s) => dt.checked_add(s.0).map_err(|e| DomainError::invalid("offset", e.to_string())),
@@ -467,11 +610,13 @@ fn shift(dt: DateTime, s: Option<SpanVal>) -> DomainResult<DateTime> {
     }
 }
 
+/// Decodes the series `template` JSON; a template that doesn't fit the target is an **SE5** violation.
 fn template<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> DomainResult<T> {
     serde_json::from_value(v.clone()).map_err(|e| DomainError::rule("SE5", format!("template: {e}")))
 }
 
 impl Series {
+    /// The link stored on the instance for occurrence `d`.
     fn link(&self, d: Date) -> SeriesLink {
         SeriesLink { series_id: Ref::new(self.meta.id), occurrence: d, detached: false }
     }
@@ -504,6 +649,7 @@ impl Series {
         Ok(n)
     }
 
+    /// Builds the Todo task for occurrence `d` (skips the `[ON_CREATE]` checks, see [`Task::try_new_generated`]). `Invalid` if this isn't a Task series.
     pub fn build_task(&self, clock: &dyn Clock, d: Date) -> DomainResult<Task<Todo>> {
         if self.target != SeriesTarget::Task {
             return Err(DomainError::invalid("series", "not a task series"));
@@ -511,6 +657,7 @@ impl Series {
         Task::try_new_generated(clock, self.task_fields(d)?, self.link(d))
     }
 
+    /// Builds the Planned event for occurrence `d`. `Invalid` if this isn't an Event series.
     pub fn build_event(&self, clock: &dyn Clock, d: Date) -> DomainResult<Event<Planned>> {
         if self.target != SeriesTarget::Event {
             return Err(DomainError::invalid("series", "not an event series"));

@@ -20,6 +20,7 @@ fn main() {
     }
 }
 
+/// `cargo xtask rule-coverage`: prints each rule ID with its test count. Only `--strict` makes missing coverage an error.
 fn rule_coverage(args: &[String]) {
     let strict = args.iter().any(|a| a == "--strict");
     let only: Option<Vec<String>> = args
@@ -64,11 +65,12 @@ fn rule_coverage(args: &[String]) {
     }
 }
 
+/// The letter prefix of a rule ID (`FT10` → `FT`), for `--only`.
 fn prefix_of(rule: &str) -> String {
     rule.chars().take_while(|c| c.is_ascii_alphabetic()).collect()
 }
 
-/// Rule definitions: lines like `- **T4** `[ALWAYS]` …` or `- **CH3** purge() …`.
+/// Rule definitions: lines like ``- **T4** `[ALWAYS]` …`` or ``- **CH3** purge() …``.
 fn defined_rules(spec: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in spec.lines() {
@@ -88,6 +90,7 @@ fn defined_rules(spec: &str) -> BTreeSet<String> {
     out
 }
 
+/// Appends every `.rs` file under `dir` (skipping `target/`) to `out`.
 fn collect_rs(dir: &Path, out: &mut String) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {

@@ -41,4 +41,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Every public item is documented (missing_docs is denied by clippy above); this also
+      # catches broken intra-doc links. Linux only: the docs are the same on every OS.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo xtask rule-coverage

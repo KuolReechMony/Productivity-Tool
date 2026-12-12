@@ -26,6 +26,7 @@ pub struct LatLon {
 }
 
 impl LatLon {
+    /// Checks the ranges (lat −90..=90, lon −180..=180).
     pub fn new(lat: Decimal, lon: Decimal) -> DomainResult<Self> {
         let ok = (Decimal::from(-90)..=Decimal::from(90)).contains(&lat)
             && (Decimal::from(-180)..=Decimal::from(180)).contains(&lon);
@@ -35,9 +36,11 @@ impl LatLon {
             Err(DomainError::invalid("coordinates", "lat -90..=90, lon -180..=180"))
         }
     }
+    /// Latitude in degrees (north positive).
     pub fn lat(&self) -> Decimal {
         self.lat
     }
+    /// Longitude in degrees (east positive).
     pub fn lon(&self) -> Decimal {
         self.lon
     }
@@ -46,11 +49,17 @@ impl LatLon {
 // ───────────────────────────── Location ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A place (core spec Primitives §1). Unique by normalised address + unit (**LO1**) and by lower-cased name (**LO2**), both enforced by the store.
 pub struct Location {
+    /// Record header.
     pub meta: Meta,
+    /// Display name; unique case-insensitively (**LO2**).
     pub name: NonEmptyString,
+    /// Street address.
     pub address: NonEmptyString,
+    /// Apartment/suite/room, so one address can hold several locations.
     pub unit: Option<NonEmptyString>,
+    /// Needed for weather; looked up or entered by hand.
     pub coordinates: Option<LatLon>,
 }
 
@@ -65,6 +74,7 @@ impl Record for Location {
 }
 
 impl Location {
+    /// A new Location. No rule needs checking here (uniqueness is the store's job).
     pub fn try_new(
         clock: &dyn Clock,
         name: NonEmptyString,
@@ -82,6 +92,7 @@ impl Location {
     pub fn unit_norm(&self) -> Option<String> {
         self.unit.as_ref().map(|u| normalize_text(u.as_str()))
     }
+    /// Changes the name (**LO2** is rechecked by the store's unique index).
     pub fn rename(mut self, clock: &dyn Clock, name: NonEmptyString) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.name = name;
@@ -101,6 +112,7 @@ impl Location {
         self.meta.touch(clock);
         Ok(self)
     }
+    /// Sets or clears the coordinates.
     pub fn set_coordinates(mut self, clock: &dyn Clock, c: Option<LatLon>) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.coordinates = c;
@@ -112,8 +124,11 @@ impl Location {
 // ───────────────────────────── Tag ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A label attached to records through `tags: Vec<Ref<Tag>>`. Name unique case-insensitively (**TG1**, store).
 pub struct Tag {
+    /// Record header.
     pub meta: Meta,
+    /// Tag name.
     pub name: NonEmptyString,
 }
 
@@ -128,9 +143,11 @@ impl Record for Tag {
 }
 
 impl Tag {
+    /// A new Tag (**TG1** is checked by the store).
     pub fn try_new(clock: &dyn Clock, name: NonEmptyString) -> DomainResult<Self> {
         Ok(Self { meta: Meta::new(clock), name })
     }
+    /// Changes the name (**TG1** is rechecked by the store).
     pub fn rename(mut self, clock: &dyn Clock, name: NonEmptyString) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.name = name;
@@ -153,9 +170,13 @@ pub fn check_no_duplicate_refs<T>(rule: &'static str, refs: &[crate::ids::Ref<T>
 // ───────────────────────────── Contact ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A person. **C1** (phone + availability together) is kept by construction: the two phone fields are private and only set as a pair. **C2**–**C4** (unique name, email, phone) are store-enforced.
 pub struct Contact {
+    /// Record header.
     pub meta: Meta,
+    /// Name; unique case-insensitively (**C2**).
     pub name: NonEmptyString,
+    /// Email; unique when set (**C3**).
     pub email: Option<Email>,
     phone_no: Option<PhoneNumber>,
     phone_availability: Option<Availability>,
@@ -195,18 +216,22 @@ impl Contact {
         }
         Ok(Self { meta, name, email, phone_no, phone_availability })
     }
+    /// Phone number (E.164); unique when set (**C4**).
     pub fn phone_no(&self) -> Option<&PhoneNumber> {
         self.phone_no.as_ref()
     }
+    /// When the contact can be phoned; always set together with the number (**C1**).
     pub fn phone_availability(&self) -> Option<&Availability> {
         self.phone_availability.as_ref()
     }
+    /// Changes the name (**C2** is rechecked by the store).
     pub fn rename(mut self, clock: &dyn Clock, name: NonEmptyString) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.name = name;
         self.meta.touch(clock);
         Ok(self)
     }
+    /// Sets or clears the email (**C3** is rechecked by the store).
     pub fn set_email(mut self, clock: &dyn Clock, email: Option<Email>) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.email = email;
@@ -225,10 +250,15 @@ impl Contact {
 // ───────────────────────────── Resource ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A link to something outside TermOS (a document, a page), optionally with an expiry. Link unique after normalisation (**RS1**, store).
 pub struct Resource {
+    /// Record header.
     pub meta: Meta,
+    /// Display title.
     pub title: NonEmptyString,
+    /// The URL.
     pub link: Url,
+    /// Date after which the resource is considered expired (see [`Resource::is_expired`]).
     pub expiry: Option<Date>,
 }
 
@@ -256,6 +286,7 @@ impl Resource {
         check_future_expiry("RS2", clock, expiry)?;
         Ok(Self { meta: Meta::new(clock), title, link, expiry })
     }
+    /// Normalised link used by the **RS1** unique index.
     pub fn link_norm(&self) -> String {
         normalize_link(&self.link)
     }
@@ -263,12 +294,14 @@ impl Resource {
     pub fn is_expired(&self, clock: &dyn Clock) -> bool {
         self.expiry.is_some_and(|e| e <= clock.today())
     }
+    /// Changes the title.
     pub fn retitle(mut self, clock: &dyn Clock, title: NonEmptyString) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.title = title;
         self.meta.touch(clock);
         Ok(self)
     }
+    /// Changes the URL (**RS1** is rechecked by the store).
     pub fn relink(mut self, clock: &dyn Clock, link: Url) -> DomainResult<Self> {
         self.meta.ensure_active()?;
         self.link = link;
@@ -285,6 +318,7 @@ impl Resource {
     }
 }
 
+/// **RS2**/**RS3**: an expiry, if set, must be after today.
 fn check_future_expiry(rule: &'static str, clock: &dyn Clock, expiry: Option<Date>) -> DomainResult<()> {
     match expiry {
         Some(e) if e <= clock.today() => Err(DomainError::rule(rule, format!("expiry {e} must be after today"))),

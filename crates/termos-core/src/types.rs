@@ -20,10 +20,12 @@ macro_rules! string_newtype {
         pub struct $name(String);
 
         impl $name {
+            /// Validates (and normalises) `s`; this is the only way to build the type.
             pub fn parse(s: impl AsRef<str>) -> DomainResult<Self> {
                 let f: fn(&str) -> Result<String, String> = $validate;
                 f(s.as_ref()).map(Self).map_err(|m| DomainError::invalid($kind, m))
             }
+            /// The validated string.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -63,6 +65,7 @@ macro_rules! string_newtype {
     };
 }
 
+/// Validator for [`NonEmptyString`]: trims, rejects empty.
 fn non_empty_trimmed(s: &str) -> Result<String, String> {
     let t = s.trim();
     if t.is_empty() { Err("must not be empty".into()) } else { Ok(t.to_string()) }
@@ -151,6 +154,7 @@ string_newtype!(
 pub struct Percent(Decimal);
 
 impl Percent {
+    /// Validates `d >= 0` and normalises it (strips trailing zeros).
     pub fn new(d: Decimal) -> DomainResult<Self> {
         if d.is_sign_negative() && !d.is_zero() {
             Err(DomainError::invalid("percent", "must be >= 0"))
@@ -158,9 +162,11 @@ impl Percent {
             Ok(Self(d.normalize()))
         }
     }
+    /// Parses a decimal string such as `"12.5"` (no `%` sign).
     pub fn parse(s: &str) -> DomainResult<Self> {
         Self::new(Decimal::from_str(s.trim()).map_err(|e| DomainError::invalid("percent", e.to_string()))?)
     }
+    /// The percentage as a decimal (`12.5` means 12.5 %).
     pub fn value(&self) -> Decimal {
         self.0
     }
@@ -205,6 +211,7 @@ impl PartialOrd for Money {
 }
 
 #[derive(Serialize, Deserialize)]
+/// Serde shape of [`Money`]: the amount as a decimal string (exact) plus the ISO code.
 struct MoneyRepr {
     #[serde(with = "rust_decimal::serde::str")]
     amount: Decimal,
@@ -212,6 +219,7 @@ struct MoneyRepr {
 }
 
 impl Money {
+    /// Validates **MO1** (no more decimal places than the currency allows) and normalises the amount.
     pub fn new(amount: Decimal, currency: CurrencyCode) -> DomainResult<Self> {
         let amount = amount.normalize();
         let minor = currency.exponent().unwrap_or(0) as u32;
@@ -231,12 +239,15 @@ impl Money {
         };
         Self::new(amount, currency)
     }
+    /// The amount (may be negative, e.g. for reversals and debt balances).
     pub fn amount(&self) -> Decimal {
         self.amount
     }
+    /// The ISO 4217 currency.
     pub fn currency(&self) -> CurrencyCode {
         self.currency
     }
+    /// `amount > 0`.
     pub fn is_positive(&self) -> bool {
         self.amount > Decimal::ZERO
     }
@@ -244,9 +255,11 @@ impl Money {
     pub fn checked_add(&self, o: &Money) -> Option<Money> {
         (self.currency == o.currency).then(|| Money { amount: self.amount + o.amount, currency: self.currency })
     }
+    /// The same amount with the sign flipped.
     pub fn neg(&self) -> Money {
         Money { amount: -self.amount, currency: self.currency }
     }
+    /// Zero in `currency`.
     pub fn zero(currency: CurrencyCode) -> Money {
         Money { amount: Decimal::ZERO, currency }
     }
@@ -291,14 +304,17 @@ pub struct Range<T> {
 }
 
 impl<T: PartialOrd> Range<T> {
+    /// Checks **R1** (`min <= max`).
     pub fn new(min: T, max: T) -> DomainResult<Self> {
         if min <= max { Ok(Self { min, max }) } else { Err(DomainError::rule("R1", "min must be <= max")) }
     }
 }
 impl<T> Range<T> {
+    /// Lower bound (inclusive).
     pub fn min(&self) -> &T {
         &self.min
     }
+    /// Upper bound (inclusive).
     pub fn max(&self) -> &T {
         &self.max
     }
@@ -307,6 +323,7 @@ impl<T> Range<T> {
 impl<'de, T: Deserialize<'de> + PartialOrd> Deserialize<'de> for Range<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
+        /// Serde shape of [`Range`], validated through [`Range::new`] on the way in.
         struct R<T> {
             min: T,
             max: T,
@@ -323,6 +340,7 @@ impl<'de, T: Deserialize<'de> + PartialOrd> Deserialize<'de> for Range<T> {
 pub struct Availability(String);
 
 impl Availability {
+    /// Trims and validates the expression with the `opening-hours-syntax` parser.
     pub fn parse(s: impl AsRef<str>) -> DomainResult<Self> {
         let t = s.as_ref().trim();
         if t.is_empty() {
@@ -331,6 +349,7 @@ impl Availability {
         opening_hours_syntax::parse(t).map_err(|e| DomainError::invalid("availability", e.to_string()))?;
         Ok(Self(t.to_string()))
     }
+    /// The stored expression.
     pub fn as_str(&self) -> &str {
         &self.0
     }

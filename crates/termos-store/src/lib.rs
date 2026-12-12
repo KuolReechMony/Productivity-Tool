@@ -4,6 +4,8 @@
 //! macros; `build.rs` builds a scratch database from `migrations/` and points
 //! `DATABASE_URL` at it, so the macros always check against the current schema.
 
+#![warn(missing_docs)]
+
 /// Generates insert/delete/select helpers for one `Vec<Ref<_>>` join table. The SQL is
 /// passed as literals so `sqlx::query!` still checks it at compile time.
 macro_rules! join_table {

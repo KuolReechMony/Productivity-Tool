@@ -20,10 +20,12 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM checklist_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
 
+/// Replaces the step rows of a checklist template.
 async fn write_steps(conn: &mut SqliteConnection, v: &Checklist) -> StoreResult<()> {
     for (pos, s) in v.steps.iter().enumerate() {
         let (id, pos, title) = (v.meta.id.0, pos as i64, s.title.as_str());
@@ -117,6 +119,7 @@ impl Repo for Checklist {
     }
 }
 
+/// Replaces the step/check rows of a run.
 async fn write_checks(conn: &mut SqliteConnection, v: &ChecklistRunData) -> StoreResult<()> {
     for (pos, t) in v.checked_at.iter().enumerate() {
         let (id, pos, t) = (v.meta.id.0, pos as i64, t.map(to_micros));
@@ -203,12 +206,14 @@ impl Repo for ChecklistRunData {
 }
 
 impl<'s> WriteTx<'s> {
+    /// Saves a new checklist template (**L4** on tags) and logs `create`.
     pub async fn create_checklist(&mut self, v: &Checklist) -> StoreResult<()> {
         for id in ids(&v.tags) {
             self.ensure_ref_active::<Tag>("L4", id).await?;
         }
         self.create(v).await
     }
+    /// Saves an edited template (**L4** on newly added tags) and logs `action`. Existing runs keep their own step snapshot.
     pub async fn save_checklist(&mut self, action: &str, b: &Checklist, a: &Checklist) -> StoreResult<()> {
         for id in ids(&a.tags).into_iter().filter(|i| !b.tags.iter().any(|r| r.id == *i)) {
             self.ensure_ref_active::<Tag>("L4", id).await?;
@@ -220,6 +225,7 @@ impl<'s> WriteTx<'s> {
         self.ensure_ref_active::<Checklist>("L4", v.checklist_id.id).await?;
         self.create(v).await
     }
+    /// Loads a run with its typestate (checks **CR1**). `NotFound` if missing.
     pub async fn load_run(&mut self, id: Id) -> StoreResult<AnyChecklistRun> {
         let d = ChecklistRunData::get(self.conn(), id)
             .await?

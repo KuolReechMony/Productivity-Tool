@@ -22,42 +22,56 @@ use crate::{impl_record, setters, str_enum};
 /// Wrapper type, state marker types and an `Any*` enum for a status-driven record.
 macro_rules! typestate {
     ($wrapper:ident, $data:ty, $trait:ident, $status:ident, $field:ident, $any:ident, [$($st:ident),+]) => {
+        #[doc = concat!("Typestate marker trait for [`", stringify!($wrapper), "`].")]
         pub trait $trait {
+            /// The stored status this marker stands for.
             const STATUS: $status;
         }
         $(
+            #[doc = concat!("Typestate marker: status `", stringify!($st), "`.")]
             #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub struct $st;
             impl $trait for $st {
                 const STATUS: $status = $status::$st;
             }
         )+
+        #[doc = concat!("A `", stringify!($data), "` in typestate `S`: only the transitions legal from `S` exist as methods.")]
         #[derive(Debug, Clone, PartialEq)]
         pub struct $wrapper<S: $trait> {
             data: $data,
             _s: PhantomData<S>,
         }
         impl<S: $trait> $wrapper<S> {
+            /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
             fn wrap(data: $data) -> Self {
                 Self { data, _s: PhantomData }
             }
+            /// The underlying record.
             pub fn data(&self) -> &$data {
                 &self.data
             }
+            /// Unwraps the record (for saving).
             pub fn into_data(self) -> $data {
                 self.data
             }
         }
+        #[doc = concat!("A `", stringify!($data), "` loaded from storage, with its typestate recovered from `", stringify!($field), "`.")]
         #[derive(Debug, Clone, PartialEq)]
         pub enum $any {
-            $($st($wrapper<$st>)),+
+            $(
+                #[doc = concat!("Status `", stringify!($st), "`.")]
+                $st($wrapper<$st>)
+            ),+
         }
         impl $any {
+            /// Wraps stored data by its status. The timestamp/status consistency rules are
+            /// not re-checked here; they are checked on every change and by DB CHECKs.
             pub fn from_data(d: $data) -> Self {
                 match d.$field {
                     $($status::$st => Self::$st($wrapper::wrap(d))),+
                 }
             }
+            /// The underlying record, whatever the state.
             pub fn data(&self) -> &$data {
                 match self {
                     $(Self::$st(x) => x.data()),+
@@ -70,30 +84,46 @@ macro_rules! typestate {
 // ───────────────────────────── Course ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a course is relative to today.
 pub enum CoursePhase {
+    /// `today < start`.
     Upcoming,
+    /// `start <= today <= end`.
     Running,
+    /// `end < today`.
     Finished,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A course in a term. Sessions, assignments and requirements belong to it; course work is ordinary Tasks with `course_id` set.
 pub struct Course {
+    /// Record header.
     pub meta: Meta,
+    /// Course code (`CS 101`); unique with `term` (**CO2**, store).
     pub code: NonEmptyString,
+    /// Course title.
     pub title: NonEmptyString,
+    /// Term label (`Fall 2026`).
     pub term: NonEmptyString,
+    /// First day; not after `end` (**CO1**).
     pub start: Date,
+    /// Last day (inclusive).
     pub end: Date,
+    /// Syllabus notes.
     pub syllabus: Option<Markdown>,
     /// **CO4**: always Contact records.
     pub instructors: Vec<Ref<Contact>>,
+    /// Default location for new sessions.
     pub location: Option<Ref<Location>>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(Course, "Course");
 
 impl Course {
+    /// A new course; checks **CO1**.
     pub fn try_new(
         clock: &dyn Clock,
         code: NonEmptyString,
@@ -118,6 +148,7 @@ impl Course {
         v.validate(clock)?;
         Ok(v)
     }
+    /// Single-record rules: **L1**/**L2**, **CO1**, **TG2**.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(clock.now()));
@@ -127,6 +158,7 @@ impl Course {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Upcoming / running / finished relative to the clock's today.
     pub fn phase(&self, clock: &dyn Clock) -> CoursePhase {
         let t = clock.today();
         if t < self.start {
@@ -137,6 +169,7 @@ impl Course {
             CoursePhase::Finished
         }
     }
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
@@ -166,6 +199,7 @@ impl Course {
         set_resources => resources: Vec<Ref<Resource>>,
         set_tags => tags: Vec<Ref<Tag>>,
     }
+    /// Whether `start..end` falls within the course's dates (by calendar day).
     fn contains(&self, start: DateTime, end: DateTime) -> bool {
         self.start <= start.date() && end.date() <= self.end
     }
@@ -173,28 +207,69 @@ impl Course {
 
 // ───────────────────────────── CourseSession ─────────────────────────────
 
-str_enum! { pub enum SessionKind { Lecture, Lab, Tutorial, Seminar, Exam, OfficeHours, Other } }
-str_enum! { pub enum SessionStatus { Scheduled, Cancelled } }
+str_enum! {
+    /// What kind of class meeting a session is.
+    pub enum SessionKind {
+        /// Lecture.
+        Lecture,
+        /// Lab.
+        Lab,
+        /// Tutorial or recitation.
+        Tutorial,
+        /// Seminar.
+        Seminar,
+        /// Exam or test.
+        Exam,
+        /// Instructor office hours.
+        OfficeHours,
+        /// Anything else.
+        Other,
+    }
+}
+str_enum! {
+    /// Stored status of a course session.
+    pub enum SessionStatus {
+        /// Going ahead.
+        Scheduled,
+        /// Called off by the course (`cancelled_at` set).
+        Cancelled,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored record of one class meeting (lecture, lab, exam, …).
 pub struct CourseSessionData {
+    /// Record header.
     pub meta: Meta,
+    /// The course (required ref: the course can't be trashed while a Live session exists, **L5**).
     pub course_id: Ref<Course>,
+    /// What kind of meeting.
     pub kind: SessionKind,
+    /// Optional title (e.g. the topic).
     pub title: Option<NonEmptyString>,
+    /// Scheduled or Cancelled; agrees with `cancelled_at` (**CS3**).
     pub status: SessionStatus,
+    /// Start, wall-clock time in `tz`; inside the course dates (**CS1**).
     pub start: DateTime,
+    /// End; after `start` (**CS1**).
     pub end: DateTime,
+    /// Effective time zone when the session was created.
     pub tz: TzName,
+    /// Attended; only once ended and while Scheduled (**CS2**).
     pub attended: bool,
+    /// Where it happens (defaults to the course's location).
     pub location: Option<Ref<Location>>,
+    /// Notes taken in or about the session.
     pub notes: Option<Markdown>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// When the session was cancelled; set exactly when Cancelled (**CS3**).
     pub cancelled_at: Option<Timestamp>,
 }
 impl_record!(CourseSessionData, "CourseSession");
 
 impl CourseSessionData {
+    /// `end` resolved in the session's time zone.
     pub fn end_at(&self) -> Timestamp {
         instant(self.end, &self.tz.tz())
     }
@@ -246,15 +321,20 @@ typestate!(
 /// Input for [`CourseSession::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewCourseSession {
+    /// What kind of meeting.
     pub kind: SessionKind,
+    /// Optional title.
     pub title: Option<NonEmptyString>,
+    /// Start (wall-clock in the effective tz).
     pub start: DateTime,
+    /// End; after `start`.
     pub end: DateTime,
     /// `None` = the course's default location.
     pub location: Option<Ref<Location>>,
 }
 
 impl<S: SessionState> CourseSession<S> {
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit<T: SessionState>(
         self,
         clock: &dyn Clock,
@@ -268,18 +348,21 @@ impl<S: SessionState> CourseSession<S> {
         d.validate(clock.now())?;
         Ok(CourseSession::wrap(d))
     }
+    /// Sets or clears the notes.
     pub fn set_notes(self, clock: &dyn Clock, v: Option<Markdown>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.notes = v;
             Ok(())
         })
     }
+    /// Sets or clears the location.
     pub fn set_location(self, clock: &dyn Clock, v: Option<Ref<Location>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.location = v;
             Ok(())
         })
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, v: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.resources = v;
@@ -289,6 +372,7 @@ impl<S: SessionState> CourseSession<S> {
 }
 
 impl CourseSession<Scheduled> {
+    /// A new Scheduled session of `course` (which must be Active, **L3**). Checks **CS1**–**CS3**, including that it falls within the course dates.
     pub fn try_new(clock: &dyn Clock, course: &Course, n: NewCourseSession) -> DomainResult<Self> {
         course.meta.ensure_active()?;
         let d = CourseSessionData {
@@ -331,12 +415,14 @@ impl CourseSession<Scheduled> {
         s.data.check_in_course(course)?;
         Ok(s)
     }
+    /// Marks it attended (**CS2**: only once it has ended).
     pub fn try_mark_attended(self, clock: &dyn Clock) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.attended = true;
             Ok(())
         })
     }
+    /// Undoes `mark_attended()`. `WrongState` if it isn't marked attended.
     pub fn try_unmark_attended(self, clock: &dyn Clock) -> DomainResult<Self> {
         if !self.data.attended {
             return Err(DomainError::wrong_state("not attended", "unmark_attended"));
@@ -361,6 +447,7 @@ impl CourseSession<Scheduled> {
 }
 
 impl CourseSession<Cancelled> {
+    /// Undoes a cancellation; only before the session ends (**CS3**).
     pub fn try_reinstate(self, clock: &dyn Clock) -> DomainResult<CourseSession<Scheduled>> {
         if clock.now() >= self.data.end_at() {
             return Err(DomainError::rule("CS3", "a session that has ended can't be reinstated"));
@@ -374,40 +461,71 @@ impl CourseSession<Cancelled> {
 
 // ───────────────────────────── Assignment ─────────────────────────────
 
-str_enum! { pub enum AssignmentStatus { Pending, Submitted, Excused } }
+str_enum! {
+    /// Stored status of an assignment.
+    pub enum AssignmentStatus {
+        /// Not handed in yet (see [`AssignmentPhase`]).
+        Pending,
+        /// Handed in (`submitted_at` set); may have a grade.
+        Submitted,
+        /// Doesn't have to be done (`excused_at` set).
+        Excused,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Sub-phase of a Pending assignment.
 pub enum AssignmentPhase {
+    /// `now < opens_at`: can't be submitted yet (**AG3**).
     NotOpen,
+    /// Between opening and the due time.
     Open,
+    /// Past the due time and not submitted.
     Overdue,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored record of a graded piece of course work.
 pub struct AssignmentData {
+    /// Record header.
     pub meta: Meta,
+    /// The course (required ref, **L5**).
     pub course_id: Ref<Course>,
+    /// Title.
     pub title: NonEmptyString,
+    /// Instructions.
     pub instructions: Option<Markdown>,
+    /// Pending, Submitted or Excused (**AG2**).
     pub status: AssignmentStatus,
+    /// When it can be submitted from; before `due` (**AG1**).
     pub opens_at: DateTime,
+    /// Current due time (wall-clock in `tz`); only moves later (`try_extend`, **AG1**).
     pub due: DateTime,
     /// **AG1**: immutable (DB trigger).
     pub original_due: DateTime,
+    /// Effective time zone when the assignment was created.
     pub tz: TzName,
+    /// Share of the course grade, ≤ 100 % (**AG4**); the per-course sum is checked by the store (**AG5**).
     pub weight: Option<Percent>,
+    /// When it was submitted; set exactly when Submitted (**AG2**), between opening and now (**AG3**).
     pub submitted_at: Option<Timestamp>,
+    /// When it was excused; set exactly when Excused (**AG2**).
     pub excused_at: Option<Timestamp>,
+    /// Grade; only while Submitted (**AG4**).
     pub grade: Option<Percent>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(AssignmentData, "Assignment");
 
 impl AssignmentData {
+    /// `opens_at` resolved in the assignment's time zone.
     pub fn opens_at_instant(&self) -> Timestamp {
         instant(self.opens_at, &self.tz.tz())
     }
+    /// `due` resolved in the assignment's time zone.
     pub fn due_at(&self) -> Timestamp {
         instant(self.due, &self.tz.tz())
     }
@@ -424,9 +542,11 @@ impl AssignmentData {
             }
         })
     }
+    /// Submitted after the (current) due time.
     pub fn late(&self) -> bool {
         self.submitted_at.is_some_and(|s| s > self.due_at())
     }
+    /// Single-record rules: **AG1**–**AG4**, **TG2**, **L1**/**L2**.
     pub fn validate(&self, now: Timestamp) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(now));
@@ -465,14 +585,20 @@ typestate!(
 /// Input for [`Assignment::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewAssignment {
+    /// Title.
     pub title: NonEmptyString,
+    /// Instructions.
     pub instructions: Option<Markdown>,
+    /// When it opens.
     pub opens_at: DateTime,
+    /// When it is due (also becomes `original_due`).
     pub due: DateTime,
+    /// Share of the course grade.
     pub weight: Option<Percent>,
 }
 
 impl<S: AssignmentState> Assignment<S> {
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit<T: AssignmentState>(
         self,
         clock: &dyn Clock,
@@ -486,12 +612,14 @@ impl<S: AssignmentState> Assignment<S> {
         d.validate(clock.now())?;
         Ok(Assignment::wrap(d))
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, v: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.resources = v;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, v: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.tags = v;
@@ -501,6 +629,7 @@ impl<S: AssignmentState> Assignment<S> {
 }
 
 impl Assignment<Pending> {
+    /// A new Pending assignment of `course` (which must be Active); `original_due = due`. **AG5** is checked by the store.
     pub fn try_new(clock: &dyn Clock, course: &Course, n: NewAssignment) -> DomainResult<Self> {
         course.meta.ensure_active()?;
         let d = AssignmentData {
@@ -523,6 +652,7 @@ impl Assignment<Pending> {
         d.validate(clock.now())?;
         Ok(Self::wrap(d))
     }
+    /// Changes title, instructions, opening time and weight. The due date changes only through [`Assignment::try_extend`].
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -557,6 +687,7 @@ impl Assignment<Pending> {
             Ok(())
         })
     }
+    /// `excuse()`: the assignment no longer has to be done.
     pub fn try_excuse(self, clock: &dyn Clock) -> DomainResult<Assignment<Excused>> {
         let now = clock.now();
         self.edit(clock, |d| {
@@ -587,12 +718,14 @@ impl Assignment<Submitted> {
             Ok(())
         })
     }
+    /// Records (or replaces) the grade.
     pub fn try_record_grade(self, clock: &dyn Clock, g: Percent) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.grade = Some(g);
             Ok(())
         })
     }
+    /// Removes the grade (needed before `unsubmit()`).
     pub fn clear_grade(self, clock: &dyn Clock) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.grade = None;
@@ -602,6 +735,7 @@ impl Assignment<Submitted> {
 }
 
 impl Assignment<Excused> {
+    /// `unexcuse()`: back to Pending.
     pub fn try_unexcuse(self, clock: &dyn Clock) -> DomainResult<Assignment<Pending>> {
         self.edit(clock, |d| {
             d.excused_at = None;
@@ -612,20 +746,55 @@ impl Assignment<Excused> {
 
 // ───────────────────────────── CourseRequirement ─────────────────────────────
 
-str_enum! { pub enum RequirementKind { Book, Material, Software, Equipment, Other } }
-str_enum! { pub enum RequirementStatus { Needed, Acquired, NotNeeded } }
+str_enum! {
+    /// What kind of item a course requirement is.
+    pub enum RequirementKind {
+        /// Textbook or reading.
+        Book,
+        /// Supplies.
+        Material,
+        /// Software or a licence.
+        Software,
+        /// Equipment (calculator, lab coat, …).
+        Equipment,
+        /// Anything else.
+        Other,
+    }
+}
+str_enum! {
+    /// Stored status of a course requirement.
+    pub enum RequirementStatus {
+        /// Still to get.
+        Needed,
+        /// Got it (`acquired_at` set).
+        Acquired,
+        /// Turned out not to be needed.
+        NotNeeded,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored record of something a course needs (a book, software, …).
 pub struct CourseRequirementData {
+    /// Record header.
     pub meta: Meta,
+    /// The course (required ref, **L5**).
     pub course_id: Ref<Course>,
+    /// What kind of item.
     pub kind: RequirementKind,
+    /// Title.
     pub title: NonEmptyString,
+    /// Details (edition, version, …).
     pub details: Option<NonEmptyString>,
+    /// Required by the course (vs. recommended).
     pub required: bool,
+    /// Needed, Acquired or NotNeeded (**CRQ1**).
     pub status: RequirementStatus,
+    /// When it was acquired; set exactly when Acquired (**CRQ1**).
     pub acquired_at: Option<Timestamp>,
+    /// The inventory asset it became; only when Acquired (**CRQ1**).
     pub asset_id: Option<Ref<Asset>>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
 }
 impl_record!(CourseRequirementData, "CourseRequirement");
@@ -659,6 +828,7 @@ impl Resolved for Acquired {}
 impl Resolved for NotNeeded {}
 
 impl<S: RequirementState> CourseRequirement<S> {
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit<T: RequirementState>(
         self,
         clock: &dyn Clock,
@@ -672,6 +842,7 @@ impl<S: RequirementState> CourseRequirement<S> {
         d.validate(clock.now())?;
         Ok(CourseRequirement::wrap(d))
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, v: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.resources = v;
@@ -681,6 +852,7 @@ impl<S: RequirementState> CourseRequirement<S> {
 }
 
 impl CourseRequirement<Needed> {
+    /// A new Needed requirement of `course` (which must be Active).
     pub fn try_new(
         clock: &dyn Clock,
         course: &Course,
@@ -705,6 +877,7 @@ impl CourseRequirement<Needed> {
         d.validate(clock.now())?;
         Ok(Self::wrap(d))
     }
+    /// Changes kind, title, details and the required flag.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -721,6 +894,7 @@ impl CourseRequirement<Needed> {
             Ok(())
         })
     }
+    /// `acquire(asset)`: marks it acquired now, optionally linking the inventory asset.
     pub fn try_acquire(
         self,
         clock: &dyn Clock,
@@ -733,12 +907,14 @@ impl CourseRequirement<Needed> {
             Ok(())
         })
     }
+    /// `mark_not_needed()`.
     pub fn try_mark_not_needed(self, clock: &dyn Clock) -> DomainResult<CourseRequirement<NotNeeded>> {
         self.edit(clock, |_| Ok(()))
     }
 }
 
 impl<S: Resolved> CourseRequirement<S> {
+    /// Back to Needed from Acquired or NotNeeded (clears `acquired_at` and `asset_id`).
     pub fn try_back_to_needed(self, clock: &dyn Clock) -> DomainResult<CourseRequirement<Needed>> {
         self.edit(clock, |d| {
             d.acquired_at = None;

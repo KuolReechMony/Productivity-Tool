@@ -33,10 +33,12 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM recipe_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
 
+/// Replaces the ingredient, instruction and join rows of a recipe.
 async fn write_children(conn: &mut SqliteConnection, v: &Recipe) -> StoreResult<()> {
     let id = v.meta.id.0;
     for (pos, i) in v.ingredients.iter().enumerate() {
@@ -149,6 +151,7 @@ impl Repo for Recipe {
 }
 
 impl<'s> WriteTx<'s> {
+    /// **L4** for tags and resources added by this change.
     async fn recipe_refs(&mut self, before: Option<&Recipe>, v: &Recipe) -> StoreResult<()> {
         let had: HashSet<Id> =
             before.map(|b| ids(&b.tags).into_iter().chain(ids(&b.resources)).collect()).unwrap_or_default();
@@ -160,10 +163,12 @@ impl<'s> WriteTx<'s> {
         }
         Ok(())
     }
+    /// Saves a new recipe (**L4** on tags, resources) and logs `create`.
     pub async fn create_recipe(&mut self, v: &Recipe) -> StoreResult<()> {
         self.recipe_refs(None, v).await?;
         self.create(v).await
     }
+    /// Saves an edited recipe (**L4** on newly added refs) and logs `action`.
     pub async fn save_recipe(&mut self, action: &str, b: &Recipe, a: &Recipe) -> StoreResult<()> {
         self.recipe_refs(Some(b), a).await?;
         self.save(action, b, a).await

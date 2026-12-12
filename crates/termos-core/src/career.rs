@@ -17,14 +17,63 @@ use crate::time::{Clock, Date, DateTime, Timestamp, instant};
 use crate::types::{Markdown, Money, NonEmptyString, Range};
 use crate::{impl_record, str_enum};
 
-str_enum! { pub enum JobProspectStatus { Researching, ReadyToApply, Applied, Abandoned } }
-str_enum! { pub enum WorkMode { OnSite, Remote, Hybrid } }
-str_enum! { pub enum JobCompensationType { Hourly, Annually } }
 str_enum! {
-    pub enum JobApplicationStatus { Applied, Screening, Interviewing, Offer, Accepted, Declined, Rejected, Withdrawn }
+    /// Stored status of a job prospect (allowed moves: core spec §4.1, **JP4**).
+    pub enum JobProspectStatus {
+        /// Finding out about the role.
+        Researching,
+        /// Ready; an application can be made (**JA2**).
+        ReadyToApply,
+        /// Has a Live application (kept in sync by the store, **JP3**).
+        Applied,
+        /// No longer interested.
+        Abandoned,
+    }
+}
+str_enum! {
+    /// Where the work happens. On-site and hybrid need a location (**JP1**, **JPo4**).
+    pub enum WorkMode {
+        /// At the workplace.
+        OnSite,
+        /// From anywhere.
+        Remote,
+        /// Partly at the workplace.
+        Hybrid,
+    }
+}
+str_enum! {
+    /// The period a pay amount is quoted for.
+    pub enum JobCompensationType {
+        /// Per hour.
+        Hourly,
+        /// Per year.
+        Annually,
+    }
+}
+str_enum! {
+    /// Stage of a job application. Stages can't be skipped (**JA3**).
+    pub enum JobApplicationStatus {
+        /// Sent.
+        Applied,
+        /// First contact / screening call.
+        Screening,
+        /// In interviews.
+        Interviewing,
+        /// Holding an offer.
+        Offer,
+        /// Offer accepted (creates the JobPosition). Terminal.
+        Accepted,
+        /// Offer declined by the user. Terminal.
+        Declined,
+        /// Turned down by the company. Terminal.
+        Rejected,
+        /// Withdrawn by the user. Terminal.
+        Withdrawn,
+    }
 }
 
 impl JobApplicationStatus {
+    /// Accepted, Declined, Rejected or Withdrawn: the application can't change any more.
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Accepted | Self::Declined | Self::Rejected | Self::Withdrawn)
     }
@@ -58,6 +107,7 @@ impl JobProspectStatus {
     }
 }
 
+/// On-site and hybrid work need a location (**JP1**, **JPo4**).
 fn requires_location(m: WorkMode) -> bool {
     m != WorkMode::Remote
 }
@@ -65,11 +115,14 @@ fn requires_location(m: WorkMode) -> bool {
 /// Expected pay, in one currency (**JP2**, **R1**).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compensation {
+    /// Lowest and highest expected pay, same currency (**JP2**), `min <= max` (**R1**).
     pub range: Range<Money>,
+    /// Hourly or yearly.
     pub period: JobCompensationType,
 }
 
 impl Compensation {
+    /// Checks **JP2** (one currency) and **R1** (`min <= max`).
     pub fn new(min: Money, max: Money, period: JobCompensationType) -> DomainResult<Self> {
         if min.currency() != max.currency() {
             return Err(DomainError::rule("JP2", "min and max must use the same currency"));
@@ -79,8 +132,11 @@ impl Compensation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One entry of a status history: the status and when it was entered (wall-clock time in the record's tz).
 pub struct StatusEntry<St> {
+    /// The status entered.
     pub status: St,
+    /// When (user-supplied, so back-dating is possible; never in the future).
     pub on: DateTime,
 }
 
@@ -114,27 +170,43 @@ fn check_log<St: Copy + PartialEq + std::fmt::Debug>(
 // ───────────────────────────── JobProspect ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored record of a job the user is considering (before applying).
 pub struct JobProspectData {
+    /// Record header.
     pub meta: Meta,
+    /// Role title.
     pub role_title: NonEmptyString,
+    /// Company.
     pub company_name: NonEmptyString,
+    /// Notes about the role.
     pub description: NonEmptyString,
+    /// Current status; equals the last `status_log` entry (**JP4**).
     pub status: JobProspectStatus,
+    /// Every status change in order, starting with Researching; each step allowed by the §4.1 table (**JP4**).
     pub status_log: Vec<StatusEntry<JobProspectStatus>>,
+    /// Application deadline.
     pub apply_by: Option<DateTime>,
+    /// Expected pay.
     pub estimated_compensation: Option<Compensation>,
+    /// On-site, remote or hybrid.
     pub work_mode: WorkMode,
+    /// When applications open; before `apply_by` (**JP5**); applying earlier is refused (**JP6**).
     pub available_from: Option<DateTime>,
+    /// Workplace; required unless remote (**JP1**).
     pub location: Option<Ref<Location>>,
     /// Zone the user-entered date-times are in.
     pub tz: TzName,
+    /// People involved (recruiter, referrer, …).
     pub contacts: Vec<Ref<Contact>>,
+    /// Linked resources (job post, …).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(JobProspectData, "JobProspect");
 
 impl JobProspectData {
+    /// Single-record rules: **JP1**, **JP2**, **JP4**, **JP5**, **TG2**, **L1**/**L2**.
     pub fn validate(&self, now: Timestamp) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(now));
@@ -168,7 +240,9 @@ impl JobProspectData {
     }
 }
 
+/// Typestate marker trait for [`JobProspect`].
 pub trait ProspectState {
+    /// The stored status this marker stands for.
     const STATUS: JobProspectStatus;
 }
 /// Researching | ReadyToApply: editable and abandonable.
@@ -176,6 +250,7 @@ pub trait PreApply: ProspectState {}
 
 macro_rules! prospect_state {
     ($name:ident $(, $extra:ident)?) => {
+        #[doc = concat!("Typestate marker: a prospect whose status is `", stringify!($name), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name;
         impl ProspectState for $name {
@@ -195,6 +270,7 @@ impl ProspectState for AppliedProspect {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A job prospect in state `S`.
 pub struct JobProspect<S: ProspectState> {
     data: JobProspectData,
     _s: PhantomData<S>,
@@ -203,13 +279,21 @@ pub struct JobProspect<S: ProspectState> {
 /// Input for [`JobProspect::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewJobProspect {
+    /// Role title.
     pub role_title: NonEmptyString,
+    /// Company.
     pub company_name: NonEmptyString,
+    /// Notes.
     pub description: NonEmptyString,
+    /// Application deadline.
     pub apply_by: Option<DateTime>,
+    /// Expected pay.
     pub estimated_compensation: Option<Compensation>,
+    /// Work mode.
     pub work_mode: WorkMode,
+    /// When applications open.
     pub available_from: Option<DateTime>,
+    /// Workplace (required unless remote).
     pub location: Option<Ref<Location>>,
     /// When research started (defaults to now in the UI).
     pub on: DateTime,
@@ -218,26 +302,38 @@ pub struct NewJobProspect {
 /// Fields changed by `try_update`.
 #[derive(Debug, Clone)]
 pub struct ProspectEdit {
+    /// New role title.
     pub role_title: NonEmptyString,
+    /// New company.
     pub company_name: NonEmptyString,
+    /// New notes.
     pub description: NonEmptyString,
+    /// New deadline.
     pub apply_by: Option<DateTime>,
+    /// New expected pay.
     pub estimated_compensation: Option<Compensation>,
+    /// New work mode.
     pub work_mode: WorkMode,
+    /// New opening date.
     pub available_from: Option<DateTime>,
+    /// New workplace.
     pub location: Option<Ref<Location>>,
 }
 
 impl<S: ProspectState> JobProspect<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: JobProspectData) -> Self {
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &JobProspectData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> JobProspectData {
         self.data
     }
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit<T: ProspectState>(
         self,
         clock: &dyn Clock,
@@ -250,6 +346,7 @@ impl<S: ProspectState> JobProspect<S> {
         d.validate(clock.now())?;
         Ok(JobProspect::wrap(d))
     }
+    /// A status move to `T`: appends it to the status log, then validates the log (no skipped steps).
     fn go<T: ProspectState>(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobProspect<T>> {
         self.edit(clock, |d| {
             d.status = T::STATUS;
@@ -257,18 +354,21 @@ impl<S: ProspectState> JobProspect<S> {
             Ok(())
         })
     }
+    /// Replaces the contacts (**TG2**).
     pub fn set_contacts(self, clock: &dyn Clock, v: Vec<Ref<Contact>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.contacts = v;
             Ok(())
         })
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, v: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.resources = v;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, v: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.tags = v;
@@ -278,6 +378,7 @@ impl<S: ProspectState> JobProspect<S> {
 }
 
 impl JobProspect<Researching> {
+    /// A new prospect in Researching; its log starts with that entry.
     pub fn try_new(clock: &dyn Clock, n: NewJobProspect) -> DomainResult<Self> {
         let d = JobProspectData {
             meta: Meta::new(clock),
@@ -299,12 +400,14 @@ impl JobProspect<Researching> {
         d.validate(clock.now())?;
         Ok(Self::wrap(d))
     }
+    /// Researching → ReadyToApply.
     pub fn try_mark_ready(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobProspect<ReadyToApply>> {
         self.go(clock, on)
     }
 }
 
 impl<S: PreApply> JobProspect<S> {
+    /// Edits the descriptive fields (only before applying).
     pub fn try_update(self, clock: &dyn Clock, e: ProspectEdit) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.role_title = e.role_title;
@@ -318,12 +421,14 @@ impl<S: PreApply> JobProspect<S> {
             Ok(())
         })
     }
+    /// Researching/ReadyToApply → Abandoned.
     pub fn try_abandon(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobProspect<Abandoned>> {
         self.go(clock, on)
     }
 }
 
 impl JobProspect<ReadyToApply> {
+    /// ReadyToApply → Researching.
     pub fn try_back_to_research(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobProspect<Researching>> {
         self.go(clock, on)
     }
@@ -370,6 +475,7 @@ impl JobProspect<AppliedProspect> {
 }
 
 impl JobProspect<Abandoned> {
+    /// Abandoned → Researching.
     pub fn try_revive(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobProspect<Researching>> {
         self.go(clock, on)
     }
@@ -384,14 +490,20 @@ impl JobProspect<ReadyToApply> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A prospect loaded from storage, with its typestate recovered from `status`.
 pub enum AnyJobProspect {
+    /// Status Researching.
     Researching(JobProspect<Researching>),
+    /// Status ReadyToApply.
     ReadyToApply(JobProspect<ReadyToApply>),
+    /// Status Applied (has a Live application).
     Applied(JobProspect<AppliedProspect>),
+    /// Status Abandoned.
     Abandoned(JobProspect<Abandoned>),
 }
 
 impl AnyJobProspect {
+    /// Wraps stored data by status (consistency is checked on every change and by the DB).
     pub fn from_data(d: JobProspectData) -> Self {
         match d.status {
             JobProspectStatus::Researching => Self::Researching(JobProspect::wrap(d)),
@@ -400,6 +512,7 @@ impl AnyJobProspect {
             JobProspectStatus::Abandoned => Self::Abandoned(JobProspect::wrap(d)),
         }
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &JobProspectData {
         match self {
             Self::Researching(x) => x.data(),
@@ -413,22 +526,33 @@ impl AnyJobProspect {
 // ───────────────────────────── JobApplication ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The stored record of an application to a prospect. Created only by [`JobProspect::try_apply`].
 pub struct JobApplicationData {
+    /// Record header.
     pub meta: Meta,
+    /// The prospect applied to (required ref). One open application per prospect (**JA1**, store).
     pub job_prospect_id: Ref<JobProspectData>,
+    /// Current stage; equals the last `status_log` entry (**JA3**).
     pub application_status: JobApplicationStatus,
+    /// Every stage in order, starting with Applied at `applied_at`; no skipped stages (**JA3**).
     pub status_log: Vec<StatusEntry<JobApplicationStatus>>,
     /// **JA7**: non-empty Markdown (questions as `##` headings + answers).
     pub application_form: Markdown,
+    /// When the application was sent; not before the prospect became ready (**JA2**).
     pub applied_at: DateTime,
+    /// Last time the company responded; between applying and today (**JA4**).
     pub last_feedback_date: Option<Date>,
+    /// Deadline for the user's reply; only while Interviewing or Offer (**JA5**).
     pub response_required_by: Option<DateTime>,
+    /// Copied from the prospect.
     pub tz: TzName,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(JobApplicationData, "JobApplication");
 
 impl JobApplicationData {
+    /// Single-record rules: **JA3**, **JA4**, **JA5**, **TG2**, **L1**/**L2**.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(clock.now()));
@@ -465,7 +589,9 @@ impl JobApplicationData {
     }
 }
 
+/// Typestate marker trait for [`JobApplication`].
 pub trait ApplicationState {
+    /// The stored status this marker stands for.
     const STATUS: JobApplicationStatus;
 }
 /// Applied | Screening | Interviewing | Offer.
@@ -473,6 +599,7 @@ pub trait OpenApplication: ApplicationState {}
 
 macro_rules! app_state {
     ($name:ident $(, $extra:ident)?) => {
+        #[doc = concat!("Typestate marker: an application at stage `", stringify!($name), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $name;
         impl ApplicationState for $name {
@@ -510,15 +637,19 @@ pub struct JobApplication<S: ApplicationState> {
 }
 
 impl<S: ApplicationState> JobApplication<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: JobApplicationData) -> Self {
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &JobApplicationData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> JobApplicationData {
         self.data
     }
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit<T: ApplicationState>(
         self,
         clock: &dyn Clock,
@@ -531,6 +662,7 @@ impl<S: ApplicationState> JobApplication<S> {
         d.validate(clock)?;
         Ok(JobApplication::wrap(d))
     }
+    /// A status move to `T`: appends it to the status log, then validates the log (no skipped steps).
     fn go<T: ApplicationState>(
         self,
         clock: &dyn Clock,
@@ -551,6 +683,7 @@ impl<S: ApplicationState> JobApplication<S> {
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, v: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.tags = v;
@@ -560,31 +693,37 @@ impl<S: ApplicationState> JobApplication<S> {
 }
 
 impl<S: OpenApplication> JobApplication<S> {
+    /// Records the date of the latest response from the company (**JA4**).
     pub fn try_record_feedback(self, clock: &dyn Clock, on: Date) -> DomainResult<Self> {
         self.edit(clock, |d| {
             d.last_feedback_date = Some(on);
             Ok(())
         })
     }
+    /// The company said no (from any open stage).
     pub fn try_reject(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobApplication<Rejected>> {
         self.go(clock, on, None)
     }
+    /// The user pulled out (from any open stage).
     pub fn try_withdraw(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobApplication<Withdrawn>> {
         self.go(clock, on, None)
     }
 }
 
 impl JobApplication<Applied> {
+    /// Applied → Screening.
     pub fn try_to_screening(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobApplication<Screening>> {
         self.go(clock, on, None)
     }
 }
 impl JobApplication<Screening> {
+    /// Screening → Interviewing.
     pub fn try_to_interviewing(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobApplication<Interviewing>> {
         self.go(clock, on, None)
     }
 }
 impl JobApplication<Interviewing> {
+    /// Interviewing → Offer, optionally with a reply deadline (**JA5**).
     pub fn try_receive_offer(
         self,
         clock: &dyn Clock,
@@ -598,13 +737,21 @@ impl JobApplication<Interviewing> {
 /// Input for [`JobApplication::try_accept`].
 #[derive(Debug, Clone)]
 pub struct NewJobPosition {
+    /// Job title.
     pub title: NonEmptyString,
+    /// First day; not before the acceptance date (**JPo2**).
     pub start: Date,
+    /// Last day, if known; after `start` (**JPo2**).
     pub end: Option<Date>,
+    /// Pay per `pay_period`; positive (**JPo3**).
     pub compensation: Money,
+    /// Hourly or yearly.
     pub pay_period: JobCompensationType,
+    /// Hours per week, in (0, 168] (**JPo3**).
     pub weekly_hours: Decimal,
+    /// Work mode.
     pub work_mode: WorkMode,
+    /// Workplace; required unless remote (**JPo4**).
     pub location: Option<Ref<Location>>,
 }
 
@@ -638,24 +785,35 @@ impl JobApplication<Offer> {
         p.validate(clock)?;
         Ok((app, p))
     }
+    /// Offer → Declined.
     pub fn try_decline(self, clock: &dyn Clock, on: DateTime) -> DomainResult<JobApplication<Declined>> {
         self.go(clock, on, None)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// An application loaded from storage, with its typestate recovered from `application_status`.
 pub enum AnyJobApplication {
+    /// Stage Applied.
     Applied(JobApplication<Applied>),
+    /// Stage Screening.
     Screening(JobApplication<Screening>),
+    /// Stage Interviewing.
     Interviewing(JobApplication<Interviewing>),
+    /// Stage Offer.
     Offer(JobApplication<Offer>),
+    /// Stage Accepted.
     Accepted(JobApplication<Accepted>),
+    /// Stage Declined.
     Declined(JobApplication<Declined>),
+    /// Stage Rejected.
     Rejected(JobApplication<Rejected>),
+    /// Stage Withdrawn.
     Withdrawn(JobApplication<Withdrawn>),
 }
 
 impl AnyJobApplication {
+    /// Wraps stored data by status (consistency is checked on every change and by the DB).
     pub fn from_data(d: JobApplicationData) -> Self {
         use JobApplicationStatus as S;
         match d.application_status {
@@ -669,6 +827,7 @@ impl AnyJobApplication {
             S::Withdrawn => Self::Withdrawn(JobApplication::wrap(d)),
         }
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &JobApplicationData {
         match self {
             Self::Applied(x) => x.data(),
@@ -686,27 +845,44 @@ impl AnyJobApplication {
 // ───────────────────────────── JobPosition ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a job is relative to today.
 pub enum PositionPhase {
+    /// `today < start`.
     Upcoming,
+    /// Started and not ended.
     Current,
+    /// `end <= today`.
     Ended,
 }
 
 /// Created only by [`JobApplication::try_accept`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobPosition {
+    /// Record header.
     pub meta: Meta,
+    /// The accepted application (required ref; one position per application, **JPo1**).
     pub job_application_id: Ref<JobApplicationData>,
+    /// Job title.
     pub title: NonEmptyString,
+    /// First day.
     pub start: Date,
+    /// Last day, if ended or known; after `start` (**JPo2**).
     pub end: Option<Date>,
+    /// Pay per `pay_period`; positive (**JPo3**).
     pub compensation: Money,
+    /// Hourly or yearly.
     pub pay_period: JobCompensationType,
+    /// Hours per week, in (0, 168] (**JPo3**).
     pub weekly_hours: Decimal,
+    /// Work mode.
     pub work_mode: WorkMode,
+    /// Workplace; required unless remote (**JPo4**).
     pub location: Option<Ref<Location>>,
+    /// Linked resources.
     pub resources: Vec<Ref<Resource>>,
+    /// People (manager, colleagues).
     pub contacts: Vec<Ref<Contact>>,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(JobPosition, "JobPosition");
@@ -730,6 +906,7 @@ impl JobPosition {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Upcoming / current / ended relative to the clock's today.
     pub fn phase(&self, clock: &dyn Clock) -> PositionPhase {
         let today = clock.today();
         if today < self.start {
@@ -740,10 +917,12 @@ impl JobPosition {
             PositionPhase::Current
         }
     }
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
     #[allow(clippy::too_many_arguments)]
+    /// Changes title, pay, hours, work mode and location.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -764,6 +943,7 @@ impl JobPosition {
             Ok(())
         })
     }
+    /// Sets the end date. `WrongState` if one is already set (use [`JobPosition::try_clear_end`] first).
     pub fn try_end(self, clock: &dyn Clock, on: Date) -> DomainResult<Self> {
         if self.end.is_some() {
             return Err(DomainError::wrong_state("Ended", "end"));
@@ -773,24 +953,28 @@ impl JobPosition {
             Ok(())
         })
     }
+    /// Removes the end date.
     pub fn try_clear_end(self, clock: &dyn Clock) -> DomainResult<Self> {
         self.edit(clock, |v| {
             v.end = None;
             Ok(())
         })
     }
+    /// Replaces the contacts (**TG2**).
     pub fn set_contacts(self, clock: &dyn Clock, v: Vec<Ref<Contact>>) -> DomainResult<Self> {
         self.edit(clock, |p| {
             p.contacts = v;
             Ok(())
         })
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, v: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.edit(clock, |p| {
             p.resources = v;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, v: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.edit(clock, |p| {
             p.tags = v;

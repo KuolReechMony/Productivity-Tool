@@ -12,20 +12,28 @@ use crate::time::{Clock, Timestamp};
 /// The common header of every record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
+    /// Record id (UUIDv7, time-ordered).
     pub id: Id,
+    /// When the record was created.
     pub created_at: Timestamp,
+    /// Last successful change (**L9**).
     pub updated_at: Timestamp,
+    /// Set while archived; `None` when Active.
     pub archived_at: Option<Timestamp>,
+    /// Set while in the trash; `None` when Live.
     pub trashed_at: Option<Timestamp>,
 }
 
 /// Lifecycle state derived from [`Meta`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleState {
+    /// Not archived, not trashed: the only state in which data can change (**L3**).
     Active,
+    /// Archived (hidden from default lists, read-only) but still Live.
     Archived,
     /// Trashed; `archived` remembers whether it was archived before (restore goes back there).
     Trashed {
+        /// Whether the record was archived when it was trashed.
         archived: bool,
     },
 }
@@ -45,6 +53,7 @@ impl Meta {
     pub fn is_active(&self) -> bool {
         self.is_live() && self.archived_at.is_none()
     }
+    /// The lifecycle state implied by `archived_at` / `trashed_at`.
     pub fn state(&self) -> LifecycleState {
         match (self.trashed_at, self.archived_at) {
             (Some(_), a) => LifecycleState::Trashed { archived: a.is_some() },
@@ -129,7 +138,9 @@ impl Meta {
 pub trait Record {
     /// Record type name as used in the change log (`Task`, `Location`, …).
     const RECORD_TYPE: &'static str;
+    /// The record's header.
     fn meta(&self) -> &Meta;
+    /// Mutable access to the header (used by the generic lifecycle code in the store).
     fn meta_mut(&mut self) -> &mut Meta;
 }
 

@@ -2,8 +2,9 @@
 //!
 //! Rules that need only one record are checked here; rules across records (FI1, FA2–FA5,
 //! FA7, FT3, FT6–FT8, FT10, FB2–FB5, SU3, SU5) are checked by the store using the helper
-//! functions in this module. `series` / `billing_series_id` / `review_pattern` come with
-//! the Recurrence module.
+//! functions in this module. `series` / `billing_series_id` / `review_pattern` (recurring
+//! transactions, budgets and reviews) are not implemented yet; the Recurrence module
+//! currently generates Tasks and Events only.
 //!
 //! **FT9**: a Completed transaction only offers description/tag changes and reversal:
 //!
@@ -60,21 +61,44 @@ fn edit<T: Record>(
 
 // ───────────────────────────── Institute ─────────────────────────────
 
-str_enum! { pub enum FinanceInstituteType { Bank, CreditUnion, Lender, CryptoExchange, Other } }
+str_enum! {
+    /// Kind of financial institution.
+    pub enum FinanceInstituteType {
+        /// Bank.
+        Bank,
+        /// Credit union.
+        CreditUnion,
+        /// Lender (mortgage, car loan, …).
+        Lender,
+        /// Cryptocurrency exchange.
+        CryptoExchange,
+        /// Anything else.
+        Other,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A bank, credit union, lender or exchange. `(title)` uniqueness is store-enforced (**FI1**).
 pub struct FinanceInstitute {
+    /// Record header.
     pub meta: Meta,
+    /// Name.
     pub title: NonEmptyString,
+    /// Kind of institution.
     pub institute_type: FinanceInstituteType,
+    /// Routing/sort code (validated, see [`RoutingNumber`]).
     pub routing_no: Option<RoutingNumber>,
+    /// Branches (no duplicates, **TG2**).
     pub locations: Vec<Ref<Location>>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 record!(FinanceInstitute, "FinanceInstitute");
 
 impl FinanceInstitute {
+    /// A new institute with no locations, resources or tags.
     pub fn try_new(
         clock: &dyn Clock,
         title: NonEmptyString,
@@ -93,6 +117,7 @@ impl FinanceInstitute {
         v.validate(clock.now())?;
         Ok(v)
     }
+    /// Single-record rules: **L1**/**L2**, **TG2**.
     pub fn validate(&self, now: Timestamp) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(now));
@@ -101,6 +126,7 @@ impl FinanceInstitute {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Changes name, type and routing number.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -115,18 +141,21 @@ impl FinanceInstitute {
             Ok(())
         })
     }
+    /// Replaces the locations (**TG2**).
     pub fn set_locations(self, clock: &dyn Clock, x: Vec<Ref<Location>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.locations = x;
             Ok(())
         })
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, x: Vec<Ref<Resource>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.resources = x;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, x: Vec<Ref<Tag>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.tags = x;
@@ -137,7 +166,25 @@ impl FinanceInstitute {
 
 // ───────────────────────────── Account ─────────────────────────────
 
-str_enum! { pub enum FinanceAccountType { Checking, Savings, CreditCard, HYSA, HSA, Loan, Cash } }
+str_enum! {
+    /// Kind of account. `CreditCard` and `Loan` are debt accounts ([`FinanceAccountType::is_debt`]); `Cash` has no institute (**FA1**).
+    pub enum FinanceAccountType {
+        /// Checking/current account.
+        Checking,
+        /// Savings account.
+        Savings,
+        /// Credit card (debt).
+        CreditCard,
+        /// High-yield savings account.
+        HYSA,
+        /// Health savings account.
+        HSA,
+        /// Loan (debt).
+        Loan,
+        /// Physical cash (no institute).
+        Cash,
+    }
+}
 
 impl FinanceAccountType {
     /// Accounts whose balance represents money owed.
@@ -147,19 +194,33 @@ impl FinanceAccountType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// An account (core spec §3.2). Its balance is derived from Completed transactions (see [`balance`]); nothing stores it.
 pub struct FinanceAccount {
+    /// Record header.
     pub meta: Meta,
+    /// The institute; `None` exactly for Cash accounts (**FA1**). Must be Active when set (**FA2**, store).
     pub institute_id: Option<Ref<FinanceInstitute>>,
+    /// Checking, savings, credit card, …
     pub account_type: FinanceAccountType,
+    /// Name; `(title, institute_id)` is unique (**FA7**, store).
     pub title: NonEmptyString,
+    /// Description.
     pub description: NonEmptyString,
+    /// Last 4 digits of the account number, for recognising it.
     pub account_no_last4: Option<Last4>,
+    /// The account currency; changeable only while no transaction touches the account (**FA6**, store).
     pub currency: CurrencyCode,
+    /// Interest rate (APR/APY).
     pub interest_rate: Option<Percent>,
+    /// The transactions that set the first balance (**FA3**–**FA5**). The store adds the first Completed transaction here automatically.
     pub opening_transaction_ids: Vec<Ref<FinanceTransactionData>>,
+    /// Next date to review the account.
     pub review_date: Date,
+    /// When it was last marked reviewed.
     pub last_reviewed_at: Option<Timestamp>,
+    /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 record!(FinanceAccount, "FinanceAccount");
@@ -167,17 +228,26 @@ record!(FinanceAccount, "FinanceAccount");
 /// Input for [`FinanceAccount::try_new`].
 #[derive(Debug, Clone)]
 pub struct NewAccount {
+    /// Institute (`None` for Cash, **FA1**).
     pub institute_id: Option<Ref<FinanceInstitute>>,
+    /// Account type.
     pub account_type: FinanceAccountType,
+    /// Name.
     pub title: NonEmptyString,
+    /// Description.
     pub description: NonEmptyString,
+    /// Last 4 digits.
     pub account_no_last4: Option<Last4>,
+    /// Currency.
     pub currency: CurrencyCode,
+    /// Interest rate.
     pub interest_rate: Option<Percent>,
+    /// First review date.
     pub review_date: Date,
 }
 
 impl FinanceAccount {
+    /// A new account with no opening transactions yet; checks **FA1**.
     pub fn try_new(clock: &dyn Clock, n: NewAccount) -> DomainResult<Self> {
         let v = Self {
             meta: Meta::new(clock),
@@ -209,6 +279,7 @@ impl FinanceAccount {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Changes title, description, last 4 digits and interest rate.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -233,6 +304,7 @@ impl FinanceAccount {
             Ok(())
         })
     }
+    /// Sets the next review date.
     pub fn try_set_review_date(self, clock: &dyn Clock, d: Date) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.review_date = d;
@@ -294,12 +366,14 @@ impl FinanceAccount {
         let acc = self.try_add_opening_transaction(clock, Ref::new(tx.data().meta.id))?;
         Ok((acc, tx))
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, x: Vec<Ref<Resource>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.resources = x;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, x: Vec<Ref<Tag>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.tags = x;
@@ -310,26 +384,63 @@ impl FinanceAccount {
 
 // ───────────────────────────── Transaction ─────────────────────────────
 
-str_enum! { pub enum FinanceTransactionType { Income, Expense, Transfer } }
-str_enum! { pub enum FinanceTransactionStatus { Planned, Completed, Cancelled } }
+str_enum! {
+    /// Direction of a transaction; decides which accounts are set (**FT2**).
+    pub enum FinanceTransactionType {
+        /// Money in: `account_to` only.
+        Income,
+        /// Money out: `account_from` only.
+        Expense,
+        /// Between two different accounts: both set.
+        Transfer,
+    }
+}
+str_enum! {
+    /// Stored status of a transaction. Only Completed transactions affect balances.
+    pub enum FinanceTransactionStatus {
+        /// Expected, not happened yet.
+        Planned,
+        /// Happened (`completed_at` set). Frozen except description and tags (**FT9**).
+        Completed,
+        /// Won't happen (`cancelled_at` set).
+        Cancelled,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The stored record of a money movement (core spec §3.3). Status Planned → Completed or Cancelled; a Completed transaction is corrected by a reversal, not edited (**FT7**, **FT9**).
 pub struct FinanceTransactionData {
+    /// Record header.
     pub meta: Meta,
+    /// Income, Expense or Transfer; decides which accounts are set (**FT2**).
     pub transaction_type: FinanceTransactionType,
+    /// Planned, Completed or Cancelled (**FT4**).
     pub status: FinanceTransactionStatus,
+    /// The amount, positive (**FT1**), in the source account's currency (**FT3**, store).
     pub money: Money,
+    /// For transfers between currencies: the amount received (**FT3**).
     pub money_to: Option<Money>,
+    /// Description.
     pub description: NonEmptyString,
+    /// Source account (Expense, Transfer).
     pub account_from: Option<Ref<FinanceAccount>>,
+    /// Destination account (Income, Transfer).
     pub account_to: Option<Ref<FinanceAccount>>,
+    /// Budget it counts against; Expenses only, dated inside the budget (**FT8**).
     pub budget_id: Option<Ref<FinanceBudget>>,
+    /// The subscription it pays.
     pub subscription_id: Option<Ref<SubscriptionData>>,
+    /// The Completed transaction this one reverses (**FT7**); its balance effect is negated.
     pub reverses: Option<Ref<FinanceTransactionData>>,
+    /// When it is planned for (wall-clock in `tz`).
     pub planned_for: DateTime,
+    /// When it happened; set exactly when Completed (**FT4**), not in the future (**FT5**).
     pub completed_at: Option<DateTime>,
+    /// When it was cancelled; set exactly when Cancelled (**FT4**).
     pub cancelled_at: Option<Timestamp>,
+    /// Effective time zone when the transaction was created.
     pub tz: TzName,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 record!(FinanceTransactionData, "FinanceTransaction");
@@ -444,11 +555,14 @@ pub fn check_reversal(r: &FinanceTransactionData, orig: &FinanceTransactionData)
     c.finish()
 }
 
+/// Typestate marker trait for [`FinanceTransaction`].
 pub trait TxState {
+    /// The stored status this marker stands for.
     const STATUS: FinanceTransactionStatus;
 }
 macro_rules! tx_state {
     ($n:ident) => {
+        #[doc = concat!("Typestate marker: a transaction whose status is `", stringify!($n), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $n;
         impl TxState for $n {
@@ -461,35 +575,51 @@ tx_state!(Completed);
 tx_state!(Cancelled);
 
 #[derive(Debug, Clone, PartialEq)]
+/// A transaction in state `S`.
 pub struct FinanceTransaction<S: TxState> {
     data: FinanceTransactionData,
     _s: PhantomData<S>,
 }
 
 #[derive(Debug, Clone)]
+/// Input for creating or (while Planned) replacing a transaction. Start from [`NewTransaction::expense`], [`NewTransaction::income`] or [`NewTransaction::transfer`].
 pub struct NewTransaction {
+    /// Income, Expense or Transfer.
     pub transaction_type: FinanceTransactionType,
+    /// Amount (> 0).
     pub money: Money,
+    /// Received amount for cross-currency transfers.
     pub money_to: Option<Money>,
+    /// Description.
     pub description: NonEmptyString,
+    /// Source account.
     pub account_from: Option<Ref<FinanceAccount>>,
+    /// Destination account.
     pub account_to: Option<Ref<FinanceAccount>>,
+    /// Budget (Expenses only).
     pub budget_id: Option<Ref<FinanceBudget>>,
+    /// Subscription paid.
     pub subscription_id: Option<Ref<SubscriptionData>>,
+    /// Planned date-time.
     pub planned_for: DateTime,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 
 impl NewTransaction {
+    /// An Expense out of account `from`.
     pub fn expense(money: Money, description: NonEmptyString, from: Id, when: DateTime) -> Self {
         Self::new(FinanceTransactionType::Expense, money, description, Some(from), None, when)
     }
+    /// An Income into account `to`.
     pub fn income(money: Money, description: NonEmptyString, to: Id, when: DateTime) -> Self {
         Self::new(FinanceTransactionType::Income, money, description, None, Some(to), when)
     }
+    /// A Transfer from `from` to `to` (set `money_to` if the currencies differ).
     pub fn transfer(money: Money, description: NonEmptyString, from: Id, to: Id, when: DateTime) -> Self {
         Self::new(FinanceTransactionType::Transfer, money, description, Some(from), Some(to), when)
     }
+    /// Shared constructor behind `expense` / `income` / `transfer`.
     fn new(
         transaction_type: FinanceTransactionType,
         money: Money,
@@ -511,6 +641,7 @@ impl NewTransaction {
             tags: vec![],
         }
     }
+    /// Turns the draft into a stored record with the given status (not validated here).
     fn build(
         self,
         clock: &dyn Clock,
@@ -539,15 +670,19 @@ impl NewTransaction {
 }
 
 impl<S: TxState> FinanceTransaction<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: FinanceTransactionData) -> Self {
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &FinanceTransactionData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> FinanceTransactionData {
         self.data
     }
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates (**L3**, **L9**).
     fn to<T: TxState>(
         self,
         clock: &dyn Clock,
@@ -561,6 +696,7 @@ impl<S: TxState> FinanceTransaction<S> {
         d.validate(clock.now())?;
         Ok(FinanceTransaction::wrap(d))
     }
+    /// Replaces the tags (allowed in every status, **FT9**).
     pub fn set_tags(self, clock: &dyn Clock, tags: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.to(clock, |d| {
             d.tags = tags;
@@ -570,6 +706,7 @@ impl<S: TxState> FinanceTransaction<S> {
 }
 
 impl FinanceTransaction<Planned> {
+    /// A new Planned transaction. Single-record rules only; the store checks FT3, FT6, FT8 against the accounts and budget.
     pub fn try_new(clock: &dyn Clock, n: NewTransaction) -> DomainResult<Self> {
         let d = n.build(clock, FinanceTransactionStatus::Planned, None);
         d.validate(clock.now())?;
@@ -598,6 +735,7 @@ impl FinanceTransaction<Planned> {
             Ok(())
         })
     }
+    /// Planned → Cancelled.
     pub fn try_cancel(self, clock: &dyn Clock) -> DomainResult<FinanceTransaction<Cancelled>> {
         let now = clock.now();
         self.to(clock, |d| {
@@ -654,6 +792,7 @@ impl FinanceTransaction<Completed> {
 }
 
 impl FinanceTransaction<Cancelled> {
+    /// Cancelled → Planned.
     pub fn try_reinstate(self, clock: &dyn Clock) -> DomainResult<FinanceTransaction<Planned>> {
         self.to(clock, |d| {
             d.cancelled_at = None;
@@ -663,13 +802,18 @@ impl FinanceTransaction<Cancelled> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A transaction loaded from storage, with its typestate recovered from `status`.
 pub enum AnyTransaction {
+    /// Status Planned.
     Planned(FinanceTransaction<Planned>),
+    /// Status Completed.
     Completed(FinanceTransaction<Completed>),
+    /// Status Cancelled.
     Cancelled(FinanceTransaction<Cancelled>),
 }
 
 impl AnyTransaction {
+    /// Wraps stored data after checking **FT4** (status timestamps).
     pub fn from_data(d: FinanceTransactionData) -> DomainResult<Self> {
         if d.completed_at.is_some() != (d.status == FinanceTransactionStatus::Completed)
             || d.cancelled_at.is_some() != (d.status == FinanceTransactionStatus::Cancelled)
@@ -682,6 +826,7 @@ impl AnyTransaction {
             FinanceTransactionStatus::Cancelled => Self::Cancelled(FinanceTransaction::wrap(d)),
         })
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &FinanceTransactionData {
         match self {
             Self::Planned(t) => t.data(),
@@ -689,18 +834,21 @@ impl AnyTransaction {
             Self::Cancelled(t) => t.data(),
         }
     }
+    /// Expects a Planned transaction, or returns `WrongState` naming `action`.
     pub fn into_planned(self, action: &'static str) -> DomainResult<FinanceTransaction<Planned>> {
         match self {
             Self::Planned(t) => Ok(t),
             o => Err(DomainError::wrong_state(o.data().status, action)),
         }
     }
+    /// Expects a Completed transaction, or returns `WrongState` naming `action`.
     pub fn into_completed(self, action: &'static str) -> DomainResult<FinanceTransaction<Completed>> {
         match self {
             Self::Completed(t) => Ok(t),
             o => Err(DomainError::wrong_state(o.data().status, action)),
         }
     }
+    /// Expects a Cancelled transaction, or returns `WrongState` naming `action`.
     pub fn into_cancelled(self, action: &'static str) -> DomainResult<FinanceTransaction<Cancelled>> {
         match self {
             Self::Cancelled(t) => Ok(t),
@@ -731,27 +879,42 @@ pub fn balance<'a>(
 // ───────────────────────────── Budget ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A spending budget for a date range (core spec §3.4). Expenses link to it with `budget_id`.
 pub struct FinanceBudget {
+    /// Record header.
     pub meta: Meta,
+    /// Name.
     pub title: NonEmptyString,
+    /// Description.
     pub description: NonEmptyString,
+    /// Amount available, positive (**FB1**); its currency is fixed once transactions link to it (**FB5**, store).
     pub money: Money,
+    /// First day (inclusive); not after `end` (**FB1**).
     pub start: Date,
+    /// Last day (inclusive).
     pub end: Date,
+    /// Whether unspent money carries into the next budget.
     pub rollover_unused: bool,
+    /// The budget unspent money rolls into; requires `rollover_unused` and a later start and same currency (**FB2**); no cycles (**FB3**).
     pub rolls_into: Option<Ref<FinanceBudget>>,
+    /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
 record!(FinanceBudget, "FinanceBudget");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a budget is relative to today.
 pub enum BudgetPhase {
+    /// `today < start`.
     Upcoming,
+    /// `start <= today <= end`.
     Active,
+    /// `end < today`; can't be edited any more (**FB6**).
     Ended,
 }
 
 impl FinanceBudget {
+    /// A new budget; checks **FB1**.
     pub fn try_new(
         clock: &dyn Clock,
         title: NonEmptyString,
@@ -790,6 +953,7 @@ impl FinanceBudget {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Upcoming / active / ended relative to the clock's today.
     pub fn phase(&self, clock: &dyn Clock) -> BudgetPhase {
         let today = clock.today();
         if today < self.start {
@@ -822,6 +986,7 @@ impl FinanceBudget {
             Ok(())
         })
     }
+    /// Sets the rollover flag and target (**FB2**; the target's dates/currency and **FB3** are checked by the store).
     pub fn try_set_rollover(
         self,
         clock: &dyn Clock,
@@ -834,6 +999,7 @@ impl FinanceBudget {
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, x: Vec<Ref<Tag>>) -> DomainResult<Self> {
         edit(self, clock, Self::validate, |v| {
             v.tags = x;
@@ -856,25 +1022,54 @@ impl FinanceBudget {
 
 // ───────────────────────────── Subscription ─────────────────────────────
 
-str_enum! { pub enum SubscriptionStatus { Trial, Active, Paused, Cancelled } }
+str_enum! {
+    /// Stored status of a subscription.
+    pub enum SubscriptionStatus {
+        /// Free trial (needs `trial_end_date`, **SU1**).
+        Trial,
+        /// Paying.
+        Active,
+        /// Temporarily stopped (`paused_at` set).
+        Paused,
+        /// Ended (`cancelled_at` set); can be reactivated.
+        Cancelled,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The stored record of a recurring payment (core spec §3.5).
 pub struct SubscriptionData {
+    /// Record header.
     pub meta: Meta,
+    /// The account it is paid from; same currency as `money` (**SU3**, store); Active on create (**SU5**).
     pub account_id: Ref<FinanceAccount>,
+    /// Budget the payments count against.
     pub budget_id: Option<Ref<FinanceBudget>>,
+    /// Trial, Active, Paused or Cancelled.
     pub status: SubscriptionStatus,
+    /// Name.
     pub title: NonEmptyString,
+    /// Description.
     pub description: NonEmptyString,
+    /// Amount per billing (> 0, **SU3**).
     pub money: Money,
+    /// First day of the subscription.
     pub started_on: Date,
+    /// End of the free trial; required while in Trial, not before `started_on` (**SU1**).
     pub trial_end_date: Option<Date>,
+    /// Next charge; not before `started_on` (**SU4**); moves forward with each payment.
     pub next_billing_date: Date,
+    /// Renews automatically.
     pub auto_renew: bool,
+    /// Set exactly when Paused (**SU2**).
     pub paused_at: Option<Timestamp>,
+    /// Set exactly when Cancelled (**SU2**).
     pub cancelled_at: Option<Timestamp>,
+    /// People (support contacts).
     pub contacts: Vec<Ref<Contact>>,
+    /// Linked resources.
     pub resources: Vec<Ref<Resource>>,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 record!(SubscriptionData, "Subscription");
@@ -904,13 +1099,16 @@ impl SubscriptionData {
     }
 }
 
+/// Typestate marker trait for [`Subscription`] (markers live in [`sub`]).
 pub trait SubState {
+    /// The stored status this marker stands for.
     const STATUS: SubscriptionStatus;
 }
 /// Trial, Active, Paused.
 pub trait NotCancelled: SubState {}
 macro_rules! sub_state {
     ($n:ident, $nc:literal) => {
+        #[doc = concat!("Typestate marker: a subscription whose status is `", stringify!($n), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $n;
         impl SubState for $n {
@@ -918,6 +1116,7 @@ macro_rules! sub_state {
         }
     };
 }
+/// Typestate markers for [`Subscription`], in their own module because `Active` and `Cancelled` would clash with other names in this module.
 pub mod sub {
     use super::*;
     sub_state!(Trial, true);
@@ -930,25 +1129,37 @@ pub mod sub {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A subscription in state `S` (a marker from [`sub`]).
 pub struct Subscription<S: SubState> {
     data: SubscriptionData,
     _s: PhantomData<S>,
 }
 
 #[derive(Debug, Clone)]
+/// Input for [`Subscription::try_new`] / [`Subscription::try_new_active`].
 pub struct NewSubscription {
+    /// Paying account.
     pub account_id: Ref<FinanceAccount>,
+    /// Budget.
     pub budget_id: Option<Ref<FinanceBudget>>,
+    /// Name.
     pub title: NonEmptyString,
+    /// Description.
     pub description: NonEmptyString,
+    /// Amount per billing.
     pub money: Money,
+    /// Start date.
     pub started_on: Date,
+    /// Trial end (required for a Trial subscription).
     pub trial_end_date: Option<Date>,
+    /// First billing date.
     pub next_billing_date: Date,
+    /// Renews automatically.
     pub auto_renew: bool,
 }
 
 impl NewSubscription {
+    /// Turns the draft into a stored record with the given status (not validated here).
     fn build(self, clock: &dyn Clock, status: SubscriptionStatus) -> SubscriptionData {
         SubscriptionData {
             meta: Meta::new(clock),
@@ -972,15 +1183,19 @@ impl NewSubscription {
 }
 
 impl<S: SubState> Subscription<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: SubscriptionData) -> Self {
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &SubscriptionData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> SubscriptionData {
         self.data
     }
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates (**L3**, **L9**).
     fn to<T: SubState>(
         self,
         clock: &dyn Clock,
@@ -994,18 +1209,21 @@ impl<S: SubState> Subscription<S> {
         d.validate(clock.now())?;
         Ok(Subscription::wrap(d))
     }
+    /// Replaces the contacts (**TG2**).
     pub fn set_contacts(self, clock: &dyn Clock, x: Vec<Ref<Contact>>) -> DomainResult<Self> {
         self.to(clock, |d| {
             d.contacts = x;
             Ok(())
         })
     }
+    /// Replaces the resources (**TG2**).
     pub fn set_resources(self, clock: &dyn Clock, x: Vec<Ref<Resource>>) -> DomainResult<Self> {
         self.to(clock, |d| {
             d.resources = x;
             Ok(())
         })
     }
+    /// Replaces the tags (**TG2**).
     pub fn set_tags(self, clock: &dyn Clock, x: Vec<Ref<Tag>>) -> DomainResult<Self> {
         self.to(clock, |d| {
             d.tags = x;
@@ -1014,6 +1232,7 @@ impl<S: SubState> Subscription<S> {
     }
 }
 
+/// **SU6**: a new next billing date must be today or later.
 fn next_date_not_past(clock: &dyn Clock, next: Date) -> DomainResult<()> {
     if next < clock.today() {
         Err(DomainError::rule("SU6", "the next billing date must be today or later"))
@@ -1023,6 +1242,7 @@ fn next_date_not_past(clock: &dyn Clock, next: Date) -> DomainResult<()> {
 }
 
 impl Subscription<sub::Trial> {
+    /// A new subscription in Trial (needs `trial_end_date`, **SU1**).
     pub fn try_new(clock: &dyn Clock, n: NewSubscription) -> DomainResult<Self> {
         let d = n.build(clock, SubscriptionStatus::Trial);
         d.validate(clock.now())?;
@@ -1062,6 +1282,7 @@ impl Subscription<sub::Active> {
         })?;
         Ok((s, tx))
     }
+    /// Active → Paused.
     pub fn try_pause(self, clock: &dyn Clock) -> DomainResult<Subscription<sub::Paused>> {
         let now = clock.now();
         self.to(clock, |d| {
@@ -1072,6 +1293,7 @@ impl Subscription<sub::Active> {
 }
 
 impl Subscription<sub::Paused> {
+    /// Paused → Active with a new next billing date, today or later (**SU6**).
     pub fn try_resume(self, clock: &dyn Clock, next: Date) -> DomainResult<Subscription<sub::Active>> {
         next_date_not_past(clock, next)?;
         self.to(clock, |d| {
@@ -1095,6 +1317,7 @@ impl Subscription<sub::Cancelled> {
 }
 
 impl<S: NotCancelled> Subscription<S> {
+    /// Changes title, description, amount, budget and auto-renew.
     pub fn try_update(
         self,
         clock: &dyn Clock,
@@ -1120,6 +1343,7 @@ impl<S: NotCancelled> Subscription<S> {
             Ok(())
         })
     }
+    /// → Cancelled (from Trial, Active or Paused).
     pub fn try_cancel(self, clock: &dyn Clock) -> DomainResult<Subscription<sub::Cancelled>> {
         let now = clock.now();
         self.to(clock, |d| {
@@ -1131,14 +1355,20 @@ impl<S: NotCancelled> Subscription<S> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A subscription loaded from storage, with its typestate recovered from `status`.
 pub enum AnySubscription {
+    /// Status Trial.
     Trial(Subscription<sub::Trial>),
+    /// Status Active.
     Active(Subscription<sub::Active>),
+    /// Status Paused.
     Paused(Subscription<sub::Paused>),
+    /// Status Cancelled.
     Cancelled(Subscription<sub::Cancelled>),
 }
 
 impl AnySubscription {
+    /// Wraps stored data after checking **SU2** (status timestamps).
     pub fn from_data(d: SubscriptionData) -> DomainResult<Self> {
         if d.paused_at.is_some() != (d.status == SubscriptionStatus::Paused)
             || d.cancelled_at.is_some() != (d.status == SubscriptionStatus::Cancelled)
@@ -1152,6 +1382,7 @@ impl AnySubscription {
             SubscriptionStatus::Cancelled => Self::Cancelled(Subscription::wrap(d)),
         })
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &SubscriptionData {
         match self {
             Self::Trial(s) => s.data(),

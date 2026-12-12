@@ -2,7 +2,7 @@
 //!
 //! Cross-record rules enforced here: **L4** (new refs only to Active records),
 //! **T7** (no dependency cycles across tasks), **T13** (start needs finished
-//! dependencies — via [`TaskLookup`]), **T8** (one reopen per task — unique index).
+//! dependencies — via [`TaskLookup`](termos_core::tasks::TaskLookup)), **T8** (one reopen per task — unique index).
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,13 +52,16 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM task_locations WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
+/// Ids back into typed refs.
 fn refs<X>(v: Vec<Id>) -> Vec<Ref<X>> {
     v.into_iter().map(Ref::new).collect()
 }
 
+/// The record's columns, ready to bind.
 struct Cols {
     title: String,
     description: Option<String>,
@@ -77,6 +80,7 @@ struct Cols {
     cancelled_at: Option<i64>,
 }
 
+/// Encodes the record into its column values.
 fn cols(v: &TaskData) -> Cols {
     Cols {
         title: v.title.to_string(),
@@ -97,6 +101,7 @@ fn cols(v: &TaskData) -> Cols {
     }
 }
 
+/// Rewrites the join/child rows of the record.
 async fn write_joins(conn: &mut SqliteConnection, v: &TaskData) -> StoreResult<()> {
     let id = v.meta.id;
     ins_deps(conn, id, &ids(&v.depends_on)).await?;

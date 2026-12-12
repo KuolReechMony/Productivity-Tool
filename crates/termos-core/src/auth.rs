@@ -36,7 +36,9 @@ impl<T> Serialize for Redacted<T> {
 /// A value encrypted with XChaCha20-Poly1305 (spec §11.2).
 #[derive(Clone, PartialEq, Eq)]
 pub struct EncryptedSecret {
+    /// The encrypted bytes (with the Poly1305 tag).
     pub ciphertext: Vec<u8>,
+    /// Random 192-bit nonce; never reused with the same key.
     pub nonce: [u8; 24],
     /// Which data key encrypted it (for a KEK-wrapped data key: the data key's own version).
     pub key_version: u16,
@@ -52,24 +54,37 @@ impl fmt::Debug for EncryptedSecret {
 /// secret: it identifies the matching code and carries the cost used to derive the wrapping key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeyEscrow {
+    /// Argon2id PHC string of the recovery secret.
     pub hash: Redacted<String>,
+    /// Salt for deriving the wrapping key from the recovery secret.
     pub salt: Redacted<[u8; 16]>,
+    /// The data key, encrypted with the key derived from the recovery secret.
     pub wrapped: Redacted<EncryptedSecret>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One single-use recovery code (**AU6**).
 pub struct RecoveryCode {
+    /// The data-key escrow for this code (also lets it reset a forgotten password, **AU7**).
     pub escrow: KeyEscrow,
+    /// When the code was used; a used code is never accepted again.
     pub used_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Two-factor (TOTP, RFC 6238) settings, present while 2FA is enabled.
 pub struct TotpConfig {
+    /// The TOTP shared secret, encrypted with the data key.
     pub secret: Redacted<EncryptedSecret>,
+    /// Code length (normally 6).
     pub digits: u8,
+    /// Time step in seconds (normally 30).
     pub period_secs: u8,
+    /// The recovery codes issued with this enrolment.
     pub recovery_codes: Vec<RecoveryCode>,
+    /// When 2FA was turned on.
     pub enabled_at: Timestamp,
+    /// Highest TOTP time step accepted so far; codes at or below it are rejected (**AU2**).
     pub last_used_step: Option<u64>,
 }
 
@@ -81,6 +96,7 @@ impl TotpConfig {
         }
         Ok(())
     }
+    /// Unused recovery codes.
     pub fn remaining_recovery_codes(&self) -> usize {
         self.recovery_codes.iter().filter(|c| c.used_at.is_none()).count()
     }
@@ -92,24 +108,37 @@ impl TotpConfig {
 
 /// Number of consecutive failures before the first lockout (**AU3**).
 pub const LOCKOUT_AFTER: u16 = 5;
+/// First lockout length (**AU3**); doubles with each further failure.
 const LOCKOUT_FIRST_SECS: i64 = 30;
+/// Longest lockout (**AU3**).
 const LOCKOUT_MAX_SECS: i64 = 15 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The singleton account record (core spec §13.1). Holds no plaintext secret: only hashes, salts and wrapped keys, all [`Redacted`]. It implements `Serialize` (for the change log) but not `Deserialize`, because redacted fields serialise to a constant; the store reads it column by column.
 pub struct AuthConfig {
+    /// Record header.
     pub meta: Meta,
+    /// Login name.
     pub username: NonEmptyString,
     /// Argon2id PHC string; its parameters are also used to derive the KEK.
     pub password_hash: Redacted<String>,
+    /// Salt for deriving the KEK from the password.
     pub kek_salt: Redacted<[u8; 16]>,
+    /// The data key, wrapped (encrypted) with the KEK.
     pub wrapped_data_key: Redacted<EncryptedSecret>,
+    /// 2FA settings; `None` while 2FA is off.
     pub totp: Option<TotpConfig>,
+    /// Consecutive failed login attempts (**AU3**).
     pub failed_attempts: u16,
+    /// No login attempt is accepted before this instant (**AU3**).
     pub locked_until: Option<Timestamp>,
+    /// When the password was last set.
     pub password_changed_at: Timestamp,
+    /// Idle time after which the app locks; `None` = never.
     pub auto_lock_after: Option<SpanVal>,
     /// **AU8**: the 24-word recovery key's escrow of the data key.
     pub recovery_key: KeyEscrow,
+    /// When the current recovery key was created.
     pub recovery_key_created_at: Timestamp,
 }
 impl_record!(AuthConfig, "AuthConfig");
@@ -152,6 +181,7 @@ impl AuthConfig {
         }
     }
 
+    /// Sets or clears the auto-lock delay.
     pub fn set_auto_lock(&mut self, clock: &dyn Clock, after: Option<SpanVal>) -> DomainResult<()> {
         self.meta.ensure_active()?;
         self.auto_lock_after = after;

@@ -16,8 +16,10 @@ use crate::error::{StoreError, StoreResult};
 use crate::repo::{MetaRow, Repo, meta_cols, parse};
 use crate::store::WriteTx;
 
+/// Table name.
 const T: &str = "series";
 
+/// The three `series_*` columns of an instance row: `(series_id, series_occurrence, series_detached)`.
 pub(crate) fn link_cols(l: &Option<SeriesLink>) -> (Option<uuid::Uuid>, Option<String>, bool) {
     match l {
         Some(l) => (Some(l.series_id.id.0), Some(l.occurrence.to_string()), l.detached),
@@ -40,12 +42,15 @@ pub(crate) fn link_from(
     }
 }
 
+/// Parses a stored `YYYY-MM-DD` date.
 fn date(table: &'static str, s: &str) -> StoreResult<Date> {
     parse(table, s.parse().map_err(|e: jiff::Error| DomainError::invalid("date", e.to_string())))
 }
+/// JSON column encoding for template, offsets and pattern.
 fn json<V: serde::Serialize>(v: &V) -> String {
     serde_json::to_string(v).expect("serialisable")
 }
+/// Inverse of `json`; a bad value is a corrupt row.
 fn from_json<V: DeserializeOwned>(s: &str) -> StoreResult<V> {
     serde_json::from_str(s).map_err(|e| StoreError::Corrupt { table: T, message: e.to_string() })
 }
@@ -135,6 +140,7 @@ impl Repo for Series {
     }
 }
 
+/// The `series` row as bound to the INSERT/UPDATE statements.
 struct Row {
     target: &'static str,
     parent: Option<uuid::Uuid>,
@@ -151,6 +157,7 @@ struct Row {
     generated_until: String,
     stopped_at: Option<String>,
 }
+/// Encodes a [`Series`] into its row.
 fn row(v: &Series) -> Row {
     let (end_kind, end_until, end_count) = match v.end {
         SeriesEnd::Never => ("Never", None, None),
@@ -174,6 +181,7 @@ fn row(v: &Series) -> Row {
         stopped_at: v.stopped_at.map(|d| d.to_string()),
     }
 }
+/// Replaces the `series_skipped` child rows.
 async fn write_skipped(conn: &mut SqliteConnection, v: &Series) -> StoreResult<()> {
     sqlx::query!("DELETE FROM series_skipped WHERE series_id = ?", v.meta.id.0).execute(&mut *conn).await?;
     for d in &v.skipped {
@@ -185,6 +193,7 @@ async fn write_skipped(conn: &mut SqliteConnection, v: &Series) -> StoreResult<(
     Ok(())
 }
 
+/// `NotFound` for a series id.
 fn not_found(id: Id) -> StoreError {
     StoreError::NotFound { record_type: Series::RECORD_TYPE, id }
 }
@@ -197,10 +206,12 @@ struct Instance {
 }
 
 impl<'s> WriteTx<'s> {
+    /// Loads a series or `NotFound`.
     async fn series(&mut self, id: Id) -> StoreResult<Series> {
         Series::get(self.conn(), id).await?.ok_or_else(|| not_found(id))
     }
 
+    /// Whether an instance for `d` exists in the target table, in any lifecycle state (Live or Trashed), so a trashed instance is never regenerated.
     async fn instance_exists(&mut self, s: &Series, d: Date) -> StoreResult<bool> {
         let o = d.to_string();
         let n: i64 = match s.target {
@@ -378,6 +389,7 @@ impl<'s> WriteTx<'s> {
         rows.into_iter().map(|(id, o, m)| Ok(Instance { id: Id(id), occurrence: date(T, &o)?, movable: m })).collect()
     }
 
+    /// Trashes one instance of the series' target type.
     async fn trash_instance(&mut self, s: &Series, id: Id) -> StoreResult<()> {
         match s.target {
             SeriesTarget::Task => drop(self.trash::<TaskData>(id).await?),
@@ -540,6 +552,7 @@ pub(crate) fn task_edited(b: &TaskData, a: &TaskData) -> bool {
         || b.resources != a.resources
         || b.locations != a.locations
 }
+/// Like `task_edited`, for events.
 pub(crate) fn event_edited(b: &EventData, a: &EventData) -> bool {
     b.title != a.title
         || b.description != a.description
@@ -549,6 +562,7 @@ pub(crate) fn event_edited(b: &EventData, a: &EventData) -> bool {
         || b.tags != a.tags
         || b.resources != a.resources
 }
+/// The task just became Done or Cancelled (triggers **G3** for completion-mode series).
 pub(crate) fn finished(b: &TaskData, a: &TaskData) -> bool {
     !matches!(b.status, TaskStatus::Done | TaskStatus::Cancelled)
         && matches!(a.status, TaskStatus::Done | TaskStatus::Cancelled)

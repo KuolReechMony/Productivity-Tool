@@ -4,6 +4,8 @@
 //!
 //! Decrypted material only lives in `secrecy` boxes (zeroized on drop). Nothing here logs.
 
+#![warn(missing_docs)]
+
 mod auth;
 
 pub use auth::{TotpEnrollment, Vault};
@@ -21,16 +23,21 @@ use zeroize::Zeroizing;
 /// Argon2id cost. [`KdfParams::RECOMMENDED`] is the spec minimum (m = 64 MiB, t = 3, p = 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KdfParams {
+    /// Memory cost in KiB.
     pub m_kib: u32,
+    /// Iterations (time cost).
     pub t: u32,
+    /// Parallelism (lanes).
     pub p: u32,
 }
 
 impl KdfParams {
+    /// The production cost: the spec minimum, m = 64 MiB, t = 3, p = 1.
     pub const RECOMMENDED: Self = Self { m_kib: 64 * 1024, t: 3, p: 1 };
     /// Cheap parameters so tests run fast. Never use outside tests.
     pub const INSECURE_FOR_TESTS: Self = Self { m_kib: 64, t: 1, p: 1 };
 
+    /// An Argon2id hasher with these parameters and a 32-byte output.
     fn argon2(self) -> Argon2<'static> {
         let params = Params::new(self.m_kib, self.t, self.p, Some(32)).expect("valid Argon2 params");
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
@@ -44,11 +51,13 @@ pub struct DataKey {
 }
 
 impl DataKey {
+    /// A new random key from the OS RNG.
     fn generate(version: u16) -> Self {
         let mut b = Box::new([0u8; 32]);
         OsRng.fill_bytes(&mut *b);
         Self { bytes: SecretBox::new(b), version }
     }
+    /// Key version, stored with every secret it encrypts (allows key rotation later).
     pub fn version(&self) -> u16 {
         self.version
     }
@@ -60,12 +69,14 @@ impl std::fmt::Debug for DataKey {
     }
 }
 
+/// `N` random bytes from the OS RNG.
 pub(crate) fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     OsRng.fill_bytes(&mut b);
     b
 }
 
+/// XChaCha20-Poly1305 encryption with a fresh random nonce.
 fn seal(key: &[u8; 32], version: u16, plaintext: &[u8]) -> EncryptedSecret {
     let cipher = XChaCha20Poly1305::new(Key::from_slice(key));
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
@@ -73,6 +84,7 @@ fn seal(key: &[u8; 32], version: u16, plaintext: &[u8]) -> EncryptedSecret {
     EncryptedSecret { ciphertext, nonce: nonce.into(), key_version: version }
 }
 
+/// XChaCha20-Poly1305 decryption; fails on a wrong key or any tampering.
 fn open(key: &[u8; 32], s: &EncryptedSecret) -> DomainResult<Zeroizing<Vec<u8>>> {
     let cipher = XChaCha20Poly1305::new(Key::from_slice(key));
     cipher
@@ -119,6 +131,7 @@ fn derive_kek(phc: &str, password: &[u8], salt: &[u8; 16]) -> DomainResult<Zeroi
     Ok(out)
 }
 
+/// Encrypts the data key under the KEK derived from `password` (cost taken from `phc`).
 pub(crate) fn wrap_data_key(
     phc: &str,
     password: &[u8],
@@ -129,6 +142,7 @@ pub(crate) fn wrap_data_key(
     Ok(seal(&kek, key.version, key.bytes.expose_secret()))
 }
 
+/// Decrypts the data key with the KEK derived from `password`. Fails if the password is wrong.
 pub(crate) fn unwrap_data_key(
     phc: &str,
     password: &[u8],

@@ -28,9 +28,11 @@ impl Id {
         r[2..10].copy_from_slice(&n.to_be_bytes());
         Self::v7(ts, r)
     }
+    /// The 16 raw bytes (the DB stores ids as BLOBs).
     pub fn as_bytes(&self) -> &[u8; 16] {
         self.0.as_bytes()
     }
+    /// Parses 16 raw bytes; `None` if the slice has the wrong length.
     pub fn from_slice(b: &[u8]) -> Option<Self> {
         uuid::Uuid::from_slice(b).ok().map(Self)
     }
@@ -51,12 +53,14 @@ impl fmt::Display for Id {
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Ref<T> {
+    /// The referenced record's id.
     pub id: Id,
     #[serde(skip)]
     _t: PhantomData<fn() -> T>,
 }
 
 impl<T> Ref<T> {
+    /// Wraps an id. Nothing checks here that `id` really is a `T`; the store checks it with FKs and **L4**.
     pub fn new(id: Id) -> Self {
         Self { id, _t: PhantomData }
     }

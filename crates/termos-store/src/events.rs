@@ -33,10 +33,12 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM event_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
 
+/// Rewrites the join/child rows of the record.
 async fn write_joins(conn: &mut SqliteConnection, v: &EventData) -> StoreResult<()> {
     ins_res(conn, v.meta.id, &ids(&v.resources)).await?;
     ins_tags(conn, v.meta.id, &ids(&v.tags)).await?;
@@ -156,6 +158,7 @@ impl Repo for EventData {
 }
 
 impl<'s> WriteTx<'s> {
+    /// Loads an event with its typestate (checks **E3**). `NotFound` if missing.
     pub async fn load_event(&mut self, id: Id) -> StoreResult<AnyEvent> {
         let d =
             EventData::get(self.conn(), id).await?.ok_or(crate::StoreError::NotFound { record_type: "Event", id })?;
@@ -179,12 +182,14 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves a new event (**L4** on location, resources, tags) and logs `create`.
     pub async fn create_event(&mut self, v: &EventData) -> StoreResult<()> {
         self.check_event_refs(None, v).await?;
         EventData::insert(self, v).await?;
         self.log(EventData::RECORD_TYPE, v.meta.id, "create", None::<&EventData>, Some(v)).await
     }
 
+    /// Saves an edited or transitioned event and logs `action`. A series instance edited on its own is marked `detached`, so later "edit future" changes leave it alone.
     pub async fn save_event(&mut self, action: &str, before: &EventData, after: &EventData) -> StoreResult<()> {
         let owned;
         let after = match after.series {

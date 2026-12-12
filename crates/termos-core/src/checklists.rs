@@ -1,8 +1,8 @@
 //! Checklists (core spec §7): templates and runs.
 //!
 //! A run keeps a snapshot of the template's steps, so editing a template never changes
-//! existing runs. CL2 (unique titles) is enforced by the store. Recurring runs come with
-//! the Recurrence module.
+//! existing runs. CL2 (unique titles) is enforced by the store. Recurring runs are not
+//! implemented yet (the Recurrence module currently generates Tasks and Events only).
 
 use std::marker::PhantomData;
 
@@ -17,8 +17,11 @@ use crate::types::NonEmptyString;
 use crate::{impl_record, setters, str_enum};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One step of a checklist.
 pub struct ChecklistStep {
+    /// What to do.
     pub title: NonEmptyString,
+    /// How long after checking this step the next one is due (positive; `None` on the last step, **CL1**).
     pub duration_to_next_step: Option<SpanVal>,
 }
 
@@ -38,20 +41,27 @@ pub fn check_steps(steps: &[ChecklistStep]) -> DomainResult<()> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A reusable checklist template. Title unique (**CL2**, store).
 pub struct Checklist {
+    /// Record header.
     pub meta: Meta,
+    /// Title; unique case-insensitively (**CL2**).
     pub title: NonEmptyString,
+    /// The steps, in order (**CL1**).
     pub steps: Vec<ChecklistStep>,
+    /// Tags.
     pub tags: Vec<Ref<Tag>>,
 }
 impl_record!(Checklist, "Checklist");
 
 impl Checklist {
+    /// A new template; checks **CL1** and **TG2**.
     pub fn try_new(clock: &dyn Clock, title: NonEmptyString, steps: Vec<ChecklistStep>) -> DomainResult<Self> {
         let v = Self { meta: Meta::new(clock), title, steps, tags: vec![] };
         v.validate(clock)?;
         Ok(v)
     }
+    /// Single-record rules: **L1**/**L2**, **CL1**, **TG2**.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(clock.now()));
@@ -59,6 +69,7 @@ impl Checklist {
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
         c.finish()
     }
+    /// Applies `f`, then bumps `updated_at` and re-validates; only on an Active record (**L3**, **L9**).
     fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
         edit_record(self, clock, Self::validate, f)
     }
@@ -86,17 +97,36 @@ impl Checklist {
     }
 }
 
-str_enum! { pub enum ChecklistRunStatus { InProgress, Completed, Abandoned } }
+str_enum! {
+    /// Stored status of a checklist run.
+    pub enum ChecklistRunStatus {
+        /// Some steps still unchecked.
+        InProgress,
+        /// Every step checked.
+        Completed,
+        /// Given up; can be resumed.
+        Abandoned,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One run through a checklist: a snapshot of the template's steps plus a check time per step.
 pub struct ChecklistRunData {
+    /// Record header.
     pub meta: Meta,
+    /// The template this run was started from.
     pub checklist_id: Ref<Checklist>,
+    /// Current status (**CR3**).
     pub status: ChecklistRunStatus,
+    /// The template's steps when the run started (later template edits don't change it).
     pub steps: Vec<ChecklistStep>,
+    /// Check time per step, same length as `steps` (**CR1**); a prefix is `Some`, in non-decreasing order (**CR2**).
     pub checked_at: Vec<Option<Timestamp>>,
+    /// When the run started.
     pub started_at: Timestamp,
+    /// Set exactly when Completed.
     pub completed_at: Option<Timestamp>,
+    /// Set exactly when Abandoned.
     pub abandoned_at: Option<Timestamp>,
 }
 impl_record!(ChecklistRunData, "ChecklistRun");
@@ -148,11 +178,14 @@ impl ChecklistRunData {
     }
 }
 
+/// Typestate marker for [`ChecklistRun`].
 pub trait RunState {
+    /// The stored status this marker stands for.
     const STATUS: ChecklistRunStatus;
 }
 macro_rules! run_state {
     ($n:ident) => {
+        #[doc = concat!("Typestate marker: a checklist run whose status is `", stringify!($n), "`.")]
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub struct $n;
         impl RunState for $n {
@@ -165,21 +198,26 @@ run_state!(Completed);
 run_state!(Abandoned);
 
 #[derive(Debug, Clone, PartialEq)]
+/// A checklist run in state `S`.
 pub struct ChecklistRun<S: RunState> {
     data: ChecklistRunData,
     _s: PhantomData<S>,
 }
 
 impl<S: RunState> ChecklistRun<S> {
+    /// Wraps a record whose status already matches `S` (no checks; callers guarantee it).
     fn wrap(data: ChecklistRunData) -> Self {
         Self { data, _s: PhantomData }
     }
+    /// The underlying record.
     pub fn data(&self) -> &ChecklistRunData {
         &self.data
     }
+    /// Unwraps the record (for saving).
     pub fn into_data(self) -> ChecklistRunData {
         self.data
     }
+    /// Applies `f`, sets the status to `T`, bumps `updated_at` and re-validates (**L3**, **L9**).
     fn to<T: RunState>(
         self,
         clock: &dyn Clock,
@@ -213,6 +251,7 @@ impl ChecklistRun<InProgress> {
             })?))
         }
     }
+    /// Unchecks the most recently checked step. `WrongState` if nothing is checked.
     pub fn try_uncheck_last(self, clock: &dyn Clock) -> DomainResult<Self> {
         let last = self.data.checked_at.iter().rposition(Option::is_some);
         let Some(i) = last else { return Err(DomainError::wrong_state("no step checked", "uncheck_last")) };
@@ -221,6 +260,7 @@ impl ChecklistRun<InProgress> {
             Ok(())
         })
     }
+    /// Gives up on the run (it can be resumed later).
     pub fn try_abandon(self, clock: &dyn Clock) -> DomainResult<ChecklistRun<Abandoned>> {
         let now = clock.now();
         self.to(clock, |d| {
@@ -231,6 +271,7 @@ impl ChecklistRun<InProgress> {
 }
 
 impl ChecklistRun<Abandoned> {
+    /// Continues an abandoned run where it stopped.
     pub fn try_resume(self, clock: &dyn Clock) -> DomainResult<ChecklistRun<InProgress>> {
         self.to(clock, |d| {
             d.abandoned_at = None;
@@ -240,13 +281,18 @@ impl ChecklistRun<Abandoned> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A run loaded from storage, with its typestate recovered from `status`.
 pub enum AnyChecklistRun {
+    /// Status InProgress.
     InProgress(ChecklistRun<InProgress>),
+    /// Status Completed.
     Completed(ChecklistRun<Completed>),
+    /// Status Abandoned.
     Abandoned(ChecklistRun<Abandoned>),
 }
 
 impl AnyChecklistRun {
+    /// Wraps stored data after checking **CR1**.
     pub fn from_data(d: ChecklistRunData) -> DomainResult<Self> {
         if d.checked_at.len() != d.steps.len() {
             return Err(DomainError::rule("CR1", "one check slot per step"));
@@ -257,6 +303,7 @@ impl AnyChecklistRun {
             ChecklistRunStatus::Abandoned => Self::Abandoned(ChecklistRun::wrap(d)),
         })
     }
+    /// The underlying record, whatever the state.
     pub fn data(&self) -> &ChecklistRunData {
         match self {
             Self::InProgress(r) => r.data(),

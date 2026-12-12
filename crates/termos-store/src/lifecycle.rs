@@ -19,18 +19,26 @@ use crate::repo::Repo;
 use crate::store::WriteTx;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// The `ON DELETE` action of a foreign key, which encodes what kind of reference it is.
 pub enum OnDelete {
+    /// `RESTRICT` / `NO ACTION`: a required `Ref<T>`. Blocks trash (L5, Live holders) and purge (L7, any holder).
     Restrict,
+    /// `SET NULL`: an optional `Option<Ref<T>>`; cleared on purge.
     SetNull,
+    /// `CASCADE`: a row of a `Vec<Ref<T>>` join table; removed on purge.
     Cascade,
 }
 
 /// One foreign key: `src_table.src_col → target_table(id)`.
 #[derive(Debug, Clone)]
 pub struct Fk {
+    /// Table holding the reference.
     pub src_table: String,
+    /// Column holding the referenced id.
     pub src_col: String,
+    /// Table referenced (its `id` column).
     pub target_table: String,
+    /// What kind of reference this is.
     pub on_delete: OnDelete,
     /// The source table is a record table (has `trashed_at`), so "Live" applies to it.
     pub src_is_record: bool,
@@ -39,10 +47,12 @@ pub struct Fk {
 /// All foreign keys in the schema.
 #[derive(Debug, Default)]
 pub struct RefMap {
+    /// Every foreign key, in schema order.
     pub fks: Vec<Fk>,
 }
 
 impl RefMap {
+    /// Reads every table's foreign keys from the schema. Also registers rule-named unique indexes so column-style UNIQUE errors map back to rule IDs (see `error.rs`).
     pub async fn load(pool: &SqlitePool) -> StoreResult<Self> {
         let tables: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_sqlx%'",
@@ -106,15 +116,18 @@ impl RefMap {
     }
 }
 
+/// Quotes an SQL identifier. Only ever applied to names read from the schema.
 fn q(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
 impl<'s> WriteTx<'s> {
+    /// Loads a record of any lifecycle state, or `NotFound`.
     async fn load<T: Repo>(&mut self, id: Id) -> StoreResult<T> {
         T::get(self.conn(), id).await?.ok_or(crate::StoreError::NotFound { record_type: T::RECORD_TYPE, id })
     }
 
+    /// Load → apply a `Meta` transition from `termos-core` → save with a change-log row.
     async fn apply<T: Repo>(
         &mut self,
         id: Id,
@@ -190,6 +203,7 @@ impl<'s> WriteTx<'s> {
         }
     }
 
+    /// The deleting half of `purge`. Order matters: the `_purge_guard` flag lets the change-log delete pass the append-only trigger (**CH1**), the tombstone is written (**CH3**), the guard is reset, then the row is deleted (FKs null optional refs and drop join rows). A purged series instance's date is added to the series' `skipped` (so edits don't recreate it).
     async fn purge_rows(&mut self, rt: &str, table: &str, id: Id) -> StoreResult<()> {
         // A purged series instance: remember its date as skipped so edits don't recreate it.
         let linked = self.store.refs.fks.iter().any(|f| f.src_table == table && f.src_col == "series_id");

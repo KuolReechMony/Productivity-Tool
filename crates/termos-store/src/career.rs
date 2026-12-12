@@ -76,30 +76,36 @@ join_table!(
     r#"SELECT target_id as "t: uuid::Uuid" FROM job_position_tags WHERE owner_id = ? ORDER BY position"#
 );
 
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
+/// Ids back into typed refs.
 fn refs<X>(v: Vec<Id>) -> Vec<Ref<X>> {
     v.into_iter().map(Ref::new).collect()
 }
 fn meta(id: uuid::Uuid, c: i64, u: i64, a: Option<i64>, t: Option<i64>) -> termos_core::Meta {
     MetaRow { id, created_at: c, updated_at: u, archived_at: a, trashed_at: t }.into_meta()
 }
+/// Parses a stored decimal string.
 fn dec(t: &'static str, s: &str) -> StoreResult<Decimal> {
     parse(t, s.parse::<Decimal>().map_err(|e| DomainError::invalid("decimal", e.to_string())))
 }
+/// Rebuilds a `Money` from its amount and currency columns.
 fn money(t: &'static str, amount: &str, cur: &str) -> StoreResult<Money> {
     parse(t, Money::new(dec(t, amount)?, parse(t, parse_currency(cur))?))
 }
 
 // ───────────── JobProspect ─────────────
 
+/// The record's columns, ready to bind.
 struct CompCols {
     min: Option<String>,
     max: Option<String>,
     cur: Option<String>,
     period: Option<&'static str>,
 }
+/// Flattens an optional compensation into nullable columns.
 fn comp_cols(c: &Option<Compensation>) -> CompCols {
     match c {
         None => CompCols { min: None, max: None, cur: None, period: None },
@@ -112,6 +118,7 @@ fn comp_cols(c: &Option<Compensation>) -> CompCols {
     }
 }
 
+/// Replaces the status-log and join rows of a prospect.
 async fn write_prospect_children(conn: &mut SqliteConnection, v: &JobProspectData) -> StoreResult<()> {
     let id = v.meta.id;
     sqlx::query!("DELETE FROM job_prospect_status_log WHERE prospect_id = ?", id.0).execute(&mut *conn).await?;
@@ -227,6 +234,7 @@ impl Repo for JobProspectData {
 
 // ───────────── JobApplication ─────────────
 
+/// Replaces the status-log and join rows of an application.
 async fn write_application_children(conn: &mut SqliteConnection, v: &JobApplicationData) -> StoreResult<()> {
     let id = v.meta.id;
     sqlx::query!("DELETE FROM job_application_status_log WHERE application_id = ?", id.0).execute(&mut *conn).await?;
@@ -422,11 +430,13 @@ fn added<X>(before: &[Ref<X>], after: &[Ref<X>]) -> Vec<Id> {
     ids(after).into_iter().filter(|i| !had.contains(i)).collect()
 }
 
+/// `NotFound` for `T` with `id`.
 fn not_found<T: Record>(id: Id) -> StoreError {
     StoreError::NotFound { record_type: T::RECORD_TYPE, id }
 }
 
 impl<'s> WriteTx<'s> {
+    /// **L4** for the given location, contacts, resources and tags.
     async fn career_refs(
         &mut self,
         location: Option<Id>,
@@ -449,15 +459,18 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Loads a prospect with its typestate. `NotFound` if missing.
     pub async fn load_prospect(&mut self, id: Id) -> StoreResult<AnyJobProspect> {
         let d = JobProspectData::get(self.conn(), id).await?.ok_or_else(|| not_found::<JobProspectData>(id))?;
         Ok(AnyJobProspect::from_data(d))
     }
+    /// Loads an application with its typestate. `NotFound` if missing.
     pub async fn load_application(&mut self, id: Id) -> StoreResult<AnyJobApplication> {
         let d = JobApplicationData::get(self.conn(), id).await?.ok_or_else(|| not_found::<JobApplicationData>(id))?;
         Ok(AnyJobApplication::from_data(d))
     }
 
+    /// Saves a new prospect (**L4** on location, contacts, resources, tags) and logs `create`.
     pub async fn create_prospect(&mut self, p: &JobProspect<Researching>) -> StoreResult<()> {
         let d = p.data();
         self.career_refs(d.location.map(|l| l.id), ids(&d.contacts), ids(&d.resources), ids(&d.tags)).await?;
@@ -499,6 +512,7 @@ impl<'s> WriteTx<'s> {
         self.create(ap).await
     }
 
+    /// Saves an edited or moved application (**L4** on newly added tags) and logs `action`.
     pub async fn save_application(
         &mut self,
         action: &str,
@@ -528,6 +542,7 @@ impl<'s> WriteTx<'s> {
         self.create(p).await
     }
 
+    /// Saves an edited position. **JPo2**: `start` is fixed at acceptance. **L4** on newly added refs.
     pub async fn save_position(&mut self, action: &str, b: &JobPosition, a: &JobPosition) -> StoreResult<()> {
         if a.start != b.start {
             return Err(DomainError::rule("JPo2", "the start date is fixed at acceptance").into());

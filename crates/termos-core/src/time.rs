@@ -82,6 +82,7 @@ impl FakeClock {
         // Zoned arithmetic so calendar units (days, months) work and respect DST.
         *now = now.to_zoned(self.tz.clone()).checked_add(span).expect("in range").timestamp();
     }
+    /// Jumps to an exact instant.
     pub fn set(&self, ts: Timestamp) {
         *self.now.lock().unwrap() = ts;
     }

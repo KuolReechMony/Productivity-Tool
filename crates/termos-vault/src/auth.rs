@@ -15,10 +15,15 @@ use crate::{
 };
 use zeroize::Zeroize;
 
+/// Issuer shown in authenticator apps.
 const ISSUER: &str = "TermOS";
+/// TOTP code length.
 const TOTP_DIGITS: u8 = 6;
+/// TOTP time step in seconds.
 const TOTP_PERIOD: u8 = 30;
+/// Recovery codes issued per enrolment (**AU6**).
 const RECOVERY_CODES: usize = 10;
+/// Base32 alphabet for recovery codes (no 0/1/8/9, which look like letters). 10 characters = 50 bits per code.
 const RECOVERY_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// A TOTP secret shown once as a QR code / base32 string, before it is confirmed (**AU5**).
@@ -36,6 +41,7 @@ impl std::fmt::Debug for TotpEnrollment {
     }
 }
 
+/// A TOTP (SHA-1, RFC 6238) generator for `secret`.
 fn totp(secret: &[u8], digits: u8, period: u8, account: &str) -> DomainResult<TOTP> {
     TOTP::new(
         Algorithm::SHA1,
@@ -58,14 +64,17 @@ fn match_step(t: &TOTP, period: u8, code: &str, now_secs: u64) -> Option<u64> {
         .find(|s| ct_eq(t.generate(s * p).as_bytes(), code.trim().as_bytes()))
 }
 
+/// Unix seconds from the clock (TOTP time).
 fn now_secs(clock: &dyn Clock) -> u64 {
     u64::try_from(clock.now().as_second()).unwrap_or(0)
 }
 
+/// Recovery codes are `xxxxx-xxxxx`; authenticator codes are digits only.
 fn looks_like_recovery(code: &str) -> bool {
     code.trim().contains('-')
 }
 
+/// The one error for any wrong credential, so a caller can't tell which part was wrong.
 fn wrong() -> DomainError {
     DomainError::rule("AU2", "wrong password or code")
 }
@@ -83,6 +92,7 @@ impl Default for Vault {
 }
 
 impl Vault {
+    /// A vault with the production Argon2id cost ([`KdfParams::RECOMMENDED`]).
     pub fn new() -> Self {
         Self::default()
     }
@@ -242,6 +252,7 @@ impl Vault {
         auth.validate(clock)
     }
 
+    /// A fresh 24-word (256-bit) BIP-39 recovery key and its escrow of the data key (**AU8**).
     fn new_recovery_key(&self, key: &DataKey) -> DomainResult<(SecretString, KeyEscrow)> {
         let mut entropy: [u8; 32] = random();
         let m =
@@ -375,6 +386,7 @@ impl Vault {
         Ok(key)
     }
 
+    /// Checks a second-factor code: a recovery code (if allowed; marked used, **AU6**) or a TOTP code within ±1 step that is newer than the last one used (**AU2**).
     fn check_code(
         &self,
         t: &mut TotpConfig,

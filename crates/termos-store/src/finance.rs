@@ -21,26 +21,33 @@ use crate::error::{StoreError, StoreResult};
 use crate::repo::{MetaRow, Repo, meta_cols, parse};
 use crate::store::WriteTx;
 
+/// A `Money` as `(amount, currency)` columns (amount as exact decimal text).
 fn money_cols(m: &Money) -> (String, String) {
     (m.amount().to_string(), m.currency().code().to_string())
 }
+/// Rebuilds a `Money` from its amount and currency columns.
 fn money(table: &'static str, amount: &str, currency: &str) -> StoreResult<Money> {
     let a = parse(table, Decimal::from_str(amount))?;
     parse(table, Money::new(a, parse(table, parse_currency(currency))?))
 }
+/// Parses a stored non-empty string.
 fn nes(table: &'static str, s: String) -> StoreResult<NonEmptyString> {
     parse(table, NonEmptyString::parse(s))
 }
+/// The ids of a list of refs.
 fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
     v.iter().map(|r| r.id).collect()
 }
+/// Ids back into typed refs.
 fn refs<X>(v: Vec<Id>) -> Vec<Ref<X>> {
     v.into_iter().map(Ref::new).collect()
 }
+/// Refs in `after` that `before` didn't hold (only those need the **L4** check).
 fn added<X>(before: Option<&[Ref<X>]>, after: &[Ref<X>]) -> Vec<Id> {
     let had: HashSet<Id> = before.map(ids).unwrap_or_default().into_iter().collect();
     ids(after).into_iter().filter(|i| !had.contains(i)).collect()
 }
+/// Rebuilds a `Meta` from its five columns.
 fn meta_row(id: uuid::Uuid, c: i64, u: i64, a: Option<i64>, t: Option<i64>) -> termos_core::Meta {
     MetaRow { id, created_at: c, updated_at: u, archived_at: a, trashed_at: t }.into_meta()
 }
@@ -532,11 +539,13 @@ impl Repo for SubscriptionData {
 
 // ───────────── operations with cross-record rules ─────────────
 
+/// A domain rule violation as a `StoreError`.
 fn rule(r: &'static str, m: impl Into<String>) -> StoreError {
     DomainError::rule(r, m).into()
 }
 
 impl<'s> WriteTx<'s> {
+    /// Loads a record of any lifecycle state, or `NotFound`.
     async fn need<T: Repo>(&mut self, id: Id) -> StoreResult<T> {
         T::get(self.conn(), id).await?.ok_or(StoreError::NotFound { record_type: T::RECORD_TYPE, id })
     }
@@ -550,6 +559,7 @@ impl<'s> WriteTx<'s> {
         Ok(v)
     }
 
+    /// **L4** for tags, resources, locations and contacts.
     async fn l4_common(
         &mut self,
         tags: Vec<Id>,
@@ -574,10 +584,12 @@ impl<'s> WriteTx<'s> {
 
     // Institutes
 
+    /// Saves a new institute (**L4** on tags, resources, locations) and logs `create`.
     pub async fn create_institute(&mut self, v: &FinanceInstitute) -> StoreResult<()> {
         self.l4_common(ids(&v.tags), ids(&v.resources), ids(&v.locations), vec![]).await?;
         self.create(v).await
     }
+    /// Saves an edited institute (**L4** on newly added refs) and logs `action`.
     pub async fn save_institute(
         &mut self,
         action: &str,
@@ -751,6 +763,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves a new transaction (FT3, FT6, FT7, FT8, L4). If it is Completed, the account's first Completed transaction becomes its opening transaction (**FA5**), otherwise **FA4** is re-checked.
     pub async fn create_transaction(&mut self, t: &FinanceTransactionData) -> StoreResult<()> {
         self.check_transaction(None, t).await?;
         self.create(t).await?;
@@ -760,6 +773,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Saves an edited or transitioned transaction, re-running the checks of [`WriteTx::create_transaction`] for the fields that changed; completion triggers the same **FA4**/**FA5** handling.
     pub async fn save_transaction(
         &mut self,
         action: &str,
@@ -821,6 +835,7 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// All transactions (any state, Live or Trashed) linked to `budget`.
     pub async fn budget_transactions(&mut self, budget: Id) -> StoreResult<Vec<FinanceTransactionData>> {
         let rows = sqlx::query_scalar!(
             r#"SELECT id as "id: uuid::Uuid" FROM finance_transactions WHERE budget_id = ?"#,
@@ -848,10 +863,12 @@ impl<'s> WriteTx<'s> {
         Ok(Money::new(total, b.money.currency())?)
     }
 
+    /// Saves a new budget (FB2, FB3, L4) and logs `create`.
     pub async fn create_budget(&mut self, v: &FinanceBudget) -> StoreResult<()> {
         self.check_budget(None, v).await?;
         self.create(v).await
     }
+    /// Saves an edited budget (FB2–FB5, L4) and logs `action`.
     pub async fn save_budget(&mut self, action: &str, b: &FinanceBudget, a: &FinanceBudget) -> StoreResult<()> {
         self.check_budget(Some(b), a).await?;
         self.save(action, b, a).await
@@ -888,10 +905,12 @@ impl<'s> WriteTx<'s> {
         self.l4_common(added(bt, &v.tags), added(br, &v.resources), vec![], added(bc, &v.contacts)).await
     }
 
+    /// Saves a new subscription: account Active (**SU5**) with the same currency (**SU3**); **L4** on refs.
     pub async fn create_subscription(&mut self, v: &SubscriptionData) -> StoreResult<()> {
         self.check_subscription(None, v).await?;
         self.create(v).await
     }
+    /// Saves an edited or transitioned subscription; re-checks **SU5**/**SU3** on reactivation or an account/currency change.
     pub async fn save_subscription(
         &mut self,
         action: &str,
@@ -903,6 +922,7 @@ impl<'s> WriteTx<'s> {
     }
 }
 
+/// Re-labels an **L5**/**L7** block on a transaction as **FT10** (a reversal or opening list refers to it).
 fn ft10(e: StoreError, action: &str) -> StoreError {
     if e.has_rule("L5") || e.has_rule("L7") {
         rule(
