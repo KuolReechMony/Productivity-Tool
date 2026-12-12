@@ -4,7 +4,7 @@
 
 pub use jiff::civil::{Date, DateTime, Time};
 pub use jiff::tz::TimeZone as Tz;
-pub use jiff::{Span, Timestamp};
+pub use jiff::{SignedDuration, Span, Timestamp};
 
 use crate::ids::Id;
 

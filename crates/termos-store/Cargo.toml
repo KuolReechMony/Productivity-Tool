@@ -24,3 +24,6 @@ tokio.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 tempfile = "3"
+termos-vault.workspace = true
+secrecy = "0.10"
+totp-rs = "5"
