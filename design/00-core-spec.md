@@ -1785,7 +1785,7 @@ struct SeriesLink {             // embedded on every instance
 - **SE1** `[ALWAYS]` `anchor` matches `pattern`; `Until(d) ⇒ d >= anchor.date()`; `Count(n) ⇒ n >= 1`; `every_n_* >= 1`
 - **SE2** `[ALWAYS]` `mode == Completion ⇒ target == Task`
 - **SE3** `[ALWAYS]` `(series_id, occurrence)` is UNIQUE across all instances, Live and Trashed
-- **SE4** `[ALWAYS]` `skipped` holds only dates `<= generated_until` that match the pattern, with no duplicates
+- **SE4** `[ALWAYS]` `skipped` holds only dates that match the pattern, with no duplicates. A date may be skipped ahead of generation (`skip_occurrence`, only for dates `> generated_until`); an already-generated occurrence is removed by trashing or purging its instance instead, and purging records its date here (Q-008).
 - **SE5** `[ALWAYS]` `template` and `offsets` produce an instance that satisfies every `[ON_CREATE]` and `[ALWAYS]` rule of the target. This is checked when the series is created and on every `edit_future`.
 - **SE6** `[ALWAYS]` CourseSession and Assignment series end on or before `course.end`, and start on or after `course.start`
 - **SE7** `[ALWAYS]` Transaction and Budget series: currency, accounts and type are fixed in the template
@@ -1803,7 +1803,7 @@ impl Series {
 }
 ```
 - **G1** Only dates **after** `generated_until` are generated, then `generated_until` moves forward. Dates in `skipped` are never generated.
-- **G2** `generate()` runs on app start and after series changes. It is idempotent: running it twice creates nothing new.
+- **G2** `generate()` runs on app start and after series changes. It is idempotent: running it twice creates nothing new. The app is assumed to be opened at least once every 24 hours, so start-up is the only scheduled run; with the default 3-month horizon, instances are created long before their date (Q-009). An instance generated after its due date (app closed longer than the horizon, or a past date unskipped) is still created, skipping only the `[ON_CREATE]` T3/T5 checks, and shows as overdue.
 - **G3 Completion mode:** exactly one open instance at a time. Completing or cancelling it generates the next one, at `completed_at.date() + pattern`.
 - **G4** Each generated instance is logged as `generate` in the change log, with `series_id` and `occurrence`.
 
