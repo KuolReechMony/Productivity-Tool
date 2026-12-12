@@ -670,8 +670,8 @@ CREATE TABLE ui_view_log (at INTEGER NOT NULL, session_id BLOB, module TEXT NOT 
 - `log_cooked` and other "log-only" actions insert a change-log row with no record update.
 
 ## 5. Migrations
-- Tool: `refinery` (embedded SQL migrations, `V0001__init.sql`, …) or an in-house runner with a `schema_migrations(version, applied_at, checksum)` table. Decision in `QUESTIONS.md` Q-004.
-- Each migration runs in a transaction with `PRAGMA foreign_keys = OFF` → migrate → `PRAGMA foreign_key_check` (must return no rows) → `foreign_keys = ON`.
+- Tool: **sqlx's migrator** (`sqlx::migrate!`, files `crates/termos-store/migrations/NNNN_name.sql`, applied in order and checksummed in `_sqlx_migrations`). The same files build the compile-time schema used by the `query!` macros (Q-004).
+- Migrations that only add tables, columns, indexes or triggers run as-is. One that must rebuild a table follows SQLite's 12-step recipe: `PRAGMA foreign_keys = OFF` → migrate → `PRAGMA foreign_key_check` (must return no rows) → `foreign_keys = ON` (to be added with the first such migration).
 - Migrations are forward-only. Before migrating, the app writes a `VACUUM INTO backups/pre-V<n>.db` snapshot.
 - Every migration has a test that applies it to the previous schema with fixture data and checks invariants (see `04-testing.md` §5).
 
@@ -728,6 +728,33 @@ SELECT
   100.0 * count(*) FILTER (WHERE hit) / nullif(count(*), 0)                                 AS including_trashed,
   count(*) FILTER (WHERE trashed_open)                                                       AS trashed_while_open
 FROM scored;
+```
+```sql
+-- Late completions (core Tasks → Late completions; mirrors termos_core::analytics::lateness_report)
+CREATE MACRO task_lateness(w_start, w_end, due_ref) AS TABLE
+WITH done AS (
+  SELECT *, CASE WHEN due_ref = 'Original' THEN original_due_at ELSE due_at END AS due_x
+  FROM task_facts
+  WHERE status = 'Done'
+    AND (CASE WHEN due_ref = 'Original' THEN original_due_at ELSE due_at END) BETWEEN w_start AND w_end
+), late AS (
+  SELECT *, completed - due_x AS late_by FROM done WHERE completed > due_x
+)
+SELECT
+  (SELECT count(*) FROM done)                                         AS completed,
+  count(*)                                                            AS completed_late,
+  100.0 * count(*) / nullif((SELECT count(*) FROM done), 0)           AS share_late,
+  count(*) FILTER (WHERE started > due_x)                             AS started_after_due,
+  avg(epoch(late_by))                                                 AS mean_late_s,
+  quantile_disc(epoch(late_by), 0.5)                                  AS median_late_s,
+  quantile_disc(epoch(late_by), 0.9)                                  AS p90_late_s,
+  max(epoch(late_by))                                                 AS max_late_s,
+  count(*) FILTER (WHERE epoch(late_by) < 86400)                      AS under_1_day,
+  count(*) FILTER (WHERE epoch(late_by) >= 86400  AND epoch(late_by) < 259200)  AS days_1_to_3,
+  count(*) FILTER (WHERE epoch(late_by) >= 259200 AND epoch(late_by) < 604800)  AS days_3_to_7,
+  count(*) FILTER (WHERE epoch(late_by) >= 604800 AND epoch(late_by) < 2419200) AS weeks_1_to_4,
+  count(*) FILTER (WHERE epoch(late_by) >= 2419200)                   AS over_4_weeks
+FROM late;
 ```
 The exact SQL is pinned by the analytics golden tests (`04-testing.md` §6); this block is the reference shape.
 

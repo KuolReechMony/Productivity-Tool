@@ -261,8 +261,7 @@ impl FinanceAccount {
     /// Creates the transaction that sets the first balance and links it. Assets get an
     /// Income into the account; debt accounts (CreditCard, Loan) get an Expense out of it,
     /// so the balance shows the amount owed as negative.
-    // QUESTION(Q-006): the spec says "a Transfer for Loan/CreditCard debt", but a Transfer
-    // needs two accounts; using an Expense until answered.
+    // Q-006 (answered): an Expense, since a Transfer would need a second account.
     pub fn try_record_opening_balance(
         self,
         clock: &dyn Clock,
