@@ -1,7 +1,7 @@
 //! Login, password change and two-factor (core spec §13.1, rules AU2–AU6).
 
 use secrecy::{ExposeSecret, SecretBox, SecretString};
-use termos_core::auth::{AuthConfig, RecoveryCode, Redacted, TotpConfig};
+use termos_core::auth::{AuthConfig, KeyEscrow, RecoveryCode, Redacted, TotpConfig};
 use termos_core::meta::Meta;
 use termos_core::rules::{DomainError, DomainResult};
 use termos_core::time::Clock;
@@ -10,8 +10,10 @@ use totp_rs::{Algorithm, TOTP};
 use zeroize::Zeroizing;
 
 use crate::{
-    DataKey, KdfParams, ct_eq, decrypt, encrypt, hash_secret, random, unwrap_data_key, verify_secret, wrap_data_key,
+    DataKey, KdfParams, ct_eq, decrypt, encrypt, hash_secret, make_escrow, open_escrow, random, unwrap_data_key,
+    verify_secret, wrap_data_key,
 };
+use zeroize::Zeroize;
 
 const ISSUER: &str = "TermOS";
 const TOTP_DIGITS: u8 = 6;
@@ -89,13 +91,14 @@ impl Vault {
         Self { params }
     }
 
-    /// First run: hashes the password and creates and wraps a new data key.
+    /// First run: hashes the password, creates and wraps a new data key, and creates the recovery
+    /// key (**AU8**), returned once as 24 words for the user to write down.
     pub fn setup(
         &self,
         clock: &dyn Clock,
         username: NonEmptyString,
         password: &SecretString,
-    ) -> DomainResult<(AuthConfig, DataKey)> {
+    ) -> DomainResult<(AuthConfig, DataKey, SecretString)> {
         let pw = password.expose_secret().as_bytes();
         if pw.is_empty() {
             return Err(DomainError::invalid("password", "must not be empty"));
@@ -104,8 +107,11 @@ impl Vault {
         let salt: [u8; 16] = random();
         let key = DataKey::generate(1);
         let wrapped = wrap_data_key(&phc, pw, &salt, &key)?;
+        let (phrase, recovery_key) = self.new_recovery_key(&key)?;
         let meta = Meta::new(clock);
         let a = AuthConfig {
+            recovery_key,
+            recovery_key_created_at: meta.created_at,
             password_changed_at: meta.created_at,
             meta,
             username,
@@ -118,7 +124,7 @@ impl Vault {
             auto_lock_after: None,
         };
         a.validate(clock)?;
-        Ok((a, key))
+        Ok((a, key, phrase))
     }
 
     /// `unlock` (**AU2**, **AU3**). `auth` is updated either way (failure counter, used step,
@@ -142,20 +148,107 @@ impl Vault {
         new: &SecretString,
         code: Option<&str>,
     ) -> DomainResult<()> {
-        // QUESTION(Q-007): recovery codes can't authorise a password change.
-        let key = self.attempt(auth, clock, |v, a| v.check_login(a, clock, old, code, false))?;
+        // Q-007 (answered): a recovery code may stand in for the authenticator code here.
+        let key = self.attempt(auth, clock, |v, a| v.check_login(a, clock, old, code, true))?;
+        self.set_password(auth, clock, new, &key)
+    }
+
+    /// **AU7**: forgotten password, reset with an unused recovery code. The code's escrow gives
+    /// back the data key, so every secret stays readable. The code is used up (**AU6**).
+    pub fn reset_password_with_recovery_code(
+        &self,
+        auth: &mut AuthConfig,
+        clock: &dyn Clock,
+        code: &str,
+        new: &SecretString,
+    ) -> DomainResult<DataKey> {
+        let key = self.attempt(auth, clock, |_, a| {
+            let normalized = Zeroizing::new(code.trim().to_lowercase());
+            let t = a
+                .totp
+                .as_mut()
+                .ok_or_else(|| DomainError::rule("AU7", "recovery codes exist only with two-factor on"))?;
+            let hit = t
+                .recovery_codes
+                .iter_mut()
+                .filter(|c| c.used_at.is_none())
+                .find_map(|c| open_escrow(&c.escrow, normalized.as_bytes()).map(|k| (c, k)));
+            match hit {
+                Some((c, k)) => {
+                    c.used_at = Some(clock.now());
+                    Ok(k)
+                }
+                None => Err(DomainError::rule("AU7", "that recovery code isn't valid or was already used")),
+            }
+        })?;
+        self.set_password(auth, clock, new, &key)?;
+        Ok(key)
+    }
+
+    /// **AU7**: forgotten password, reset with the 24-word recovery key. Works with or without 2FA.
+    pub fn reset_password_with_recovery_key(
+        &self,
+        auth: &mut AuthConfig,
+        clock: &dyn Clock,
+        phrase: &SecretString,
+        new: &SecretString,
+    ) -> DomainResult<DataKey> {
+        let key = self.attempt(auth, clock, |_, a| {
+            let entropy = recovery_key_entropy(phrase)?;
+            open_escrow(&a.recovery_key, &entropy)
+                .ok_or_else(|| DomainError::rule("AU7", "that recovery key doesn't match"))
+        })?;
+        self.set_password(auth, clock, new, &key)?;
+        Ok(key)
+    }
+
+    /// **AU8**: replaces the recovery key (the old one stops working). Needs the password and,
+    /// with 2FA on, an authenticator or recovery code. Returns the new 24 words once.
+    pub fn regenerate_recovery_key(
+        &self,
+        auth: &mut AuthConfig,
+        clock: &dyn Clock,
+        password: &SecretString,
+        code: Option<&str>,
+    ) -> DomainResult<SecretString> {
+        let key = self.attempt(auth, clock, |v, a| v.check_login(a, clock, password, code, true))?;
+        let (phrase, escrow) = self.new_recovery_key(&key)?;
+        auth.recovery_key = escrow;
+        auth.recovery_key_created_at = clock.now();
+        auth.meta.touch(clock);
+        auth.validate(clock)?;
+        Ok(phrase)
+    }
+
+    /// **AU4**: re-wraps the data key under the new password; secrets and escrows are untouched.
+    fn set_password(
+        &self,
+        auth: &mut AuthConfig,
+        clock: &dyn Clock,
+        new: &SecretString,
+        key: &DataKey,
+    ) -> DomainResult<()> {
         let pw = new.expose_secret().as_bytes();
         if pw.is_empty() {
             return Err(DomainError::invalid("password", "must not be empty"));
         }
         let phc = hash_secret(self.params, pw);
         let salt: [u8; 16] = random();
-        auth.wrapped_data_key = Redacted(wrap_data_key(&phc, pw, &salt, &key)?);
+        auth.wrapped_data_key = Redacted(wrap_data_key(&phc, pw, &salt, key)?);
         auth.password_hash = Redacted(phc);
         auth.kek_salt = Redacted(salt);
         auth.password_changed_at = clock.now();
         auth.meta.touch(clock);
         auth.validate(clock)
+    }
+
+    fn new_recovery_key(&self, key: &DataKey) -> DomainResult<(SecretString, KeyEscrow)> {
+        let mut entropy: [u8; 32] = random();
+        let m =
+            bip39::Mnemonic::from_entropy(&entropy).map_err(|e| DomainError::invalid("recovery key", e.to_string()))?;
+        let escrow = make_escrow(self.params, &entropy, key);
+        entropy.zeroize();
+        Ok((SecretString::from(m.to_string()), escrow?))
     }
 
     /// Creates a new TOTP secret to show as a QR code. Nothing is stored until [`Vault::confirm_totp`].
@@ -186,7 +279,7 @@ impl Vault {
         let t = totp(secret, TOTP_DIGITS, TOTP_PERIOD, auth.username.as_str())?;
         let step = match_step(&t, TOTP_PERIOD, code, now_secs(clock))
             .ok_or_else(|| DomainError::rule("AU5", "the code doesn't match; scan the QR code again"))?;
-        let (codes, hashes) = self.new_recovery_codes();
+        let (codes, hashes) = self.new_recovery_codes(key)?;
         auth.totp = Some(TotpConfig {
             secret: Redacted(encrypt(key, secret)),
             digits: TOTP_DIGITS,
@@ -217,7 +310,7 @@ impl Vault {
         auth.validate(clock)
     }
 
-    /// New recovery codes; needs a current authenticator code (not a recovery code). QUESTION(Q-007)
+    /// New recovery codes (**AU8**): only while logged in (`key`), with an authenticator code.
     pub fn regenerate_recovery_codes(
         &self,
         auth: &mut AuthConfig,
@@ -230,7 +323,7 @@ impl Vault {
                 a.totp.as_mut().ok_or_else(|| DomainError::wrong_state("TotpDisabled", "regenerate_recovery_codes"))?;
             v.check_code(t, clock, key, code, false)
         })?;
-        let (codes, hashes) = self.new_recovery_codes();
+        let (codes, hashes) = self.new_recovery_codes(key)?;
         if let Some(t) = auth.totp.as_mut() {
             t.recovery_codes = hashes;
         }
@@ -299,7 +392,7 @@ impl Vault {
             let hit = t
                 .recovery_codes
                 .iter_mut()
-                .find(|c| c.used_at.is_none() && verify_secret(&c.hash.0, normalized.as_bytes()));
+                .find(|c| c.used_at.is_none() && verify_secret(&c.escrow.hash.0, normalized.as_bytes()));
             return match hit {
                 Some(c) => {
                     c.used_at = Some(clock.now());
@@ -316,20 +409,31 @@ impl Vault {
         Ok(())
     }
 
-    fn new_recovery_codes(&self) -> (Vec<SecretString>, Vec<RecoveryCode>) {
-        (0..RECOVERY_CODES)
-            .map(|_| {
-                let raw: [u8; 10] = random();
-                let mut s = Zeroizing::new(String::with_capacity(11));
-                for (i, b) in raw.iter().enumerate() {
-                    if i == 5 {
-                        s.push('-');
-                    }
-                    s.push(RECOVERY_ALPHABET[usize::from(b & 31)] as char);
+    /// 10 codes, each escrowing the data key (**AU6**, **AU7**).
+    fn new_recovery_codes(&self, key: &DataKey) -> DomainResult<(Vec<SecretString>, Vec<RecoveryCode>)> {
+        let mut codes = Vec::with_capacity(RECOVERY_CODES);
+        let mut stored = Vec::with_capacity(RECOVERY_CODES);
+        for _ in 0..RECOVERY_CODES {
+            let raw: [u8; 10] = random();
+            let mut s = Zeroizing::new(String::with_capacity(11));
+            for (i, b) in raw.iter().enumerate() {
+                if i == 5 {
+                    s.push('-');
                 }
-                let hash = hash_secret(self.params, s.as_bytes());
-                (SecretString::from(s.to_string()), RecoveryCode { hash: Redacted(hash), used_at: None })
-            })
-            .unzip()
+                s.push(RECOVERY_ALPHABET[usize::from(b & 31)] as char);
+            }
+            stored.push(RecoveryCode { escrow: make_escrow(self.params, s.as_bytes(), key)?, used_at: None });
+            codes.push(SecretString::from(s.to_string()));
+        }
+        Ok((codes, stored))
     }
+}
+
+/// The 32 bytes behind a 24-word recovery key (case and spacing are ignored).
+fn recovery_key_entropy(phrase: &SecretString) -> DomainResult<Zeroizing<Vec<u8>>> {
+    let words: Vec<&str> = phrase.expose_secret().split_whitespace().collect();
+    let normalized = Zeroizing::new(words.join(" ").to_lowercase());
+    let m = bip39::Mnemonic::parse_normalized(&normalized)
+        .map_err(|_| DomainError::rule("AU7", "that recovery key doesn't match"))?;
+    Ok(Zeroizing::new(m.to_entropy()))
 }

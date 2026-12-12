@@ -20,6 +20,10 @@ fn pw(s: &str) -> SecretString {
     SecretString::from(s.to_string())
 }
 fn setup(c: &FakeClock) -> (AuthConfig, DataKey) {
+    let (a, k, _) = setup_with_key(c);
+    (a, k)
+}
+fn setup_with_key(c: &FakeClock) -> (AuthConfig, DataKey, SecretString) {
     v().setup(c, NonEmptyString::parse("kuol").unwrap(), &pw(PW)).unwrap()
 }
 /// The code an authenticator app would show `offset` steps from now.
@@ -164,6 +168,9 @@ fn rule_au6_recovery_codes_are_single_use() {
 #[test]
 fn secrets_never_appear_in_debug_or_serialized_record() {
     let c = c();
+    let (fresh, _, phrase) = setup_with_key(&c);
+    let shown = format!("{fresh:?}{}", serde_json::to_string(&fresh).unwrap());
+    assert!(!shown.contains(phrase.expose_secret()) && !shown.contains("$argon2id$"));
     let (a, _, b32, codes) = with_totp(&c);
     let dbg = format!("{a:?}");
     let json = serde_json::to_string(&a).unwrap();
@@ -172,5 +179,73 @@ fn secrets_never_appear_in_debug_or_serialized_record() {
         assert!(!out.contains("$argon2id$"));
         assert!(!out.contains(&b32));
         assert!(!out.contains(codes[0].expose_secret()));
+        assert!(
+            !out.contains(phrase.expose_secret().split(' ').next().unwrap()) || !out.contains(phrase.expose_secret())
+        );
     }
+}
+
+#[test]
+fn change_password_accepts_a_recovery_code() {
+    let c = c();
+    let (mut a, _, _, codes) = with_totp(&c);
+    v().change_password(&mut a, &c, &pw(PW), &pw("new pw"), Some(codes[0].expose_secret())).unwrap();
+    assert!(v().change_password(&mut a, &c, &pw("new pw"), &pw("x"), Some(codes[0].expose_secret())).is_err());
+    assert_eq!(a.totp.as_ref().unwrap().remaining_recovery_codes(), 9);
+}
+
+#[test]
+fn rule_au7_forgotten_password_reset_with_recovery_code_keeps_secrets() {
+    let c = c();
+    let (mut a, k, _, codes) = with_totp(&c);
+    let stored = encrypt(&k, b"github-pat");
+    assert!(
+        v().reset_password_with_recovery_code(&mut a, &c, "aaaaa-aaaaa", &pw("new pw")).unwrap_err().has_rule("AU7")
+    );
+    let k2 = v()
+        .reset_password_with_recovery_code(&mut a, &c, &codes[3].expose_secret().to_uppercase(), &pw("new pw"))
+        .unwrap();
+    assert_eq!(decrypt(&k2, &stored).unwrap().as_slice(), b"github-pat");
+    // the code is used up, the old password is gone, the new one works (with 2FA still on)
+    assert!(v().reset_password_with_recovery_code(&mut a, &c, codes[3].expose_secret(), &pw("again")).is_err());
+    assert!(v().unlock(&mut a, &c, &pw(PW), Some(codes[4].expose_secret())).is_err());
+    v().unlock(&mut a, &c, &pw("new pw"), Some(codes[4].expose_secret())).unwrap();
+    // without 2FA there are no recovery codes
+    let (mut plain, _) = setup(&c);
+    assert!(
+        v().reset_password_with_recovery_code(&mut plain, &c, codes[5].expose_secret(), &pw("n"))
+            .unwrap_err()
+            .has_rule("AU7")
+    );
+}
+
+#[test]
+fn rule_au7_forgotten_password_reset_with_recovery_key_keeps_secrets() {
+    let c = c();
+    let (mut a, k, phrase) = setup_with_key(&c);
+    let stored = encrypt(&k, b"api-key");
+    assert_eq!(phrase.expose_secret().split_whitespace().count(), 24);
+    // a valid 24-word key (all-zero entropy) that belongs to no one
+    let wrong = pw(&format!("{}art", "abandon ".repeat(23)));
+    assert!(v().reset_password_with_recovery_key(&mut a, &c, &wrong, &pw("new pw")).unwrap_err().has_rule("AU7"));
+    assert_eq!(a.failed_attempts, 1);
+    // case and extra spaces don't matter
+    let typed = pw(&format!("  {}  ", phrase.expose_secret().to_uppercase().replace(' ', "   ")));
+    let k2 = v().reset_password_with_recovery_key(&mut a, &c, &typed, &pw("new pw")).unwrap();
+    assert_eq!(decrypt(&k2, &stored).unwrap().as_slice(), b"api-key");
+    assert_eq!(a.failed_attempts, 0);
+    v().unlock(&mut a, &c, &pw("new pw"), None).unwrap();
+    // the key still works after a reset (it isn't single-use)
+    v().reset_password_with_recovery_key(&mut a, &c, &phrase, &pw("third")).unwrap();
+}
+
+#[test]
+fn rule_au8_recovery_key_replaced_only_when_logged_in() {
+    let c = c();
+    let (mut a, _, old) = setup_with_key(&c);
+    assert!(v().regenerate_recovery_key(&mut a, &c, &pw("wrong"), None).is_err());
+    let new = v().regenerate_recovery_key(&mut a, &c, &pw(PW), None).unwrap();
+    assert_ne!(new.expose_secret(), old.expose_secret());
+    assert!(v().reset_password_with_recovery_key(&mut a, &c, &old, &pw("x")).is_err());
+    v().reset_password_with_recovery_key(&mut a, &c, &new, &pw("x")).unwrap();
 }

@@ -1,6 +1,9 @@
 //! Account & authentication record (core spec §13.1). Crypto lives in `termos-vault`;
 //! this module holds the stored record and the rules that need no crypto (AU1, AU3, AU2 step reuse, AU6).
 //!
+//! Ways in: password (+ authenticator code or recovery code when 2FA is on). Ways back in after a
+//! forgotten password (**AU7**): an unused recovery code, or the recovery key.
+//!
 //! Every field derived from a secret (password hash, salts, wrapped keys, TOTP secret, recovery
 //! hashes) is wrapped in [`Redacted`]: it prints as `<redacted>` and serialises to a constant, so it
 //! can never reach a log line or the change log.
@@ -44,9 +47,19 @@ impl fmt::Debug for EncryptedSecret {
     }
 }
 
+/// A copy of the data key wrapped under a recovery secret (**AU7**), so a forgotten password can
+/// be reset without losing any encrypted secret. `hash` is an Argon2id PHC string of the recovery
+/// secret: it identifies the matching code and carries the cost used to derive the wrapping key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyEscrow {
+    pub hash: Redacted<String>,
+    pub salt: Redacted<[u8; 16]>,
+    pub wrapped: Redacted<EncryptedSecret>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecoveryCode {
-    pub hash: Redacted<String>,
+    pub escrow: KeyEscrow,
     pub used_at: Option<Timestamp>,
 }
 
@@ -95,6 +108,9 @@ pub struct AuthConfig {
     pub locked_until: Option<Timestamp>,
     pub password_changed_at: Timestamp,
     pub auto_lock_after: Option<SpanVal>,
+    /// **AU8**: the 24-word recovery key's escrow of the data key.
+    pub recovery_key: KeyEscrow,
+    pub recovery_key_created_at: Timestamp,
 }
 impl_record!(AuthConfig, "AuthConfig");
 
