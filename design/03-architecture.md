@@ -90,6 +90,8 @@ writer: a single-connection sqlx pool; write commands are serialised through it
 
 ## 6. Security
 - **Key hierarchy** (core 13.1): password → Argon2id → KEK → data key → secrets. Argon2id params: m = 64 MiB, t = 3, p = 1 (benchmarked at first run to ~0.5 s; stored in the PHC string).
+- Secret-derived fields of stored records (password hash, salts, wrapped keys, TOTP secret, recovery-code hashes) are wrapped in `termos_core::auth::Redacted<T>`: `Debug` prints `<redacted>` and serde writes a constant, so they can't reach logs or the change log. Tests scan the change log for the password, TOTP secret, recovery codes and `$argon2id$`.
+- `termos-vault` takes its Argon2id cost as `KdfParams`; production uses `KdfParams::RECOMMENDED` (the minimum above), tests use `KdfParams::INSECURE_FOR_TESTS`. The KEK is derived with the cost stored in the password's PHC string.
 - Secrets are decrypted only at the moment of use (building an HTTP request) and dropped right after.
 - `tracing` fields for requests redact `Authorization`, `x-api-key`, query params named `key|token|secret`. A test asserts no secret value appears in log files or `change_log`.
 - Files: data dir `0700`, DB files `0600` on Linux.

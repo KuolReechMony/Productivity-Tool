@@ -63,5 +63,13 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Suggested default:** A (implemented).
 - **Blocking:** no
 
+### Q-007 — Can a recovery code authorise a password change or new recovery codes?
+- **Raised by:** Claude, 2026-12-12
+- **Docs:** 00-core-spec.md 13.1 (AU2, AU5, AU6; `change_password`, `regenerate_recovery_codes`)
+- **Question:** AU2 allows a recovery code instead of a TOTP code to unlock. The spec doesn't say whether a recovery code may also authorise `change_password` or `regenerate_recovery_codes`.
+- **Options:** A) unlock and `disable_totp` accept recovery codes; `change_password` and `regenerate_recovery_codes` need a live authenticator code (a leaked code sheet can't take over the account, and someone who lost the phone can still get in and disable TOTP); B) recovery codes are accepted everywhere a code is (simpler, weaker).
+- **Suggested default:** A (implemented).
+- **Blocking:** no
+
 ## Answered
 _None yet._

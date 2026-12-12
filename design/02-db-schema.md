@@ -467,8 +467,8 @@ CREATE TABLE settings_overrides (settings_id BLOB NOT NULL REFERENCES user_setti
   CHECK (period_start <= period_end), CHECK (home_tz IS NOT NULL OR active_hours IS NOT NULL), -- US2 (overlap: Rust)
   PRIMARY KEY (settings_id, period_start)) STRICT;
 
-CREATE TABLE auth_config (META,
-  singleton INTEGER NOT NULL DEFAULT 1 UNIQUE CHECK (singleton = 1),
+CREATE TABLE auth_config (META,                -- unique index AU1 on singleton; delete trigger AU1; CHECK AU5 ties all totp_* columns together
+  singleton INTEGER NOT NULL DEFAULT 1 CHECK (singleton = 1),
   username TEXT NOT NULL, password_hash TEXT NOT NULL CHECK (password_hash LIKE '$argon2id$%'),
   kek_salt BLOB NOT NULL CHECK (length(kek_salt) = 16),
   data_key_ciphertext BLOB NOT NULL, data_key_nonce BLOB NOT NULL CHECK (length(data_key_nonce) = 24), data_key_version INTEGER NOT NULL,
