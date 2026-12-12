@@ -37,6 +37,7 @@ pub mod checklists;
 pub mod error;
 pub mod events;
 pub mod finance;
+pub mod inventory;
 pub mod lifecycle;
 pub mod nutrition;
 pub mod primitives;
