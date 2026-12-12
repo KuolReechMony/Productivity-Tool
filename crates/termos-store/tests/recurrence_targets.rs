@@ -319,8 +319,8 @@ async fn editing_a_session_on_its_own_detaches_it() {
     let made = tx.create_series(&s0).await.unwrap();
     let before = CourseSessionData::get(tx.conn(), made[1]).await.unwrap().unwrap();
     let mut after = before.clone();
-    after.start = after.start + 1.hour();
-    after.end = after.end + 1.hour();
+    after.start += 1.hour();
+    after.end += 1.hour();
     tx.save_session("reschedule", &before, &after).await.unwrap();
     assert!(CourseSessionData::get(tx.conn(), made[1]).await.unwrap().unwrap().series.unwrap().detached);
 }
