@@ -70,28 +70,37 @@ fn non_empty_trimmed(s: &str) -> Result<String, String> {
 
 string_newtype!(
     /// A string that is non-empty after trimming; stored trimmed.
-    NonEmptyString, "non-empty string", non_empty_trimmed
+    NonEmptyString,
+    "non-empty string",
+    non_empty_trimmed
 );
 
 string_newtype!(
     /// Markdown text: non-empty after trim, stored as-is (not trimmed, not rendered).
-    Markdown, "markdown",
+    Markdown,
+    "markdown",
     |s| if s.trim().is_empty() { Err("must not be empty".into()) } else { Ok(s.to_string()) }
 );
 
 string_newtype!(
     /// A valid email address (stored trimmed).
-    Email, "email",
+    Email,
+    "email",
     |s| {
         let t = s.trim();
-        if email_address::EmailAddress::is_valid(t) { Ok(t.to_string()) } else { Err(format!("{t:?} is not a valid email")) }
+        if email_address::EmailAddress::is_valid(t) {
+            Ok(t.to_string())
+        } else {
+            Err(format!("{t:?} is not a valid email"))
+        }
     }
 );
 
 string_newtype!(
     /// A phone number in E.164 form: `+` then 8–15 digits. Spaces, dashes, dots and
     /// parentheses in the input are removed.
-    PhoneNumber, "phone number",
+    PhoneNumber,
+    "phone number",
     |s| {
         let cleaned: String = s.chars().filter(|c| !matches!(c, ' ' | '-' | '.' | '(' | ')')).collect();
         let digits = cleaned.strip_prefix('+').ok_or_else(|| "must start with + and a country code".to_string())?;
@@ -105,17 +114,23 @@ string_newtype!(
 
 string_newtype!(
     /// Exactly 4 ASCII digits.
-    Last4, "last 4 digits",
+    Last4,
+    "last 4 digits",
     |s| {
         let t = s.trim();
-        if t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()) { Ok(t.to_string()) } else { Err("must be exactly 4 digits".into()) }
+        if t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()) {
+            Ok(t.to_string())
+        } else {
+            Err("must be exactly 4 digits".into())
+        }
     }
 );
 
 string_newtype!(
     /// A bank routing number. 9 digits are checked with the US ABA checksum; other
     /// formats (non-US institutions) must be 4–34 alphanumeric characters.
-    RoutingNumber, "routing number",
+    RoutingNumber,
+    "routing number",
     |s| {
         let t: String = s.trim().chars().filter(|c| *c != ' ' && *c != '-').collect();
         if t.len() == 9 && t.chars().all(|c| c.is_ascii_digit()) {
