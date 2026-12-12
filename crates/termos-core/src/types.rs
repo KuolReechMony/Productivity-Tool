@@ -197,6 +197,13 @@ pub struct Money {
     currency: CurrencyCode,
 }
 
+/// Amounts compare only within one currency; different currencies are unordered.
+impl PartialOrd for Money {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        (self.currency == o.currency).then(|| self.amount.cmp(&o.amount))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct MoneyRepr {
     #[serde(with = "rust_decimal::serde::str")]
