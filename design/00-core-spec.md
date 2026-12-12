@@ -1290,7 +1290,8 @@ struct Credential<S: CredentialState> {
     label: NonEmptyString,                 // e.g. "personal PAT, read-only"
     kind: CredentialKind,                  // non-secret parts, readable
     secret: EncryptedSecret,               // key / token / password / refresh token / AWS secret
-    fingerprint: NonEmptyString,           // last 4 characters, for recognising it in lists
+    fingerprint: NonEmptyString,           // "…" + last 4 characters (fewer for secrets under 12 chars), for recognising it in lists
+    is_default: bool,                      // CD3: the Active credential calls use; the first one added becomes it
     status: CredentialStatus,
     expires_at: Option<Timestamp>,         // provider-side expiry, if known
     rotated_at: Option<Timestamp>,
@@ -1314,7 +1315,7 @@ struct EncryptedSecret {                   // stored as BLOB columns
 **Constraints**
 - **CD1** `[ALWAYS]` `revoked_at.is_some() ⇔ Revoked`
 - **CD2** `[ALWAYS]` `kind` is compatible with the integration's `auth` (e.g. `AwsKeys` only with `AwsSigV4`)
-- **CD3** `[ALWAYS]` at most one **Active** credential per integration is the default; the others are kept for rotation
+- **CD3** `[ALWAYS]` at most one **Active** credential per integration is the default; the others are kept for rotation. Revoking the default promotes the newest other Active one; with none left, an integration that needs auth is disabled (IG2).
 - **CD4** `[ALWAYS]` the change log records credential actions (create, rotate, revoke, test) with the **fingerprint only**, never the secret
 - **CD5** purging a credential overwrites its ciphertext before deleting the row (`secure_delete` pragma on the credentials table)
 - **Derived:** `Active` with `expires_at <= now` shows as `Expired` until rotated
@@ -1355,7 +1356,7 @@ struct ApiCall {
     error: Option<NonEmptyString>,
 }
 ```
-- **AC1** append-only, like the change log; synced to DuckDB.
+- **AC1** append-only, like the change log; synced to DuckDB. Triggers reject UPDATE and DELETE; only the retention job (AC3) deletes, behind a guard flag. `api_calls` is not written to the change log; a credential's `last_used_at` is logged at most once a day.
 - **AC2** Request and response **bodies are not stored**, only the metadata above, so no personal data or secrets end up in the log.
 - **AC3 Retention:** raw rows are kept 90 days (configurable). Daily rollups per integration, job and endpoint (calls, errors, bytes, records_changed, p50/p95 latency) are kept forever.
 - **Rate limiting:** a local token bucket per integration enforces `quota` before the provider does. Errors back off exponentially (1 → 2 → 4 … up to 30 min).
@@ -1395,6 +1396,7 @@ struct FetchJob {
     meta: Meta,
     name: NonEmptyString,                           // matches ApiCall.job
     integration_id: Ref<Integration>,
+    module: Module,                                 // the module it feeds; paused with it (MD5)
     trigger: JobTrigger,
     enabled: bool,
     next_run_at: Option<Timestamp>,

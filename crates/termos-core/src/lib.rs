@@ -13,6 +13,7 @@ pub mod enums;
 pub mod events;
 pub mod finance;
 pub mod ids;
+pub mod integrations;
 pub mod inventory;
 pub mod meta;
 pub mod nutrition;

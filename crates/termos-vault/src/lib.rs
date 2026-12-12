@@ -162,6 +162,28 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Encrypts a credential secret and computes its fingerprint (last 4 characters, or fewer for
+/// very short secrets). The plaintext never leaves the `SecretString`.
+pub fn seal_secret(key: &DataKey, secret: &SecretString) -> DomainResult<termos_core::integrations::SealedSecret> {
+    let s = secret.expose_secret();
+    let n = s.chars().count();
+    if n == 0 {
+        return Err(DomainError::invalid("secret", "must not be empty"));
+    }
+    let keep = if n >= 12 { 4 } else { n / 3 }.max(1);
+    let tail: String = s.chars().skip(n - keep).collect();
+    let fingerprint = termos_core::types::NonEmptyString::parse(format!("…{tail}")).expect("non-empty");
+    Ok(termos_core::integrations::SealedSecret { secret: encrypt(key, s.as_bytes()), fingerprint })
+}
+
+/// Decrypts a credential for use in a request (or the UI's reveal-and-copy action, which the
+/// store logs as `revealed`).
+pub fn reveal(key: &DataKey, c: &termos_core::integrations::CredentialData) -> DomainResult<SecretString> {
+    let raw = decrypt(key, &c.secret.0)?;
+    let s = std::str::from_utf8(&raw).map_err(|_| DomainError::invalid("secret", "not UTF-8"))?;
+    Ok(SecretString::from(s.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

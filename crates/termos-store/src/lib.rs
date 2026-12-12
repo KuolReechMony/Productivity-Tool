@@ -40,6 +40,7 @@ pub mod college;
 pub mod error;
 pub mod events;
 pub mod finance;
+pub mod integrations;
 pub mod inventory;
 pub mod lifecycle;
 pub mod nutrition;
