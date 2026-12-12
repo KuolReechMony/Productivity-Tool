@@ -233,7 +233,7 @@ impl Series {
             "only task series can repeat from completion".into()
         });
         c.require(self.horizon.0.is_positive(), "SE1", || "the horizon must be positive".into());
-        // QUESTION(Q-008): SE4's "<= generated_until" conflicts with skipping not-yet-generated dates.
+        // SE4 (Q-008 answered): any matching date, past or future; no duplicates.
         let mut s = self.skipped.clone();
         s.sort();
         s.dedup();

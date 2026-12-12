@@ -63,13 +63,8 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Suggested default:** A (implemented).
 - **Blocking:** no
 
-### Q-008 — SE4 vs. skipping a date that isn't generated yet
-- **Raised by:** Claude, 2026-12-11
-- **Docs:** 00-core-spec.md Recurrence (SE4; "Deleting a single occurrence" table, `skip_occurrence`)
-- **Question:** SE4 says `skipped` holds only dates `<= generated_until`, but `skip_occurrence(date)` is defined for a date **not yet generated**, which is always `> generated_until`. Both can't hold.
-- **Options:** A) drop the `<= generated_until` part of SE4: skipped dates must match the pattern and not repeat, past or future; B) only allow skipping already-generated dates (then skipping ahead isn't possible).
-- **Suggested default:** A (implemented; `skip_occurrence` on an already-generated date is rejected with SE4, since that instance should be trashed or purged instead).
-- **Blocking:** no
+
+## Answered
 
 ### Q-009 — Generating task instances whose due date has already passed
 - **Raised by:** Claude, 2026-12-11
@@ -78,8 +73,16 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Options:** A) generate them anyway (skip T3/T5 for generated instances only; they show up as overdue, and adherence analytics stay honest); B) don't generate them, and add their dates to `skipped`; C) generate them already Cancelled.
 - **Suggested default:** A (implemented in `Task::try_new_generated`). Series creation itself still runs the full T3/T5 checks on the first instance (SE5).
 - **Blocking:** no
+- **Answer:** Assume the app is opened at least once every 24 hours. Start-up generation (G2) is enough, and with the 3-month horizon instances are created well ahead; the rare late instance is still generated (A) and shows as overdue. (owner, 2026-12-12)
 
-## Answered
+### Q-008 — SE4 vs. skipping a date that isn't generated yet
+- **Raised by:** Claude, 2026-12-11
+- **Docs:** 00-core-spec.md Recurrence (SE4; "Deleting a single occurrence" table, `skip_occurrence`)
+- **Question:** SE4 says `skipped` holds only dates `<= generated_until`, but `skip_occurrence(date)` is defined for a date **not yet generated**, which is always `> generated_until`. Both can't hold.
+- **Options:** A) drop the `<= generated_until` part of SE4: skipped dates must match the pattern and not repeat, past or future; B) only allow skipping already-generated dates (then skipping ahead isn't possible).
+- **Suggested default:** A (implemented; `skip_occurrence` on an already-generated date is rejected with SE4, since that instance should be trashed or purged instead).
+- **Blocking:** no
+- **Answer:** Do the reasonable thing: A. SE4 now only requires matching, non-duplicate dates; future dates can be skipped ahead, generated ones are trashed or purged instead. (owner, 2026-12-12)
 
 ### Q-007 — Can a recovery code authorise a password change or new recovery codes?
 - **Raised by:** Claude, 2026-12-12
