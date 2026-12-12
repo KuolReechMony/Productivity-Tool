@@ -191,6 +191,15 @@ impl<'s> WriteTx<'s> {
     }
 
     async fn purge_rows(&mut self, rt: &str, table: &str, id: Id) -> StoreResult<()> {
+        // A purged series instance: remember its date as skipped so edits don't recreate it.
+        let linked = self.store.refs.fks.iter().any(|f| f.src_table == table && f.src_col == "series_id");
+        let occurrence: Option<(uuid::Uuid, String)> = if linked {
+            let sql =
+                format!("SELECT series_id, series_occurrence FROM {} WHERE id = ? AND series_id IS NOT NULL", q(table));
+            sqlx::query_as(&sql).bind(id.0).fetch_optional(self.conn()).await?
+        } else {
+            None
+        };
         let now = termos_core::time::to_micros(self.clock().now());
         sqlx::query!("UPDATE _purge_guard SET active = 1").execute(self.conn()).await?;
         sqlx::query!("DELETE FROM change_log WHERE record_type = ? AND record_id = ?", rt, id.0)
@@ -206,6 +215,9 @@ impl<'s> WriteTx<'s> {
         .await?;
         sqlx::query!("UPDATE _purge_guard SET active = 0").execute(self.conn()).await?;
         sqlx::query(&format!("DELETE FROM {} WHERE id = ?", q(table))).bind(id.0).execute(self.conn()).await?;
+        if let Some((series, occ)) = occurrence {
+            self.record_purged_occurrence(Id(series), &occ).await?;
+        }
         Ok(())
     }
 
