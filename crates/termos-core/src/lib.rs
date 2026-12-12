@@ -5,6 +5,7 @@
 //! spec ID in errors ([`rules::DomainError`]).
 
 pub mod auth;
+pub mod career;
 pub mod checklists;
 pub mod enums;
 pub mod events;

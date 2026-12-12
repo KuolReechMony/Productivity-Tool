@@ -296,6 +296,7 @@ CREATE TABLE job_prospects (
   comp_min TEXT, comp_max TEXT, comp_currency TEXT, comp_period TEXT CHECK (comp_period IS NULL OR comp_period IN ('Hourly','Annually')),
   work_mode TEXT NOT NULL CHECK (work_mode IN ('OnSite','Remote','Hybrid')),
   location_id BLOB REFERENCES locations(id) ON DELETE SET NULL,
+  tz TEXT NOT NULL,                                 -- zone of the user-entered date-times (status log, apply_by)
   CHECK ((comp_min IS NULL) = (comp_max IS NULL) AND (comp_min IS NULL) = (comp_currency IS NULL) AND (comp_min IS NULL) = (comp_period IS NULL)),
   CHECK (comp_min IS NULL OR CAST(comp_min AS REAL) <= CAST(comp_max AS REAL)),             -- R1, JP2 (single currency column)
   CHECK (work_mode = 'Remote' OR location_id IS NOT NULL),                                  -- JP1
@@ -313,10 +314,10 @@ CREATE TABLE job_applications (
   application_status TEXT NOT NULL CHECK (application_status IN
     ('Applied','Screening','Interviewing','Offer','Accepted','Declined','Rejected','Withdrawn')),
   application_form TEXT NOT NULL CHECK (length(trim(application_form)) > 0),               -- JA7
-  applied_at TEXT NOT NULL, last_feedback_date TEXT, response_required_by TEXT,
+  applied_at TEXT NOT NULL, last_feedback_date TEXT, response_required_by TEXT, tz TEXT NOT NULL,
   CHECK (response_required_by IS NULL OR application_status IN ('Interviewing','Offer'))   -- JA5
 ) STRICT;
-CREATE UNIQUE INDEX job_applications_one_open ON job_applications (job_prospect_id)
+CREATE UNIQUE INDEX JA1 ON job_applications (job_prospect_id)
   WHERE application_status IN ('Applied','Screening','Interviewing','Offer') AND trashed_at IS NULL; -- JA1
 CREATE TABLE job_application_status_log (
   application_id BLOB NOT NULL REFERENCES job_applications(id) ON DELETE CASCADE,
@@ -326,7 +327,7 @@ CREATE TABLE job_application_status_log (
 
 CREATE TABLE job_positions (
   META,
-  job_application_id BLOB NOT NULL UNIQUE REFERENCES job_applications(id) ON DELETE RESTRICT, -- JPo1, JA6
+  job_application_id BLOB NOT NULL REFERENCES job_applications(id) ON DELETE RESTRICT, -- JA6; unique index JPo1
   title TEXT NOT NULL, start TEXT NOT NULL, "end" TEXT,
   compensation TEXT NOT NULL CHECK (CAST(compensation AS REAL) > 0), currency TEXT NOT NULL,
   pay_period TEXT NOT NULL CHECK (pay_period IN ('Hourly','Annually')),

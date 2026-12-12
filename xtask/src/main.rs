@@ -44,8 +44,10 @@ fn rule_coverage(args: &[String]) {
             *named.entry(tok.to_uppercase()).or_default() += 1;
         }
     }
-    let covered: BTreeMap<String, usize> =
-        rules.iter().map(|r| (r.clone(), named.get(&r.replace('-', "")).copied().unwrap_or(0))).collect();
+    let covered: BTreeMap<String, usize> = rules
+        .iter()
+        .map(|r| (r.clone(), named.get(&r.replace('-', "").to_uppercase()).copied().unwrap_or(0)))
+        .collect();
     let selected: Vec<&String> =
         rules.iter().filter(|r| only.as_ref().is_none_or(|o| o.iter().any(|p| prefix_of(r) == *p))).collect();
     let missing: Vec<&&String> = selected.iter().filter(|r| covered[**r] == 0).collect();
