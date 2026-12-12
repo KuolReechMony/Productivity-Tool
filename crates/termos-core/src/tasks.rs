@@ -132,6 +132,9 @@ pub struct TaskData {
     pub tags: Vec<Ref<Tag>>,
     pub resources: Vec<Ref<Resource>>,
     pub locations: Vec<Ref<Location>>,
+    /// Course work link (**T10**: an assignment implies its course).
+    pub course_id: Option<Ref<crate::college::Course>>,
+    pub assignment_id: Option<Ref<crate::college::AssignmentData>>,
     pub started_at: Option<Timestamp>,
     pub completed_at: Option<Timestamp>,
     pub cancelled_at: Option<Timestamp>,
@@ -205,6 +208,9 @@ impl TaskData {
         if let Some(e) = self.estimate {
             c.require(e.0.is_positive(), "T14", || "estimate must be positive".into());
         }
+        c.require(self.assignment_id.is_none() || self.course_id.is_some(), "T10", || {
+            "a task linked to an assignment must also be linked to its course".into()
+        });
         c.finish()
     }
 }
@@ -307,6 +313,21 @@ impl<S: TaskState> Task<S> {
         })
     }
 
+    /// Link to a course and optionally one of its assignments (**T10**; the store checks the
+    /// assignment belongs to that course).
+    pub fn try_set_course(
+        self,
+        clock: &dyn Clock,
+        course: Option<Ref<crate::college::Course>>,
+        assignment: Option<Ref<crate::college::AssignmentData>>,
+    ) -> DomainResult<Self> {
+        self.edit(clock, |d| {
+            d.course_id = course;
+            d.assignment_id = assignment;
+            Ok(())
+        })
+    }
+
     /// A new Todo copy with no link back.
     pub fn duplicate(&self, clock: &dyn Clock, new_due_date: DateTime) -> DomainResult<Task<Todo>> {
         let d = &self.data;
@@ -382,6 +403,8 @@ impl Task<Todo> {
             tags: n.tags,
             resources: n.resources,
             locations: n.locations,
+            course_id: None,
+            assignment_id: None,
             started_at: None,
             completed_at: None,
             cancelled_at: None,

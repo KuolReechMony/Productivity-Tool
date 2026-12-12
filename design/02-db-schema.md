@@ -456,6 +456,8 @@ CREATE TABLE course_requirements (
 ) STRICT;
 ```
 
+Tasks gain the course links in the same migration: `ALTER TABLE tasks ADD COLUMN course_id … ON DELETE SET NULL`, `assignment_id … ON DELETE SET NULL`. ALTER TABLE can't add CHECKs, so **T10** is a `BEFORE INSERT`/`BEFORE UPDATE OF course_id, assignment_id` trigger pair (`RAISE(ABORT,'T10: …')`), backed by the same check in `save_task`. **AG1** `original_due` immutability is a trigger; **AG5** (weights ≤ 100 per course, re-checked on restore) and **CO3** (sessions inside new course dates) are checked in Rust.
+
 ### 4.10 User settings, auth, modes, UI state
 ```sql
 CREATE TABLE user_settings (META,

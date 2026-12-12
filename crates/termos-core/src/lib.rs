@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod career;
 pub mod checklists;
+pub mod college;
 pub mod enums;
 pub mod events;
 pub mod finance;
