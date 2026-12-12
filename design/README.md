@@ -10,6 +10,7 @@ TermOS: a keyboard-driven terminal productivity app (Rust, ratatui, SQLite, Duck
 | 03 | [`03-architecture.md`](03-architecture.md) | Crates, dependency rules, runtime/threads, security, config, logging, CLI, CI, milestones | Starting any new code or crate |
 | 04 | [`04-testing.md`](04-testing.md) | Test layers, naming, fixtures, rule-coverage gate, e2e scenarios, CI gates | Writing or reviewing any code |
 | — | [`QUESTIONS.md`](QUESTIONS.md) | Open and answered design questions | Whenever something is unclear or docs disagree |
+| — | [`PROBLEMS.md`](PROBLEMS.md) | Known problems found in the code: design drift, CI gaps, API sharp edges (Q-010) | Before fixing a bug or changing the area it names |
 
 ## Precedence
 `00-core-spec.md` > `02-db-schema.md` > `01-ui.md` > `03-architecture.md` > `04-testing.md`.

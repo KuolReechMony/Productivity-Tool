@@ -63,6 +63,13 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Suggested default:** A (implemented).
 - **Blocking:** no
 
+### Q-010 — Which known problems to fix, and in what order
+- **Raised by:** Claude, 2026-12-12
+- **Docs:** [`PROBLEMS.md`](PROBLEMS.md) (P-01 … P-14); 03-architecture.md §1, §3, §4, §10; 04-testing.md §9, §11
+- **Question:** Documenting the code turned up 14 problems: API sharp edges (P-01 vault callers must save `AuthConfig` even on failure, P-02 fixed-offset time zones stored as UTC, P-03 generic `create`/`save` skip module rules), CI gaps (P-08 rule coverage isn't enforced) and design docs that no longer match the code (P-12 … P-14). For each: fix it, accept it (and update the design docs), or defer it to a milestone?
+- **Options:** A) fix the high/medium ones now (P-01 … P-04, P-08) and update the design docs for P-12 … P-14, defer the rest; B) fix everything now; C) accept the current behaviour and only update the docs.
+- **Suggested default:** A. Nothing has been changed yet; the code works as documented in `docs/`.
+- **Blocking:** no
 
 ## Answered
 
