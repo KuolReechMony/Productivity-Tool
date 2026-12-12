@@ -483,12 +483,14 @@ CREATE TABLE recovery_codes (auth_id BLOB NOT NULL REFERENCES auth_config(id) ON
 
 CREATE TABLE modes (META, name TEXT NOT NULL, pause_jobs_of_disabled INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0,1)), sort_order INTEGER NOT NULL) STRICT;
-CREATE UNIQUE INDEX modes_name ON modes (lower(name));                                      -- MD3
-CREATE UNIQUE INDEX modes_one_active ON modes (is_active) WHERE is_active = 1;              -- MD1
+CREATE UNIQUE INDEX MD3 ON modes (lower(name));                                             -- MD3
+CREATE UNIQUE INDEX MD1_one_active ON modes (is_active) WHERE is_active = 1;              -- MD1
 CREATE TABLE mode_modules (mode_id BLOB NOT NULL REFERENCES modes(id) ON DELETE CASCADE,
   module TEXT NOT NULL CHECK (module IN ('Tasks','Events','Finance','Career','College','Nutrition','Wikis','Checklists','Inventory','Feeds','Account')),
   PRIMARY KEY (mode_id, module)) STRICT;                                                     -- MD2: Rust
 
+-- Also enforced: active mode must be Live (CHECK MD1) and can't be purged (trigger MD1);
+-- app_started_at immutable (trigger US1); user_settings can't be purged (trigger US3).
 CREATE TABLE ui_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   state TEXT NOT NULL CHECK (json_valid(state)), updated_at INTEGER NOT NULL) STRICT;
 ```
