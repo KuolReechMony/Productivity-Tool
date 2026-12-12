@@ -13,7 +13,11 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let db = out.join("termos-schema.db");
     let _ = std::fs::remove_file(&db);
-    let url = format!("sqlite://{}?mode=rwc", db.display());
+    // `sqlite:` + forward slashes, not `sqlite://` + `db.display()`: on Windows the
+    // path is `D:\...`, and the sqlx macros parse DATABASE_URL as a URL, reading
+    // `D:` as host:port ("invalid port number").
+    let path = db.to_string_lossy().replace('\\', "/");
+    let url = format!("sqlite:{path}?mode=rwc");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         use sqlx::Connection;
@@ -22,5 +26,5 @@ fn main() {
         migrator.run(&mut conn).await.expect("apply migrations");
         conn.close().await.ok();
     });
-    println!("cargo:rustc-env=DATABASE_URL=sqlite://{}", db.display());
+    println!("cargo:rustc-env=DATABASE_URL=sqlite:{path}");
 }
