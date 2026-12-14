@@ -64,6 +64,11 @@ impl Store {
         Ok(id)
     }
 
+    /// A shared handle to the store's clock (for callers that outlive a borrow of the store).
+    pub fn clock_arc(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
     /// The clock all records and change-log rows are stamped with.
     pub fn clock(&self) -> &dyn Clock {
         &*self.clock

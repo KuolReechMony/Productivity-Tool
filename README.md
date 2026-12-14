@@ -4,9 +4,16 @@ A keyboard-driven terminal productivity app for Linux and Windows, written in Ru
 events, finance, career, college, checklists, inventory, recipes, wikis and feeds, with an
 append-only history of every change for analytics.
 
-**Status:** the domain model, the SQLite store and the security layer are built and tested.
-The terminal UI, the binary, analytics, integrations and feeds are not started yet. See
+**Status: v0.** The domain model, the SQLite store and the security layer are complete
+and tested for every module. The `termos` app runs with screens for **Tasks, Events, Wikis
+and Account**; the other modules have their data model and rules but no screens yet. See
 [`docs/architecture.md`](docs/architecture.md) §1 for exactly what exists.
+
+```sh
+cargo run --release -p termos-app      # or: cargo install --path crates/termos-app --locked
+```
+
+Branches: `main` is stable, `experimental` is for trying things. See [`BRANCHES.md`](BRANCHES.md).
 
 ## Repository map
 
@@ -15,6 +22,7 @@ crates/
   termos-core/     domain model: records, verified types, typestates, rules (no I/O)
   termos-store/    SQLite: migrations, repositories, cross-record rules, change log, lifecycle, recurrence
   termos-vault/    login, 2FA, recovery, key hierarchy, secret encryption
+  termos-app/      the `termos` binary: config, account service, doctor/backup, terminal UI
 xtask/             developer tasks (cargo xtask rule-coverage)
 design/            the specification (what the app must do); source of truth for rules
 docs/              how the code is built and why
@@ -25,20 +33,21 @@ docs/              how the code is built and why
 | Document | What it covers |
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | System architecture as built: layers, write path, rule enforcement, lifecycle, recurrence, security, database, testing, and how to make common changes |
-| [`INSTALL.md`](INSTALL.md) | Install and uninstall: source build today, the app and its data later |
+| [`INSTALL.md`](INSTALL.md) | Install, first run, configuration, where files live, uninstall |
 | [`docs/decisions.md`](docs/decisions.md) | Design decisions with their reasons and costs, open questions, sharp edges |
 | [`crates/termos-core/README.md`](crates/termos-core/README.md) | Domain crate: module map, how a record is built, conventions |
 | [`crates/termos-store/README.md`](crates/termos-store/README.md) | Store crate: usage, module map, migrations, adding a repository |
 | [`crates/termos-vault/README.md`](crates/termos-vault/README.md) | Vault crate: key hierarchy, auth API, caller obligations |
+| [`crates/termos-app/README.md`](crates/termos-app/README.md) | App crate: module map, how an edit is saved, tests |
+| [`BRANCHES.md`](BRANCHES.md) | How to use `main` and `experimental` |
 | [`xtask/README.md`](xtask/README.md) | The rule-coverage tool |
 | [`design/README.md`](design/README.md) | The specification: core spec, UI, DB schema, planned architecture, testing |
 | API reference | `cargo doc --workspace --no-deps --open` (every public item is documented) |
 
 ## Installing and uninstalling
 
-See [`INSTALL.md`](INSTALL.md): building from source on Fedora and Windows (what works
-today), how the finished app is meant to be installed, where it keeps its files, and how to
-remove the build, the app and its data.
+See [`INSTALL.md`](INSTALL.md): building from source on Fedora and Windows, installing and
+running `termos`, where it keeps its files, and how to remove the build, the app and its data.
 
 ## Building and testing
 
@@ -51,7 +60,8 @@ cargo build --workspace
 cargo test --workspace                          # unit, integration and doc tests
 cargo clippy --all-targets -- -D warnings       # what CI runs
 cargo fmt --all
-cargo xtask rule-coverage                       # which spec rules have tests
+cargo xtask rule-coverage --strict              # every spec rule has a test (CI gate)
+cargo deny check                                # licences and advisories (CI)
 cargo doc --workspace --no-deps --open          # API docs
 ```
 

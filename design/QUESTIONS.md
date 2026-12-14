@@ -18,6 +18,10 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 
 ## Open
 
+_None._
+
+## Answered
+
 ### Q-010 — Which known problems to fix, and in what order
 - **Raised by:** Claude, 2026-12-12
 - **Docs:** [`PROBLEMS.md`](PROBLEMS.md) (P-01 … P-14); 03-architecture.md §1, §3, §4, §10; 04-testing.md §9, §11
@@ -25,8 +29,7 @@ When answered, move the entry to **Answered**, add `- **Answer:** … (<who>, <d
 - **Options:** A) fix the high/medium ones now (P-01 … P-04, P-08) and update the design docs for P-12 … P-14, defer the rest; B) fix everything now; C) accept the current behaviour and only update the docs.
 - **Suggested default:** A. Nothing has been changed yet; the code works as documented in `docs/`.
 - **Blocking:** no
-
-## Answered
+- **Answer:** A, extended: P-01 … P-10 and P-12 … P-14 fixed or accepted, P-11 deferred with a recorded decision; details in [`PROBLEMS.md`](PROBLEMS.md) → Resolved. P-01 is fixed in the app's account service (`termos-app/src/account.rs`), which saves the account record after every attempt, success or failure. (owner delegated to Claude, 2026-12-14)
 
 ### Q-006 — Opening balance of a debt account
 - **Raised by:** Claude (finance module), 2026-12-11

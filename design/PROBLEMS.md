@@ -11,27 +11,13 @@ When a problem is fixed or accepted, move it to **Resolved** with a one-line not
 
 ## Open
 
-### Code and API
-
-| ID | Severity | Problem | Where | Suggested fix |
-|---|---|---|---|---|
-| P-01 | high | Vault flows change `AuthConfig` even when they fail (failure counter, `locked_until`, used TOTP step, used recovery code). If a caller saves only on success, lockout (**AU3**) and single use (**AU2**, **AU6**) stop working. Nothing in the API forces the save. | `termos-vault/src/auth.rs` (`unlock`, `attempt`, `check_code`) | Return the updated record alongside the result (e.g. `(AuthConfig, DomainResult<T>)`), or add a store-level `unlock` that always saves before returning. |
-
-### CI and tests
-
-| ID | Severity | Problem | Where | Suggested fix |
-|---|---|---|---|---|
-| P-11 | low | There is no `termos-testkit` crate (`03-architecture.md` §1, `04-testing.md` §12). Test helpers are copied per file (`s()`, `dt()`, store setup). | `crates/*/tests` | Create the testkit when the UI work starts, or record the decision not to. |
-
-### Design docs out of date with the code
-
-| ID | Severity | Problem | Where | Suggested fix |
-|---|---|---|---|---|
+_None._ New problems go here as `| ID | Severity | Problem | Where | Suggested fix |` rows.
 
 ## Resolved
 
 | ID | Problem | Resolution (2026-12-14) |
 |---|---|---|
+| P-01 | Vault flows change `AuthConfig` even when they fail (failure counter, `locked_until`, used TOTP step, used recovery code); a caller that saves only on success breaks lockout (AU3) and single use (AU2, AU6). | Fixed in the app layer: `termos_app::account::Account` runs every vault flow in one write transaction and saves the record (`<action>` or `<action>_failed`) before returning, success or failure. The UI only uses `Account`. Test `failed_unlock_is_saved`. |
 | P-02 | `TzName::from_tz` stores `"UTC"` for a time zone without an IANA name (a fixed offset). A clock with a fixed-offset zone would silently give every new record a UTC zone, and due times would resolve to the wrong instant. | Fixed: `TzName::from_tz` stores a nameless zone as its offset (`+05:30`) and `TzName::parse`/`tz()` accept it; test `fixed_offset_zones_keep_their_offset`. |
 | P-03 | The generic `WriteTx::create` / `WriteTx::save` skip a module's cross-record rules (L4, T7, FA4, AG5, JP3, …). Calling them on a Task or FinanceTransaction instead of `create_task` / `save_transaction` bypasses those rules; only DB constraints remain. | Fixed: `Repo::TYPED_API` names the typed methods; the generic `WriteTx::create`/`save` refuse those types (internal code uses `create_raw`/`save_raw`); test `generic_create_and_save_refuse_types_with_module_rules`. Added `save_run` for checklist runs. |
 | P-04 | `AnyX::from_data` for College (sessions, assignments, requirements), Career and Inventory don't re-check that the status matches its timestamps; Checklists only checks CR1. Tasks, Events, Finance transactions and Subscriptions do. A corrupt row is wrapped in the wrong typestate. | Fixed: `from_data` re-validates (College macro, Lent items, Checklist runs CR1–CR3) or checks the status log (Career JP4/JA3/JA5) and returns `DomainResult`; test `from_data_rejects_status_timestamp_mismatch`. |
@@ -44,3 +30,4 @@ When a problem is fixed or accepted, move it to **Resolved** with a one-line not
 | P-12 | Migrations live in `crates/termos-store/migrations/`, not a root `migrations/`, and use `sqlx::migrate!` rather than an in-house runner (Q-004's suggested default; Q-004 is still open). | Fixed: Q-004 answered (sqlx migrator); `03-architecture.md` §1 and `02-db-schema.md` §5 describe the real layout. |
 | P-13 | `03-architecture.md` §3 describes a `&dyn RuleContext` passed to core methods, domain methods returning `(value, Vec<Change>)`, and `DomainError::NotFound(Id)`. The code instead uses small lookup traits (`TaskLookup`, `TaskGraph`) plus store-side checks, computes the change-log diff in the store from `before`/`after`, and has `DomainError::Invalid` (not-found is `StoreError::NotFound`). | Fixed: `03-architecture.md` §3 describes lookup traits + store-side checks, store-computed diffs and the real `DomainError`. |
 | P-14 | `03-architecture.md` §4 says the reference map is generated at build time and checked by a test against `PRAGMA foreign_key_list`. The code reads it from the pragma at runtime when the store opens, so there's nothing to compare. | Fixed: `03-architecture.md` §4 says the reference map is read from `PRAGMA foreign_key_list` at open. |
+| P-11 | There is no `termos-testkit` crate; test helpers are copied per file. | Deferred (decision D13 in `docs/decisions.md`): helpers stay per crate (`termos-store/tests/common`, the app's test harness) until a second crate needs the same builders; the testkit is created then. `03-architecture.md` §1 marks it as deferred. |

@@ -48,6 +48,7 @@ pub mod inventory;
 pub mod lifecycle;
 pub mod nutrition;
 pub mod primitives;
+pub mod queries;
 pub mod recurrence;
 pub mod repo;
 pub mod settings;

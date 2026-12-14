@@ -49,13 +49,14 @@ let t = TaskData::get(&mut store.read().await?, id).await?;
 | [`settings`](src/settings.rs) | `bootstrap` (first run), settings, modes (`activate_mode`, MD1), UI state (not logged) |
 | [`auth`](src/auth.rs) | `load_auth`, `create_auth`, `save_auth`; `AuthConfig` is stored column by column because its secret fields serialise as `<redacted>` |
 | [`recurrence`](src/recurrence.rs) | Series storage and generation: `create_series`, `generate_series`, `generate_all`, `skip_occurrence`, `unskip_occurrence`, `stop_series`, `trash_series`, `edit_future`, `detach_task` |
+| [`queries`](src/queries.rs) | List queries for the UI: `task_ids`/`event_ids` per sub-view, `wiki_ids`, the cross-module `trash_items`, `stats` for `termos doctor` |
 
 Repositories live in the module of their record, as `impl Repo for X`. The cross-record
 operations are methods on `WriteTx` in the same module, so `WriteTx` has methods from every module.
 
 ## Migrations
 
-`migrations/0001_foundation.sql` … `0014_recurrence.sql`, embedded with `sqlx::migrate!` and
+`migrations/0001_foundation.sql` … `0017_feeds.sql`, embedded with `sqlx::migrate!` and
 applied by `Store::open`. Conventions (from `design/02-db-schema.md`):
 
 - Every record table starts with the `META` columns and is `STRICT`.

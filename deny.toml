@@ -20,6 +20,9 @@ allow = [
   "CC0-1.0",
 ]
 confidence-threshold = 0.9
+# MPL-2.0 is file-level copyleft: using the crate unmodified is fine for an MIT project.
+# Allowed only for this crate (pulled in by `directories` → `dirs-sys`).
+exceptions = [{ crate = "option-ext", allow = ["MPL-2.0"] }]
 
 [bans]
 multiple-versions = "allow"

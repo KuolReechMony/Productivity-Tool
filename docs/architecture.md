@@ -19,36 +19,44 @@ The API reference is generated from the code comments: `cargo doc --workspace --
 
 ## 1. What exists today
 
-TermOS is a keyboard-driven terminal productivity app. The design has nine crates; the
-**domain, storage and security layers** are built, and there is no user interface or
-binary yet.
+TermOS is a keyboard-driven terminal productivity app. **v0 runs**: the domain, storage and
+security layers are complete, and the `termos` binary has a terminal UI for the first
+modules.
 
 | Crate | Status | Role |
 |---|---|---|
-| `termos-core` | built | Domain model: verified types, records, typestates, every single-record rule, recurrence maths. No I/O. |
-| `termos-store` | built | SQLite persistence: migrations, repositories, cross-record rules, change log, lifecycle (archive/trash/purge), series generation. |
+| `termos-core` | built | Domain model: verified types, records, typestates, every single-record rule, recurrence maths, analytics reports. No I/O. |
+| `termos-store` | built | SQLite persistence: migrations, repositories, cross-record rules, change log, lifecycle (archive/trash/purge), series generation, list queries for the UI. |
 | `termos-vault` | built | Password/TOTP login, key hierarchy, secret encryption, recovery codes and recovery key. |
+| `termos-app` | **v0** | The `termos` binary: paths and `config.toml`, system clock, input parsing, the account service (P-01), `doctor`/`backup`, and the TUI (`src/tui/`). See its [README](../crates/termos-app/README.md). |
 | `xtask` | built | Developer tasks (`cargo xtask rule-coverage`). |
-| `termos-tui`, `termos-app`, `termos-analytics`, `termos-integrations`, `termos-feeds`, `termos-testkit` | **not started** | UI, binary, DuckDB analytics, HTTP providers, feeds, shared test fixtures. |
+| `termos-analytics`, `termos-integrations`, `termos-feeds`, `termos-testkit` | not split out | DuckDB export, HTTP clients and feed sync need the background worker; the testkit is deferred (D17). |
 
-Modules implemented end to end (core + store + tests): primitives (Location, Tag, Contact,
+Modules implemented in core + store with tests: primitives (Location, Tag, Contact,
 Resource), Tasks, Events, Finance, Nutrition, Wikis, Checklists, Inventory, Settings & Modes,
-Auth, Career, College, Recurrence (Task and Event series only).
+Auth, Career, College, Recurrence (all targets), Integrations (records and secrets), Feeds
+(records and list rules), Analytics (in-memory reports). `cargo xtask rule-coverage --strict`
+passes: every spec rule has a test.
 
-Not implemented yet: Integrations, Feeds (weather, soccer, F1, films), Analytics, recurring
-transactions/budgets/checklist runs/course sessions, `UserProfile`, backups, config file,
-logging. `cargo xtask rule-coverage` lists 32 spec rules without tests, almost all from
-those unbuilt modules (plus **SE6**/**SE7**, which belong to the unbuilt series targets).
+**In the v0 UI:** first-run setup with the recovery key, login, password reset with the
+recovery key or a recovery code, `:passwd`, auto-lock; Tasks (create, edit, start, wait,
+resume, complete, cancel, review, reopen), Events (create, edit/reschedule, attended,
+cancel, reinstate), Wikis (Markdown notes in `$EDITOR`), Account (profile, modes, trash with
+restore and purge); search, trash undo, relative line numbers, help.
+
+**Not in the UI yet:** Finance, Career, College, Nutrition, Checklists, Inventory, Feeds
+screens; Today sub-views, calendar/time pickers, sort and filter menus, archive; tags/locations/dependencies pickers; series editing; two-factor enrolment;
+integrations; DuckDB analytics; logging; themes.
 
 ### Where the build differs from `design/03-architecture.md`
 
 | Design says | Code does | Why it matters |
 |---|---|---|
-| `migrations/` at the repo root | `crates/termos-store/migrations/` | The migrations are embedded with `sqlx::migrate!` relative to the store crate. |
-| In-house migration runner (Q-004 suggested default) | `sqlx::migrate!` | Simpler; Q-004 is still listed as open. |
-| `termos-testkit` crate with builders | Each test file has small helpers; store tests share `crates/termos-store/tests/common/mod.rs` | Duplicate helpers across test files. |
-| CI runs `cargo nextest`, `cargo deny`, coverage | CI runs `cargo fmt`, `cargo clippy`, `cargo test`, `cargo doc`, and `cargo xtask rule-coverage` without `--strict` | Missing rule coverage does **not** fail CI today; no licence/advisory checks. |
+| `termos-testkit` crate with builders | Store tests share `crates/termos-store/tests/common/mod.rs`; the app has its own harness | Deferred by decision D17. |
+| Separate `termos-tui` crate, background worker | The TUI is `termos-app/src/tui`; store calls block on a current-thread runtime | Decision D18. |
+| CI runs `cargo nextest`, `cargo deny`, coverage | CI runs `cargo fmt`, `cargo clippy`, `cargo test`, `cargo doc`, `cargo xtask rule-coverage --strict`, `cargo deny` and `cargo llvm-cov` (summary only) | `cargo test` instead of nextest (P-10); coverage is reported, not gated. |
 | `termos-vault` depends on keychain, HTTP… | Only crypto and auth | Those parts belong to the unbuilt crates. |
+| `termos doctor` checks terminal, DuckDB, integrations | v0 checks paths, `integrity_check`, `foreign_key_check`, migrations and record counts | The rest arrives with those features. |
 
 ---
 
@@ -291,8 +299,10 @@ recovery code / 24-word recovery key ──Argon2id──► wraps a copy of the
   and `KdfParams::INSECURE_FOR_TESTS` in tests.
 - The database also uses `PRAGMA secure_delete = ON`, so deleted rows are overwritten.
 
-Not built yet: credentials for integrations, keychain storage, auto-lock timer, and
-whole-database encryption (Q-003, open).
+The app's `Account` service (`termos-app/src/account.rs`) is the only caller of the vault
+flows and saves the record after every attempt (P-01). The auto-lock timer is in the TUI
+run loop (`[security] auto_lock_after`). Not built yet: keychain storage, and whole-database
+encryption (Q-003: rely on disk encryption).
 
 ---
 

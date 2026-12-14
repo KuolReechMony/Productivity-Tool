@@ -1,10 +1,10 @@
 # Installing and uninstalling TermOS
 
-> **Status (2026-12-14):** there is no `termos` program to run yet. The domain model, the
-> SQLite store and the security layer are libraries with tests; the terminal UI and the
-> binary (`termos-app`) are not built. So today, "installing" means building and testing
-> the code from source (part 1). Part 2 describes how the finished app is meant to be
-> installed and removed, so it can be checked against the design as that work lands.
+> **Status (2026-12-14): v0.** The `termos` program runs: first-run setup, login and
+> recovery, **Tasks, Events, Wikis** and **Account** (profile, modes, trash, password
+> change), plus `termos doctor` and `termos backup`. The other modules have their data model
+> and rules but no screens yet. There are no release packages yet, so you install from source
+> (part 1 builds it, part 2 installs and runs it).
 
 ## Part 1 — Building from source (works today)
 
@@ -30,6 +30,7 @@ git clone https://github.com/KuolReechMony/Tool.git termos
 cd termos
 cargo build --workspace
 cargo test --workspace              # unit, integration and doc tests (a few minutes the first time)
+cargo run --release -p termos-app   # try the app without installing it
 ```
 
 The repository is private: cloning needs a GitHub account with access, signed in through
@@ -48,6 +49,7 @@ git clone https://github.com/KuolReechMony/Tool.git termos
 cd termos
 cargo build --workspace
 cargo test --workspace
+cargo run --release -p termos-app
 ```
 
 ### Checking the build
@@ -68,7 +70,9 @@ Everything stays inside the clone and your Rust installation:
   crates, shared with any other Rust project.
 - Tests create their databases in the system temp folder and delete them when they finish.
 
-Nothing is written to the app's data or config folders, and no keychain entries are made.
+The build and tests write nothing to the app's data or config folders, and no keychain
+entries are made. (`cargo run -p termos-app` *does* use the real data folder; add
+`-- --data-dir /tmp/termos-try` to keep a trial run separate.)
 
 ### Uninstalling the source build
 
@@ -89,54 +93,80 @@ sudo dnf remove rustup gcc      # Fedora: only if nothing else needs them
 Windows: `rustup self uninstall`, then remove *Rustup*, *Visual Studio Build Tools* and *Git*
 in **Settings → Apps** if nothing else needs them.
 
-## Part 2 — Installing the app (planned, not available yet)
-
-This follows `design/03-architecture.md` §7–§10. Commands and paths here become real when the
-`termos-app` binary and release packaging exist; until then, they describe the target.
+## Part 2 — Installing and running the app
 
 ### Install
 
 | Method | Command |
 |---|---|
-| From source | `cargo install --path crates/termos-app --locked` (puts `termos` in `~/.cargo/bin`) |
-| Fedora package | `sudo dnf install ./termos-<version>.x86_64.rpm` (from the GitHub release) |
-| Linux tarball | unpack `termos-<version>-x86_64-linux.tar.gz` and put `termos` on your `PATH` (e.g. `~/.local/bin`) |
-| Windows | unzip `termos-<version>-x86_64-windows.zip` and put `termos.exe` on your `PATH` |
+| From source (works today) | `cargo install --path crates/termos-app --locked` (puts `termos` in `~/.cargo/bin`, Windows `%USERPROFILE%\.cargo\bin`) |
+| Fedora package | planned: `sudo dnf install ./termos-<version>.x86_64.rpm` |
+| Linux tarball / Windows zip | planned: put `termos` / `termos.exe` on your `PATH` |
 
-First run: `termos` asks for a username and password, then shows the **24-word recovery
-key once**. Write it down: it is one of the two ways back in if the password is forgotten
-(the other is a recovery code, once two-factor is on). `termos doctor` checks the terminal,
-the database and integrations.
+### First run
+
+```sh
+termos                 # creates your account, then opens the app
+termos doctor          # where files live, database integrity, record counts
+termos backup          # snapshot of the database into the backups folder
+termos --help
+```
+
+1. Choose a username and a password (8+ characters).
+2. The **24-word recovery key is shown once**. Write it down: if you forget the password,
+   press `Tab` on the login screen and enter it to set a new password. (Recovery codes are
+   the second way back in once two-factor is on; enabling two-factor has no screen in v0.)
+3. Press `?` for keys, `:q` to quit, `L` to lock.
+
+Quick tour: `gt` Tasks, `ge` Events, `gw` Wikis, `ga` Account; `n` new, `e` edit, `Enter`
+details, `]`/`[` sub-views, `/` search, `d` trash (`u` undoes for 30 s). In an edit form:
+`j`/`k` choose a field, `Enter` type a value (dates like `tomorrow 9`, `fri 17:00`, `+2h`,
+`2026-12-22 17:00`), `E` opens `$EDITOR` for long text, `w` saves, `q` discards.
 
 Recommended on Linux: keep your home folder on an encrypted disk (LUKS). The app encrypts
-API keys, tokens and passwords itself, but task titles, finances and other records in the
-database are not encrypted (decision Q-003).
+API keys, tokens and passwords itself, but task titles and other records in the database are
+not encrypted (decision Q-003).
+
+### Configuration (optional)
+
+`config.toml` in the config folder below; every key is optional:
+
+```toml
+[ui]
+line_numbers = "relative"   # relative | absolute | off
+editor = ""                 # default: $VISUAL, $EDITOR, nvim, then vi (notepad on Windows)
+
+[security]
+auto_lock_after = "15m"     # "0" = never
+
+[data]
+dir = ""                    # move the data folder
+backups_keep = 14           # termos backup keeps this many snapshots
+```
+
+The data folder is chosen in this order: `--data-dir DIR`, then `TERMOS_DATA_DIR`, then
+`[data] dir`, then the default below.
 
 ### Where the app keeps its files
 
 | What | Linux | Windows |
 |---|---|---|
-| Database, analytics file, backups | `~/.local/share/termos/` (`$XDG_DATA_HOME/termos`) | `%APPDATA%\termos\` |
-| Config (`config.toml`) | `~/.config/termos/` (`$XDG_CONFIG_HOME/termos`) | `%APPDATA%\termos\` |
-| Logs | `~/.local/state/termos/logs/` (`$XDG_STATE_HOME/termos`) | `%APPDATA%\termos\` |
+| Database (`termos.db`) and `backups/` | `~/.local/share/termos/` (`$XDG_DATA_HOME/termos`) | `%APPDATA%\termos\data\` |
+| Config (`config.toml`) | `~/.config/termos/` (`$XDG_CONFIG_HOME/termos`) | `%APPDATA%\termos\config\` |
+| `$EDITOR` scratch files (deleted after use) | `$XDG_RUNTIME_DIR/termos/` | `%TEMP%\termos\` |
 
-The design fixes the Windows config path only; the Windows data and log folders above are the
-expected default and will be confirmed when the binary exists (`termos doctor` prints them).
-`[data] dir` in `config.toml` can move the data folder; check there first if you changed it.
+`termos doctor` prints the exact paths on your machine.
 
 ### Uninstall
 
-1. **Keep a copy if you might want the data later:** `termos backup` (a snapshot in the
-   backups folder) or `termos export --format json <module>`. Copy it somewhere outside the
-   data folder.
-2. **Remove the program:**
-   - from source: `cargo uninstall termos`
-   - Fedora package: `sudo dnf remove termos`
-   - tarball / zip: delete the `termos` binary you put on your `PATH`
+1. **Keep a copy if you might want the data later:** `termos backup`, then copy the newest
+   file from the backups folder somewhere outside the data folder.
+2. **Remove the program:** `cargo uninstall termos-app` (or delete the binary you put on
+   your `PATH`).
 3. **Remove your data** (permanent; stored secrets cannot be recovered afterwards):
 
    ```sh
-   rm -rf ~/.local/share/termos ~/.config/termos ~/.local/state/termos
+   rm -rf ~/.local/share/termos ~/.config/termos
    ```
 
    Windows (PowerShell):
@@ -145,8 +175,7 @@ expected default and will be confirmed when the binary exists (`termos doctor` p
    Remove-Item -Recurse -Force "$env:APPDATA\termos"
    ```
 
-4. **Keychain:** off by default (`use_keychain = false`). If you turned it on, also delete the
-   `termos` entry in *Passwords and Keys* (Seahorse) on Linux or *Credential Manager* on Windows.
+4. **Keychain:** not used in v0 (`use_keychain` is reserved for later).
 
 Removing the program alone leaves your data in place, so reinstalling picks up where you
 left off.

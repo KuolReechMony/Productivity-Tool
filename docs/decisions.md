@@ -137,6 +137,9 @@ the result or an error.
 cheap `KdfParams::INSECURE_FOR_TESTS`.
 *Cost.* **Callers must save `AuthConfig` even when a flow fails**, or the failure counter,
 lockout (**AU3**) and used TOTP step / recovery code (**AU2**, **AU6**) are lost.
+*Mitigation (P-01).* The app never calls the vault directly: `termos_app::account::Account`
+wraps each flow in one write transaction and saves the record (`unlock`, `unlock_failed`, …)
+before returning, success or failure.
 
 ## D14. Balances are derived, not stored
 **Decision.** An account's balance is the sum of the effects of its Live, Completed
@@ -161,28 +164,50 @@ opening balance of a debt account is recorded as an Expense while Q-006 is open.
 
 ---
 
-## Open questions affecting the code
-From [`design/QUESTIONS.md`](../design/QUESTIONS.md):
+## D17. No `termos-testkit` crate yet (P-11)
+**Decision.** Test helpers stay with the crate that uses them: `termos-store/tests/common`
+for the store, a small harness at the top of `termos-app/tests/app.rs` for the UI flows.
+*Why.* Each crate's tests need different setup (in-memory records, a temp store, a whole
+app); a shared crate now would be mostly re-exports.
+*Cost.* A few helpers (`s()`, `dt()`) are repeated. Create `termos-testkit` when a second
+crate needs the same record builders.
 
-| Question | What the code does now | Where |
+## D18. v0 UI lives in `termos-app`, talks to the store synchronously
+**Decision.** The TUI is a module of `termos-app` (`src/tui/`) rather than a separate
+`termos-tui` crate, and it calls the async store through `data::Db`, a facade that blocks on
+a current-thread tokio runtime.
+*Why.* Local SQLite calls take well under the 16 ms frame budget, so a background worker
+adds complexity without visible benefit in v0. Keeping the state machine (`tui::app::App`)
+free of terminal I/O makes every flow testable with a fake clock and a temp database.
+*Cost.* Long-running work (feeds, integrations) will need the planned background worker
+(`03-architecture.md` §5) before it can be added to the UI.
+
+---
+
+## Answered questions and where the code applies them
+All questions in [`design/QUESTIONS.md`](../design/QUESTIONS.md) are answered (none open):
+
+| Question | What the code does | Where |
 |---|---|---|
-| Q-001 Feeds: domestic leagues of Europe-list clubs | Nothing yet (Feeds not built) | — |
-| Q-002 Productivity baseline when a task starts after its due date | Nothing yet (analytics not built) | — |
-| Q-003 Whole-database encryption | Not encrypted; relies on OS disk encryption | — |
-| Q-004 Migration tool | `sqlx::migrate!` (differs from the suggested in-house runner) | `termos-store/src/store.rs` |
+| Q-001 Feeds: domestic leagues of Europe-list clubs | Europe list adds `BothListTeams` domestic league and cup matches, plus cup finals | `termos-core/src/feeds.rs` |
+| Q-002 Task started after its due date | Still a miss in `completion_rate`; separate late-completion report | `termos-core/src/analytics.rs` (`lateness_report`) |
+| Q-003 Whole-database encryption | Not encrypted; relies on OS disk encryption (LUKS/BitLocker) | — |
+| Q-004 Migration tool | `sqlx::migrate!` | `termos-store/src/store.rs` |
 | Q-005 Keychain vs password | Password-derived KEK; no keychain | `termos-vault` |
-| Q-006 Opening balance of a debt account | An Expense out of the debt account (`// QUESTION(Q-006)`) | `FinanceAccount::try_record_opening_balance` |
+| Q-006 Opening balance of a debt account | An Expense out of the debt account | `FinanceAccount::try_record_opening_balance` |
+| Q-007 Recovery codes and the recovery key | Password reset with a recovery code or the 24-word key; new codes need login + authenticator | `termos-vault/src/auth.rs`, `termos-app/src/account.rs` |
+| Q-008 Skipping future dates | SE4 accepts future skip dates | `termos-store/src/recurrence.rs` |
+| Q-009 Late generation | Generated at start-up (after unlock) and shown as overdue | `termos-app` calls `generate_all` after unlock |
+| Q-010 Known problems | Fixed, accepted or deferred: see [`design/PROBLEMS.md`](../design/PROBLEMS.md) | — |
 
-## Sharp edges found while documenting
-These aren't necessarily bugs, but they're easy to trip over. The full list, with severities and
-suggested fixes, is [`design/PROBLEMS.md`](../design/PROBLEMS.md) (decision pending in Q-010):
+## Sharp edges
+Easy to trip over, though not bugs:
 
-- **Rule coverage doesn't gate CI.** CI runs `cargo xtask rule-coverage` without `--strict`
-  (32 of 179 rules have no test, mostly in unbuilt modules). Add `--strict --only <prefixes>`
-  for the built modules if you want it enforced.
-- **`TzName::from_tz` falls back to `"UTC"`** for zones without an IANA name (D8).
-- **`Ref::new` doesn't check anything.** The target's type and existence are guaranteed by
-  FKs and **L4** in the store, not by the constructor.
-- **Some `Any*::from_data` don't re-check status consistency** (College, Career, Inventory,
-  Checklists only check CR1). They rely on the checks run at every change and on the DB CHECKs.
-- **Generic `WriteTx::create` / `save` skip module rules** (D4). Prefer the typed methods.
+- **`Ref::new` doesn't check anything** (P-05, accepted). The target's type and existence are
+  guaranteed by FKs and **L4** in the store, not by the constructor.
+- **Generic `WriteTx::create` / `save` refuse types with module rules** (P-03). Use the typed
+  method the error names (`create_task`, `save_transaction`, …).
+- **Never call `Vault` flows directly from UI code**; go through `termos_app::account::Account`
+  so failures are saved (P-01, D13).
+- **`UNIQUE_COLS` is process-wide** (P-06, accepted): fine while every store in a process has
+  the same schema.

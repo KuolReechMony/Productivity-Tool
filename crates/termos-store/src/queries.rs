@@ -1,0 +1,156 @@
+//! List queries for the UI: ids in display order (records are then loaded with `Repo::get`),
+//! plus the cross-module trash list.
+
+use sqlx::SqliteConnection;
+use termos_core::Id;
+use termos_core::time::{DateTime, fmt_datetime};
+
+use crate::error::StoreResult;
+
+/// Task sub-views (`design/01-ui.md` §10.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskView {
+    /// Todo, InProgress, Waiting — by due date.
+    Open,
+    /// Done, most recent first.
+    Done,
+    /// Cancelled, most recent first.
+    Cancelled,
+    /// Everything not trashed, by due date.
+    All,
+}
+
+/// Event sub-views (`design/01-ui.md` §10.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventView {
+    /// Planned and not yet ended, soonest first.
+    Upcoming,
+    /// Planned and ended, most recent first.
+    Past,
+    /// Cancelled, most recent first.
+    Cancelled,
+}
+
+fn ids(v: Vec<uuid::Uuid>) -> Vec<Id> {
+    v.into_iter().map(Id).collect()
+}
+
+/// Live (not archived, not trashed) task ids of a sub-view.
+pub async fn task_ids(conn: &mut SqliteConnection, view: TaskView) -> StoreResult<Vec<Id>> {
+    let v = match view {
+        TaskView::Open => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM tasks WHERE trashed_at IS NULL AND archived_at IS NULL
+                 AND status IN ('Todo', 'InProgress', 'Waiting') ORDER BY due_date, created_at"#
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+        TaskView::Done => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM tasks WHERE trashed_at IS NULL AND archived_at IS NULL AND status = 'Done'
+               ORDER BY completed_at DESC"#
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+        TaskView::Cancelled => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM tasks WHERE trashed_at IS NULL AND archived_at IS NULL AND status = 'Cancelled'
+               ORDER BY cancelled_at DESC"#
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+        TaskView::All => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM tasks WHERE trashed_at IS NULL AND archived_at IS NULL ORDER BY due_date, created_at"#
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+    };
+    Ok(ids(v))
+}
+
+/// Live event ids of a sub-view; `now` is the local date-time the events are compared with.
+pub async fn event_ids(conn: &mut SqliteConnection, view: EventView, now: DateTime) -> StoreResult<Vec<Id>> {
+    let n = fmt_datetime(now);
+    let v = match view {
+        EventView::Upcoming => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM events WHERE trashed_at IS NULL AND archived_at IS NULL AND status = 'Planned'
+                 AND "end" >= ? ORDER BY start"#,
+            n
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+        EventView::Past => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM events WHERE trashed_at IS NULL AND archived_at IS NULL AND status = 'Planned'
+                 AND "end" < ? ORDER BY start DESC"#,
+            n
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+        EventView::Cancelled => sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM events WHERE trashed_at IS NULL AND archived_at IS NULL AND status = 'Cancelled'
+               ORDER BY start DESC"#
+        )
+        .fetch_all(&mut *conn)
+        .await?,
+    };
+    Ok(ids(v))
+}
+
+/// Live wiki ids, by title.
+pub async fn wiki_ids(conn: &mut SqliteConnection) -> StoreResult<Vec<Id>> {
+    Ok(ids(sqlx::query_scalar!(
+        r#"SELECT id as "id: uuid::Uuid" FROM wikis WHERE trashed_at IS NULL AND archived_at IS NULL ORDER BY lower(title)"#
+    )
+    .fetch_all(&mut *conn)
+    .await?))
+}
+
+/// One row of the cross-module trash list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashItem {
+    /// `Task`, `Event` or `Wiki`.
+    pub record_type: &'static str,
+    /// Record id.
+    pub id: Id,
+    /// Title.
+    pub title: String,
+    /// When it was trashed (µs since the epoch).
+    pub trashed_at: i64,
+}
+
+/// Trashed tasks, events and wikis, most recently trashed first.
+pub async fn trash_items(conn: &mut SqliteConnection) -> StoreResult<Vec<TrashItem>> {
+    let mut out = vec![];
+    for r in sqlx::query!(
+        r#"SELECT id as "id: uuid::Uuid", title, trashed_at as "t!" FROM tasks WHERE trashed_at IS NOT NULL"#
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        out.push(TrashItem { record_type: "Task", id: Id(r.id), title: r.title, trashed_at: r.t });
+    }
+    for r in sqlx::query!(
+        r#"SELECT id as "id: uuid::Uuid", title, trashed_at as "t!" FROM events WHERE trashed_at IS NOT NULL"#
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        out.push(TrashItem { record_type: "Event", id: Id(r.id), title: r.title, trashed_at: r.t });
+    }
+    for r in sqlx::query!(
+        r#"SELECT id as "id: uuid::Uuid", title, trashed_at as "t!" FROM wikis WHERE trashed_at IS NOT NULL"#
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        out.push(TrashItem { record_type: "Wiki", id: Id(r.id), title: r.title, trashed_at: r.t });
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.trashed_at));
+    Ok(out)
+}
+
+/// Record counts for `termos doctor`.
+pub async fn stats(conn: &mut SqliteConnection) -> StoreResult<Vec<(&'static str, i64)>> {
+    let tasks = sqlx::query_scalar!("SELECT count(*) FROM tasks").fetch_one(&mut *conn).await?;
+    let events = sqlx::query_scalar!("SELECT count(*) FROM events").fetch_one(&mut *conn).await?;
+    let wikis = sqlx::query_scalar!("SELECT count(*) FROM wikis").fetch_one(&mut *conn).await?;
+    let changes = sqlx::query_scalar!("SELECT count(*) FROM change_log").fetch_one(&mut *conn).await?;
+    Ok(vec![("tasks", tasks), ("events", events), ("wikis", wikis), ("change log rows", changes)])
+}

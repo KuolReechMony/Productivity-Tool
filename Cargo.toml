@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/termos-core", "crates/termos-store", "crates/termos-vault", "xtask"]
+members = ["crates/termos-core", "crates/termos-store", "crates/termos-vault", "crates/termos-app", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -23,6 +23,7 @@ sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runti
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 termos-core = { path = "crates/termos-core" }
 termos-vault = { path = "crates/termos-vault" }
+termos-store = { path = "crates/termos-store" }
 
 
 [profile.dev.package.sqlx-macros]
