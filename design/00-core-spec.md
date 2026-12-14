@@ -333,10 +333,25 @@ fn completion_rate(q: &CompletionQuery) -> CompletionReport;   // a value is Non
   - Only tasks trashed while in a **significant stage** (Todo, InProgress, Waiting) are added in the "including" variant. Trashing open work is a real signal (silently dropped work), and it counts as a **miss**.
   - Tasks trashed after reaching Done or Cancelled are housekeeping. Their outcome was already final, so they are treated exactly like Live tasks in both variants.
   - The stage at trash time comes from the change log (the `trash` entry's `before.status`).
-- **Ratio:** `r = (completed_at − base) / (due_at − base)`. If `due_at <= base`, any completion counts as a miss.
+- **Ratio:** `r = (completed_at − base) / (due_at − base)`. If `due_at <= base` (e.g. a task only started after its due date with `Baseline::StartedAt`), any completion counts as a miss (Q-002).
 - **Hit:** `status == Done && r <= within_pct / 100`. Tasks still open after their due date are misses.
 - **Result:** `hits / population × 100`
 - Other useful queries from the same fields: average `r`, the share of tasks whose due date was moved (`due_date != original_due_date`), and throughput (Done per week).
+
+**Late completions** (how many finished tasks were late, and by how much)
+```rust
+struct LatenessQuery { window: Range<Timestamp>, due: DueRef }   // Q1 applies
+struct LatenessReport {
+    completed: u32,                 // Done tasks with due_at(due) ∈ window
+    completed_late: u32,            // of those, completed_at > due_at
+    share_late: Option<Percent>,    // None when nothing was completed
+    started_after_due: u32,         // late ones only started after their due date
+    mean_late, median_late, p90_late, max_late: Option<Duration>,  // completed_at − due_at, late ones only
+    buckets: LateBuckets,           // < 1 day, 1–3 days, 3–7 days, 1–4 weeks, > 4 weeks
+}
+fn lateness_report(q: &LatenessQuery) -> LatenessReport;
+```
+- A late completion is still a miss in `completion_rate`; this report says how late. Tasks trashed after reaching Done count like Live ones; open and cancelled work is not part of it.
 
 ---
 
@@ -471,7 +486,8 @@ impl FinanceAccount {
     fn try_new(institute_id, account_type, title, description, last4, currency,
                interest_rate, review_date, resources, tags) -> Result<Self, Error>;
     fn try_record_opening_balance(self, money: Money, on: DateTime) -> Result<(Self, FinanceTransaction<Completed>), Error>;
-        // creates an Income transaction (a Transfer for Loan/CreditCard debt) and appends its id
+        // creates an Income into the account, or for Loan/CreditCard debt an Expense out of it (the
+        // balance shows the amount owed as negative), and appends its id (Q-006)
     fn try_add_opening_transaction(self, Ref<FinanceTransaction>) -> Result<Self, Error>; // FA3–FA5
     fn try_update(self, title, description, last4, interest_rate) -> Result<Self, Error>;
     fn try_set_review_date(self, Date) -> Result<Self, Error>;
@@ -1274,7 +1290,8 @@ struct Credential<S: CredentialState> {
     label: NonEmptyString,                 // e.g. "personal PAT, read-only"
     kind: CredentialKind,                  // non-secret parts, readable
     secret: EncryptedSecret,               // key / token / password / refresh token / AWS secret
-    fingerprint: NonEmptyString,           // last 4 characters, for recognising it in lists
+    fingerprint: NonEmptyString,           // "…" + last 4 characters (fewer for secrets under 12 chars), for recognising it in lists
+    is_default: bool,                      // CD3: the Active credential calls use; the first one added becomes it
     status: CredentialStatus,
     expires_at: Option<Timestamp>,         // provider-side expiry, if known
     rotated_at: Option<Timestamp>,
@@ -1291,15 +1308,14 @@ struct EncryptedSecret {                   // stored as BLOB columns
 ```
 **Encryption at rest**
 - Each secret is encrypted with **XChaCha20-Poly1305**, using a random nonce per secret, under a 256-bit **data key**.
-- The data key is itself stored encrypted ("wrapped") by a **master key** held in the OS keychain: Secret Service / GNOME Keyring / KWallet on Linux, Credential Manager on Windows (via the `keyring` crate).
-- If no keychain is available, the master key comes from a passphrase via **Argon2id**, asked for at startup.
-- Rotating the master key re-wraps the data key only. Rotating the data key re-encrypts every secret and bumps `key_version`.
+- The data key is itself stored encrypted ("wrapped") by a key derived from the **login password** with Argon2id, and also by the recovery key and each recovery code (13.1, AU7). The OS keychain is an optional convenience, off by default (Q-005).
+- Changing the password re-wraps the data key only. Rotating the data key re-encrypts every secret and bumps `key_version`.
 - Decrypted values live only in memory, in `secrecy::SecretString` (zeroized on drop). They are never written to logs, the change log, DuckDB, crash reports or the clipboard (except through an explicit "copy" action that clears the clipboard after 30 s).
 
 **Constraints**
 - **CD1** `[ALWAYS]` `revoked_at.is_some() ⇔ Revoked`
 - **CD2** `[ALWAYS]` `kind` is compatible with the integration's `auth` (e.g. `AwsKeys` only with `AwsSigV4`)
-- **CD3** `[ALWAYS]` at most one **Active** credential per integration is the default; the others are kept for rotation
+- **CD3** `[ALWAYS]` at most one **Active** credential per integration is the default; the others are kept for rotation. Revoking the default promotes the newest other Active one; with none left, an integration that needs auth is disabled (IG2).
 - **CD4** `[ALWAYS]` the change log records credential actions (create, rotate, revoke, test) with the **fingerprint only**, never the secret
 - **CD5** purging a credential overwrites its ciphertext before deleting the row (`secure_delete` pragma on the credentials table)
 - **Derived:** `Active` with `expires_at <= now` shows as `Expired` until rotated
@@ -1340,7 +1356,7 @@ struct ApiCall {
     error: Option<NonEmptyString>,
 }
 ```
-- **AC1** append-only, like the change log; synced to DuckDB.
+- **AC1** append-only, like the change log; synced to DuckDB. Triggers reject UPDATE and DELETE; only the retention job (AC3) deletes, behind a guard flag. `api_calls` is not written to the change log; a credential's `last_used_at` is logged at most once a day.
 - **AC2** Request and response **bodies are not stored**, only the metadata above, so no personal data or secrets end up in the log.
 - **AC3 Retention:** raw rows are kept 90 days (configurable). Daily rollups per integration, job and endpoint (calls, errors, bytes, records_changed, p50/p95 latency) are kept forever.
 - **Rate limiting:** a local token bucket per integration enforces `quota` before the provider does. Errors back off exponentially (1 → 2 → 4 … up to 30 min).
@@ -1380,6 +1396,7 @@ struct FetchJob {
     meta: Meta,
     name: NonEmptyString,                           // matches ApiCall.job
     integration_id: Ref<Integration>,
+    module: Module,                                 // the module it feeds; paused with it (MD5)
     trigger: JobTrigger,
     enabled: bool,
     next_run_at: Option<Timestamp>,
@@ -1454,7 +1471,7 @@ struct Player { name: NonEmptyString, number: Option<u8>, position: Option<NonEm
 - **M2** `score.is_some() ⇔ status ∈ {Live, HalfTime, FullTime, Abandoned}`; `minute.is_some() ⇒ status ∈ {Live, HalfTime}`
 - **M3** `lineups.is_some() ⇒` each side has 11 starters (warning only, as data can be partial)
 - **M4** `tracked_by` is non-empty; a match no list tracks any more is dropped at the next sync
-- **Status flow** (set by the provider; the app only checks that it moves forward): `Scheduled → Live ⇄ HalfTime → FullTime`; `Scheduled → Postponed → Scheduled` (new kickoff); `Scheduled | Postponed → Cancelled`; `Live | HalfTime → Abandoned`
+- **Status flow** (set by the provider; the app only checks that it moves forward): `Scheduled → Live ⇄ HalfTime → FullTime`; `Scheduled → Postponed → Scheduled` (new kickoff); `Scheduled | Postponed → Cancelled`; `Live | HalfTime → Abandoned`. A missed live poll may jump straight from Scheduled/Postponed to any later state (e.g. FullTime from `soccer.results`).
 
 **Tracking lists (user-curated)**
 ```rust
@@ -1495,6 +1512,8 @@ struct TrackingList {
 | | FA Cup, EFL Cup, Community Shield | `BothListTeams`, plus cup finals |
 | **Europe** | **Champions League** | `AnyListTeam`: every UCL match involving at least one Europe-list team |
 | | Europa League, Conference League, UEFA Super Cup | `BothListTeams`, plus cup finals |
+| | **La Liga, Bundesliga, Serie A, Ligue 1** | `BothListTeams`: domestic league matches between two Europe-list clubs (e.g. Barcelona–Real Madrid, Bayern–Dortmund, Inter–AC Milan, Juventus–Napoli) |
+| | Copa del Rey, DFB-Pokal, Coppa Italia, Coupe de France, and their super cups (Supercopa de España, DFL-Supercup, Supercoppa Italiana, Trophée des Champions) | `BothListTeams`, plus cup finals |
 | **National** | World Cup, European Championship, Copa América, Nations League, AFCON, and their qualifiers | `BothListTeams`, plus finals |
 
 - **TL1** `[ALWAYS]` exactly one TrackingList per kind; Favourite has exactly 1 team
@@ -1503,6 +1522,7 @@ struct TrackingList {
 - **TL4** `[ALWAYS]` no duplicate teams or competitions in a list
 - **TL5** a match matched by several lists is stored **once**, with every list in `tracked_by`. The UI shows it under the highest one (Favourite > England > Europe > National).
 - **TL6** The Champions League is in scope for **both** the England and Europe lists with `AnyListTeam`. A UCL match is added when either team is on either list; Man City vs Bayern is stored once, tracked by both.
+- Domestic league and cup matches of Europe-list clubs count only between **two** Europe-list clubs; domestic cup finals are always added (Q-001). A domestic match between a Europe-list club and an England-list club cannot happen, so the lists never overlap there.
 - **TL7** `[GUARD add_team]` **Teams can be added at any time, but only after the provider confirms they exist.** The app searches the provider by name, shows matches (name, country, club or national team), and you pick one. Its provider id is stored. The add is rejected if:
   - the provider returns no team;
   - the kind is wrong for the list (a national team on a club list, or the reverse);
@@ -2087,7 +2107,7 @@ Queries live in the app as named, parameterised SQL (e.g. `completion_rate(windo
   - Default recurrence horizon is 3 months; series default to `RepeatFrom::Schedule`.
 
 - External data is a cache with a `SourceRef`; only user-curated feed records get the full lifecycle.
-- Secrets: XChaCha20-Poly1305, data key wrapped by an OS-keychain master key (Argon2id passphrase fallback); never in logs or analytics.
+- Secrets: XChaCha20-Poly1305, data key wrapped by a key derived from the login password (Argon2id), plus recovery escrows; never in logs or analytics.
 - Every external call is logged in `ApiCall` (metadata only) for usage review and as the source of truth.
 
 - Films use an unofficial IMDb-data API with an API key.

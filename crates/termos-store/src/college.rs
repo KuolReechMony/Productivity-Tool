@@ -190,7 +190,8 @@ impl Repo for CourseSessionData {
         )
         .execute(tx.conn())
         .await?;
-        ins_s_res(tx.conn(), v.meta.id, &ids(&v.resources)).await
+        ins_s_res(tx.conn(), v.meta.id, &ids(&v.resources)).await?;
+        crate::recurrence::write_session_link(tx.conn(), v.meta.id, &v.series).await
     }
     async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, _, u, a, t) = meta_cols(&v.meta);
@@ -206,7 +207,8 @@ impl Repo for CourseSessionData {
         .execute(tx.conn())
         .await?;
         del_s_res(tx.conn(), v.meta.id).await?;
-        ins_s_res(tx.conn(), v.meta.id, &ids(&v.resources)).await
+        ins_s_res(tx.conn(), v.meta.id, &ids(&v.resources)).await?;
+        crate::recurrence::write_session_link(tx.conn(), v.meta.id, &v.series).await
     }
     async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
         const T: &str = "course_sessions";
@@ -235,6 +237,7 @@ impl Repo for CourseSessionData {
             notes: md(T, r.notes)?,
             resources: refs(sel_s_res(conn, id).await?),
             cancelled_at: r.cancelled_at.map(from_micros),
+            series: crate::recurrence::read_session_link(conn, "course_sessions", id).await?,
         }))
     }
 }
@@ -263,7 +266,8 @@ impl Repo for AssignmentData {
         .execute(tx.conn())
         .await?;
         ins_a_res(tx.conn(), v.meta.id, &ids(&v.resources)).await?;
-        ins_a_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_a_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_assignment_link(tx.conn(), v.meta.id, &v.series).await
     }
     async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, _, u, a, t) = meta_cols(&v.meta);
@@ -286,7 +290,8 @@ impl Repo for AssignmentData {
         del_a_res(tx.conn(), v.meta.id).await?;
         del_a_tags(tx.conn(), v.meta.id).await?;
         ins_a_res(tx.conn(), v.meta.id, &ids(&v.resources)).await?;
-        ins_a_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_a_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_assignment_link(tx.conn(), v.meta.id, &v.series).await
     }
     async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
         const T: &str = "assignments";
@@ -318,6 +323,7 @@ impl Repo for AssignmentData {
             grade: pct(T, r.grade)?,
             resources: refs(sel_a_res(conn, id).await?),
             tags: refs(sel_a_tags(conn, id).await?),
+            series: crate::recurrence::read_assignment_link(conn, "assignments", id).await?,
         }))
     }
 }
@@ -482,6 +488,14 @@ impl<'s> WriteTx<'s> {
         b: &CourseSessionData,
         a: &CourseSessionData,
     ) -> StoreResult<()> {
+        let edited = crate::recurrence::detach_if_edited(
+            b,
+            a,
+            a.series,
+            &["kind", "title", "start", "end", "location", "resources"],
+            |x, l| x.series = Some(l),
+        );
+        let a = edited.as_ref().unwrap_or(a);
         if (b.start, b.end) != (a.start, a.end) {
             let course = self.course(a.course_id.id).await?;
             a.check_in_course(&course)?;
@@ -534,6 +548,14 @@ impl<'s> WriteTx<'s> {
 
     /// Saves an edited assignment; re-checks **AG5** when the weight changes, **L4** on new refs. `original_due` is protected by a DB trigger (**AG1**).
     pub async fn save_assignment(&mut self, action: &str, b: &AssignmentData, a: &AssignmentData) -> StoreResult<()> {
+        let edited = crate::recurrence::detach_if_edited(
+            b,
+            a,
+            a.series,
+            &["title", "instructions", "opens_at", "due", "weight", "resources", "tags"],
+            |x, l| x.series = Some(l),
+        );
+        let a = edited.as_ref().unwrap_or(a);
         if b.weight != a.weight {
             self.check_weights(a).await?;
         }

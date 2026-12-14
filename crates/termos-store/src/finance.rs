@@ -317,7 +317,8 @@ impl Repo for FinanceTransactionData {
         )
         .execute(tx.conn())
         .await?;
-        ins_tx_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_tx_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_tx_link(tx.conn(), v.meta.id, &v.series).await
     }
 
     async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
@@ -340,7 +341,8 @@ impl Repo for FinanceTransactionData {
         .execute(tx.conn())
         .await?;
         del_tx_tags(tx.conn(), v.meta.id).await?;
-        ins_tx_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_tx_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_tx_link(tx.conn(), v.meta.id, &v.series).await
     }
 
     async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
@@ -380,6 +382,7 @@ impl Repo for FinanceTransactionData {
             cancelled_at: r.cancelled_at.map(from_micros),
             tz: parse(T, TzName::parse(&r.tz))?,
             tags: refs(sel_tx_tags(conn, id).await?),
+            series: crate::recurrence::read_tx_link(conn, "finance_transactions", id).await?,
         }))
     }
 }
@@ -403,7 +406,8 @@ impl Repo for FinanceBudget {
         )
         .execute(tx.conn())
         .await?;
-        ins_bud_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_bud_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_budget_link(tx.conn(), v.meta.id, &v.series).await
     }
 
     async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
@@ -420,7 +424,8 @@ impl Repo for FinanceBudget {
         .execute(tx.conn())
         .await?;
         del_bud_tags(tx.conn(), v.meta.id).await?;
-        ins_bud_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await
+        ins_bud_tags(tx.conn(), v.meta.id, &ids(&v.tags)).await?;
+        crate::recurrence::write_budget_link(tx.conn(), v.meta.id, &v.series).await
     }
 
     async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
@@ -446,6 +451,7 @@ impl Repo for FinanceBudget {
             rollover_unused: r.rollover_unused,
             rolls_into: r.rolls_into.map(|u| Ref::new(Id(u))),
             tags: refs(sel_bud_tags(conn, id).await?),
+            series: crate::recurrence::read_budget_link(conn, "finance_budgets", id).await?,
         }))
     }
 }
@@ -780,6 +786,14 @@ impl<'s> WriteTx<'s> {
         b: &FinanceTransactionData,
         a: &FinanceTransactionData,
     ) -> StoreResult<()> {
+        let edited = crate::recurrence::detach_if_edited(
+            b,
+            a,
+            a.series,
+            &["money", "money_to", "description", "planned_for", "tags"],
+            |x, l| x.series = Some(l),
+        );
+        let a = edited.as_ref().unwrap_or(a);
         self.check_transaction(Some(b), a).await?;
         self.save(action, b, a).await?;
         if b.status != FinanceTransactionStatus::Completed && a.status == FinanceTransactionStatus::Completed {
@@ -870,6 +884,14 @@ impl<'s> WriteTx<'s> {
     }
     /// Saves an edited budget (FB2–FB5, L4) and logs `action`.
     pub async fn save_budget(&mut self, action: &str, b: &FinanceBudget, a: &FinanceBudget) -> StoreResult<()> {
+        let edited = crate::recurrence::detach_if_edited(
+            b,
+            a,
+            a.series,
+            &["title", "description", "money", "start", "end", "tags"],
+            |x, l| x.series = Some(l),
+        );
+        let a = edited.as_ref().unwrap_or(a);
         self.check_budget(Some(b), a).await?;
         self.save(action, b, a).await
     }

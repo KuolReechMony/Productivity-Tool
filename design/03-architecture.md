@@ -96,7 +96,7 @@ writer: a single-connection sqlx pool; write commands are serialised through it
 - `tracing` fields for requests redact `Authorization`, `x-api-key`, query params named `key|token|secret`. A test asserts no secret value appears in log files or `change_log`.
 - Files: data dir `0700`, DB files `0600` on Linux.
 - Clipboard copy of secrets clears after 30 s (if the clipboard still holds the same value).
-- Full-database encryption (SQLCipher) is optional and undecided (`QUESTIONS.md` Q-003).
+- No full-database encryption in v1: protect `termos.db` with OS disk encryption (LUKS on Fedora, BitLocker on Windows); secrets inside it are encrypted by the app regardless. SQLCipher may be revisited later; it would need a decrypted copy or export step for DuckDB (Q-003).
 
 ## 7. Configuration
 `$XDG_CONFIG_HOME/termos/config.toml` (Windows `%APPDATA%\termos\config.toml`):

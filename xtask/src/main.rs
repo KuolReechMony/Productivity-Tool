@@ -37,12 +37,25 @@ fn rule_coverage(args: &[String]) {
     let mut named: BTreeMap<String, usize> = BTreeMap::new();
     for part in tests.split("fn rule_").skip(1) {
         let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let mut prev: Option<String> = None;
         for tok in name.split('_') {
+            // A hyphenated id such as `F1-1` is written `f1_1` in a test name.
+            if !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit()) {
+                match prev.take() {
+                    Some(p) => {
+                        *named.entry(format!("{p}{tok}")).or_default() += 1;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
             let letters = tok.chars().take_while(|c| c.is_ascii_alphabetic()).count();
             if letters == 0 || letters == tok.len() || !tok[letters..].chars().all(|c| c.is_ascii_digit()) {
                 break;
             }
-            *named.entry(tok.to_uppercase()).or_default() += 1;
+            let id = tok.to_uppercase();
+            *named.entry(id.clone()).or_default() += 1;
+            prev = Some(id);
         }
     }
     let covered: BTreeMap<String, usize> = rules

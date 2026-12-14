@@ -4,7 +4,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::college::{
+    Assignment, Course, CourseSession, NewAssignment, NewCourseSession, Pending, Scheduled as CollegeScheduled,
+    SessionKind,
+};
 use crate::events::{Event, NewEvent, Planned};
+use crate::finance::{
+    FinanceAccount, FinanceBudget, FinanceTransaction, FinanceTransactionType, NewTransaction,
+    Planned as FinancePlanned, SubscriptionData,
+};
 use crate::ids::{Id, Ref};
 use crate::meta::{Meta, edit_record};
 use crate::primitives::{Location, Resource, Tag};
@@ -13,6 +21,7 @@ use crate::tasks::TzName;
 use crate::tasks::{NewTask, Task, Todo};
 use crate::time::{Clock, Date, DateTime, SpanVal};
 use crate::types::NonEmptyString;
+use crate::types::{Markdown, Money, Percent};
 use crate::{impl_record, str_enum};
 
 str_enum! {
@@ -666,15 +675,231 @@ impl Series {
     }
 
     /// **SE5**: the template must produce a valid first instance, with every `[ON_CREATE]` rule
-    /// of the target (so a task series can't start in the past).
-    pub fn check_template(&self, clock: &dyn Clock) -> DomainResult<()> {
+    /// of the target (so a task series can't start in the past). Course targets need the course.
+    pub fn check_template(&self, clock: &dyn Clock, course: Option<&Course>) -> DomainResult<()> {
         let d = self.anchor_date();
+        let need_course = || course.ok_or_else(|| DomainError::rule("SE6", "this series needs its course"));
         match self.target {
-            SeriesTarget::Task => Task::try_new(clock, self.task_fields(d)?).map(|_| ()),
+            SeriesTarget::Task | SeriesTarget::ChecklistRun => Task::try_new(clock, self.task_fields(d)?).map(|_| ()),
             SeriesTarget::Event => Event::try_new(clock, self.event_fields(d)?).map(|_| ()),
-            other => {
-                Err(DomainError::invalid("series target", format!("{} series aren't supported yet", other.as_str())))
+            SeriesTarget::CourseSession => {
+                let c = need_course()?;
+                self.check_course_bounds(c)?;
+                self.build_session(clock, c, d).map(|_| ())
             }
+            SeriesTarget::Assignment => {
+                let c = need_course()?;
+                self.check_course_bounds(c)?;
+                self.build_assignment(clock, c, d).map(|_| ())
+            }
+            SeriesTarget::Transaction => self.build_transaction(clock, d).map(|_| ()),
+            SeriesTarget::Budget => self.build_budget(clock, d).map(|_| ()),
         }
+    }
+}
+
+// ───────────── more targets: CourseSession, Assignment, Transaction, Budget, ChecklistRun ─────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `template` of a CourseSession series.
+pub struct SessionTemplate {
+    /// Lecture, lab, …
+    pub kind: SessionKind,
+    #[serde(default)]
+    /// Title, if any.
+    pub title: Option<NonEmptyString>,
+    #[serde(default)]
+    /// Location; None = the course's.
+    pub location: Option<Ref<Location>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `template` of an Assignment series.
+pub struct AssignmentTemplate {
+    /// Title.
+    pub title: NonEmptyString,
+    #[serde(default)]
+    /// Instructions.
+    pub instructions: Option<Markdown>,
+    #[serde(default)]
+    /// Weight of each instance (**AG5** is checked for the whole series).
+    pub weight: Option<Percent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `template` of a Transaction series (currency, accounts and type are fixed, **SE7**).
+pub struct TransactionTemplate {
+    /// Income, Expense or Transfer.
+    pub transaction_type: FinanceTransactionType,
+    /// Amount.
+    pub money: Money,
+    #[serde(default)]
+    /// Amount received, for a cross-currency transfer.
+    pub money_to: Option<Money>,
+    /// Description.
+    pub description: NonEmptyString,
+    #[serde(default)]
+    /// Source account.
+    pub account_from: Option<Ref<FinanceAccount>>,
+    #[serde(default)]
+    /// Destination account.
+    pub account_to: Option<Ref<FinanceAccount>>,
+    #[serde(default)]
+    /// Subscription it pays, if any.
+    pub subscription_id: Option<Ref<SubscriptionData>>,
+    #[serde(default)]
+    /// Tags.
+    pub tags: Vec<Ref<Tag>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `template` of a Budget series (currency is fixed, **SE7**).
+pub struct BudgetTemplate {
+    /// Title.
+    pub title: NonEmptyString,
+    /// Description.
+    pub description: NonEmptyString,
+    /// Amount per period.
+    pub money: Money,
+    #[serde(default)]
+    /// Roll the unspent amount into the next period.
+    pub rollover_unused: bool,
+    #[serde(default)]
+    /// Tags.
+    pub tags: Vec<Ref<Tag>>,
+}
+
+impl Series {
+    /// **SE6**: course series start on/after `course.start` and end on/before `course.end`.
+    pub fn check_course_bounds(&self, course: &Course) -> DomainResult<()> {
+        let mut c = Checks::new();
+        c.require(self.anchor_date() >= course.start, "SE6", || format!("the course starts on {}", course.start));
+        let ok_end = match self.end {
+            SeriesEnd::Until(d) => d <= course.end,
+            SeriesEnd::Count(n) => {
+                let mut probe = self.clone();
+                probe.end = SeriesEnd::Never;
+                probe.due_dates(course.end).len() + probe.skipped.iter().filter(|d| **d <= course.end).count()
+                    >= n as usize
+            }
+            SeriesEnd::Never => false,
+        };
+        c.require(ok_end, "SE6", || format!("the series must end by the course end ({})", course.end));
+        c.finish()
+    }
+
+    /// **SE7**: for Transaction and Budget series, a new template keeps the currency, accounts
+    /// and type of the current one.
+    pub fn check_fixed_fields(&self, new_template: &serde_json::Value) -> DomainResult<()> {
+        let same = match self.target {
+            SeriesTarget::Transaction => {
+                let (a, b): (TransactionTemplate, TransactionTemplate) =
+                    (template(&self.template)?, template(new_template)?);
+                a.transaction_type == b.transaction_type
+                    && a.money.currency() == b.money.currency()
+                    && a.money_to.map(|m| m.currency()) == b.money_to.map(|m| m.currency())
+                    && a.account_from == b.account_from
+                    && a.account_to == b.account_to
+            }
+            SeriesTarget::Budget => {
+                let (a, b): (BudgetTemplate, BudgetTemplate) = (template(&self.template)?, template(new_template)?);
+                a.money.currency() == b.money.currency()
+            }
+            _ => true,
+        };
+        if !same {
+            return Err(DomainError::rule(
+                "SE7",
+                "currency, accounts and type of a finance series can't change; start a new series",
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure(&self, t: SeriesTarget) -> DomainResult<()> {
+        if self.target != t {
+            return Err(DomainError::invalid("series", format!("not a {} series", t.as_str())));
+        }
+        Ok(())
+    }
+
+    /// A Scheduled session for occurrence `d` (duration offset, default 1 hour).
+    pub fn build_session(
+        &self,
+        clock: &dyn Clock,
+        course: &Course,
+        d: Date,
+    ) -> DomainResult<CourseSession<CollegeScheduled>> {
+        self.ensure(SeriesTarget::CourseSession)?;
+        let t: SessionTemplate = template(&self.template)?;
+        let start = self.occurrence_at(d);
+        let end = shift(start, Some(self.offsets.duration.unwrap_or(SpanVal(jiff::Span::new().hours(1)))))?;
+        let s = CourseSession::try_new(
+            clock,
+            course,
+            NewCourseSession { kind: t.kind, title: t.title, start, end, location: t.location },
+        )?;
+        Ok(s.with_series(self.link(d)))
+    }
+
+    /// Opens at the occurrence; due at occurrence + `offsets.due` (default 7 days).
+    pub fn build_assignment(&self, clock: &dyn Clock, course: &Course, d: Date) -> DomainResult<Assignment<Pending>> {
+        self.ensure(SeriesTarget::Assignment)?;
+        let t: AssignmentTemplate = template(&self.template)?;
+        let opens_at = self.occurrence_at(d);
+        let due = shift(opens_at, Some(self.offsets.due.unwrap_or(SpanVal(jiff::Span::new().days(7)))))?;
+        let a = Assignment::try_new(
+            clock,
+            course,
+            NewAssignment { title: t.title, instructions: t.instructions, opens_at, due, weight: t.weight },
+        )?;
+        Ok(a.with_series(self.link(d)))
+    }
+
+    /// A Planned transaction for occurrence `d`.
+    pub fn build_transaction(&self, clock: &dyn Clock, d: Date) -> DomainResult<FinanceTransaction<FinancePlanned>> {
+        self.ensure(SeriesTarget::Transaction)?;
+        let t: TransactionTemplate = template(&self.template)?;
+        let n = NewTransaction {
+            transaction_type: t.transaction_type,
+            money: t.money,
+            money_to: t.money_to,
+            description: t.description,
+            account_from: t.account_from,
+            account_to: t.account_to,
+            budget_id: None,
+            subscription_id: t.subscription_id,
+            planned_for: self.occurrence_at(d),
+            tags: t.tags,
+        };
+        Ok(FinanceTransaction::try_new(clock, n)?.with_series(self.link(d)))
+    }
+
+    /// A budget for the period starting at `d` and ending the day before the next occurrence
+    /// (or `start + offsets.duration − 1 day` when the series has no next occurrence).
+    pub fn build_budget(&self, clock: &dyn Clock, d: Date) -> DomainResult<FinanceBudget> {
+        self.ensure(SeriesTarget::Budget)?;
+        let t: BudgetTemplate = template(&self.template)?;
+        let end = match self.pattern.next_after(d, self.anchor_date()) {
+            Some(next) => next.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?,
+            None => {
+                let span = self.offsets.duration.map(|s| s.0).unwrap_or(jiff::Span::new().months(1));
+                d.checked_add(span)
+                    .and_then(|x| x.yesterday())
+                    .map_err(|e| DomainError::invalid("date", e.to_string()))?
+            }
+        };
+        let mut b = FinanceBudget::try_new(clock, t.title, t.description, t.money, d, end, t.rollover_unused)?;
+        b.tags = t.tags;
+        b.series = Some(self.link(d));
+        b.validate(clock.now())?;
+        Ok(b)
+    }
+
+    /// A Todo task "Run <checklist>" (title from the template), linked through the series'
+    /// `parent_id` to the checklist.
+    pub fn build_checklist_task(&self, clock: &dyn Clock, d: Date) -> DomainResult<Task<Todo>> {
+        self.ensure(SeriesTarget::ChecklistRun)?;
+        Task::try_new_generated(clock, self.task_fields(d)?, self.link(d))
     }
 }

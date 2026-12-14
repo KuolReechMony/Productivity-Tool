@@ -71,7 +71,7 @@ impl Store {
 
     /// Begins a write transaction. Drop without [`WriteTx::commit`] to roll back.
     pub async fn write(&self) -> StoreResult<WriteTx<'_>> {
-        Ok(WriteTx { tx: self.writer.begin().await?, store: self })
+        Ok(WriteTx { tx: self.writer.begin().await?, store: self, create_action: "create" })
     }
 
     /// A read-only connection.
@@ -97,6 +97,8 @@ impl Store {
 pub struct WriteTx<'s> {
     pub(crate) tx: Transaction<'static, Sqlite>,
     pub(crate) store: &'s Store,
+    /// Action logged by `create` (`generate` while a series creates instances, **G4**).
+    pub(crate) create_action: &'static str,
 }
 
 impl<'s> WriteTx<'s> {
@@ -112,7 +114,8 @@ impl<'s> WriteTx<'s> {
     /// Inserts a new record and logs `create`.
     pub async fn create<T: crate::repo::Repo>(&mut self, v: &T) -> StoreResult<()> {
         T::insert(self, v).await?;
-        self.log(T::RECORD_TYPE, v.meta().id, "create", None::<&T>, Some(v)).await
+        let action = self.create_action;
+        self.log(T::RECORD_TYPE, v.meta().id, action, None::<&T>, Some(v)).await
     }
 
     /// Updates a record (all columns) and logs `action` with the changed fields only.

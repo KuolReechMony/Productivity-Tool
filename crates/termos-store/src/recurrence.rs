@@ -5,7 +5,10 @@
 
 use serde::de::DeserializeOwned;
 use sqlx::SqliteConnection;
+use termos_core::checklists::Checklist;
+use termos_core::college::{AssignmentData, Course, CourseSessionData};
 use termos_core::events::EventData;
+use termos_core::finance::{FinanceBudget, FinanceTransactionData};
 use termos_core::recurrence::*;
 use termos_core::rules::DomainError;
 use termos_core::tasks::{TaskData, TaskStatus, TzName};
@@ -54,6 +57,49 @@ fn json<V: serde::Serialize>(v: &V) -> String {
 fn from_json<V: DeserializeOwned>(s: &str) -> StoreResult<V> {
     serde_json::from_str(s).map_err(|e| StoreError::Corrupt { table: T, message: e.to_string() })
 }
+
+/// Compile-checked read/write of the series-link columns of one instance table.
+macro_rules! link_sql {
+    ($write:ident, $read:ident, $upd:literal, $sel:literal) => {
+        pub(crate) async fn $write(conn: &mut SqliteConnection, id: Id, l: &Option<SeriesLink>) -> StoreResult<()> {
+            let (sid, occ, det) = link_cols(l);
+            sqlx::query!($upd, sid, occ, det, id.0).execute(&mut *conn).await?;
+            Ok(())
+        }
+        pub(crate) async fn $read(
+            conn: &mut SqliteConnection,
+            table: &'static str,
+            id: Id,
+        ) -> StoreResult<Option<SeriesLink>> {
+            let r = sqlx::query!($sel, id.0).fetch_one(&mut *conn).await?;
+            link_from(table, r.s, r.series_occurrence, r.d)
+        }
+    };
+}
+link_sql!(
+    write_session_link,
+    read_session_link,
+    "UPDATE course_sessions SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+    r#"SELECT series_id as "s: uuid::Uuid", series_occurrence, series_detached as "d: bool" FROM course_sessions WHERE id = ?"#
+);
+link_sql!(
+    write_assignment_link,
+    read_assignment_link,
+    "UPDATE assignments SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+    r#"SELECT series_id as "s: uuid::Uuid", series_occurrence, series_detached as "d: bool" FROM assignments WHERE id = ?"#
+);
+link_sql!(
+    write_tx_link,
+    read_tx_link,
+    "UPDATE finance_transactions SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+    r#"SELECT series_id as "s: uuid::Uuid", series_occurrence, series_detached as "d: bool" FROM finance_transactions WHERE id = ?"#
+);
+link_sql!(
+    write_budget_link,
+    read_budget_link,
+    "UPDATE finance_budgets SET series_id = ?, series_occurrence = ?, series_detached = ? WHERE id = ?",
+    r#"SELECT series_id as "s: uuid::Uuid", series_occurrence, series_detached as "d: bool" FROM finance_budgets WHERE id = ?"#
+);
 
 impl Repo for Series {
     const TABLE: &'static str = T;
@@ -213,58 +259,204 @@ impl<'s> WriteTx<'s> {
 
     /// Whether an instance for `d` exists in the target table, in any lifecycle state (Live or Trashed), so a trashed instance is never regenerated.
     async fn instance_exists(&mut self, s: &Series, d: Date) -> StoreResult<bool> {
-        let o = d.to_string();
+        let (o, sid) = (d.to_string(), s.meta.id.0);
         let n: i64 = match s.target {
-            SeriesTarget::Task => {
-                sqlx::query_scalar!(
-                    "SELECT count(*) FROM tasks WHERE series_id = ? AND series_occurrence = ?",
-                    s.meta.id.0,
-                    o
-                )
-                .fetch_one(self.conn())
-                .await?
+            SeriesTarget::Task | SeriesTarget::ChecklistRun => {
+                sqlx::query_scalar!("SELECT count(*) FROM tasks WHERE series_id = ? AND series_occurrence = ?", sid, o)
+                    .fetch_one(self.conn())
+                    .await?
             }
             SeriesTarget::Event => {
+                sqlx::query_scalar!("SELECT count(*) FROM events WHERE series_id = ? AND series_occurrence = ?", sid, o)
+                    .fetch_one(self.conn())
+                    .await?
+            }
+            SeriesTarget::CourseSession => {
                 sqlx::query_scalar!(
-                    "SELECT count(*) FROM events WHERE series_id = ? AND series_occurrence = ?",
-                    s.meta.id.0,
+                    "SELECT count(*) FROM course_sessions WHERE series_id = ? AND series_occurrence = ?",
+                    sid,
                     o
                 )
                 .fetch_one(self.conn())
                 .await?
             }
-            _ => 0,
+            SeriesTarget::Assignment => {
+                sqlx::query_scalar!(
+                    "SELECT count(*) FROM assignments WHERE series_id = ? AND series_occurrence = ?",
+                    sid,
+                    o
+                )
+                .fetch_one(self.conn())
+                .await?
+            }
+            SeriesTarget::Transaction => {
+                sqlx::query_scalar!(
+                    "SELECT count(*) FROM finance_transactions WHERE series_id = ? AND series_occurrence = ?",
+                    sid,
+                    o
+                )
+                .fetch_one(self.conn())
+                .await?
+            }
+            SeriesTarget::Budget => {
+                sqlx::query_scalar!(
+                    "SELECT count(*) FROM finance_budgets WHERE series_id = ? AND series_occurrence = ?",
+                    sid,
+                    o
+                )
+                .fetch_one(self.conn())
+                .await?
+            }
         };
         Ok(n > 0)
     }
 
-    /// Creates the instance for `d` and logs it as `generate` (**G4**).
+    /// The course of a session/assignment series (**SE6**, L4).
+    async fn series_course(&mut self, s: &Series) -> StoreResult<Option<Course>> {
+        if !matches!(s.target, SeriesTarget::CourseSession | SeriesTarget::Assignment) {
+            return Ok(None);
+        }
+        let id = s.parent_id.ok_or_else(|| DomainError::rule("SE6", "a course series needs its course"))?;
+        self.ensure_ref_active::<Course>("L4", id).await?;
+        Course::get(self.conn(), id).await
+    }
+
+    /// Creates the instance for `d` through the module's own create path (all store rules) and
+    /// logs it as `generate` (**G4**).
     async fn create_instance(&mut self, s: &Series, d: Date) -> StoreResult<Id> {
-        match s.target {
-            SeriesTarget::Task => {
-                let t = s.build_task(self.clock(), d)?;
-                TaskData::insert(self, t.data()).await?;
-                self.log(TaskData::RECORD_TYPE, t.data().meta.id, "generate", None::<&TaskData>, Some(t.data()))
-                    .await?;
-                Ok(t.data().meta.id)
-            }
-            SeriesTarget::Event => {
-                let e = s.build_event(self.clock(), d)?;
-                EventData::insert(self, e.data()).await?;
-                self.log(EventData::RECORD_TYPE, e.data().meta.id, "generate", None::<&EventData>, Some(e.data()))
-                    .await?;
-                Ok(e.data().meta.id)
-            }
-            other => {
-                Err(DomainError::invalid("series target", format!("{} series aren't supported yet", other.as_str()))
-                    .into())
+        let course = self.series_course(s).await?;
+        let clock = self.store.clock.clone();
+        let clock = &*clock;
+        self.create_action = "generate";
+        let out = async {
+            match s.target {
+                SeriesTarget::Task => {
+                    let t = s.build_task(clock, d)?;
+                    self.create_task(&t).await?;
+                    Ok(t.data().meta.id)
+                }
+                SeriesTarget::ChecklistRun => {
+                    let t = s.build_checklist_task(clock, d)?;
+                    self.create_task(&t).await?;
+                    Ok(t.data().meta.id)
+                }
+                SeriesTarget::Event => {
+                    let e = s.build_event(clock, d)?;
+                    self.create_event(e.data()).await?;
+                    Ok(e.data().meta.id)
+                }
+                SeriesTarget::CourseSession => {
+                    let c = course.as_ref().expect("checked");
+                    let x = s.build_session(clock, c, d)?;
+                    self.create_session(&x).await?;
+                    Ok(x.data().meta.id)
+                }
+                SeriesTarget::Assignment => {
+                    let c = course.as_ref().expect("checked");
+                    let x = s.build_assignment(clock, c, d)?;
+                    self.create_assignment(&x).await?;
+                    Ok(x.data().meta.id)
+                }
+                SeriesTarget::Transaction => {
+                    let x = s.build_transaction(clock, d)?;
+                    self.create_transaction(x.data()).await?;
+                    Ok(x.data().meta.id)
+                }
+                SeriesTarget::Budget => {
+                    let b = s.build_budget(clock, d)?;
+                    self.create_budget(&b).await?;
+                    self.link_rollover(s, &b).await?;
+                    Ok(b.meta.id)
+                }
             }
         }
+        .await;
+        self.create_action = "create";
+        out
+    }
+
+    /// Budget series with `rollover_unused`: the previous period's budget rolls into the new one.
+    async fn link_rollover(&mut self, s: &Series, new: &FinanceBudget) -> StoreResult<()> {
+        if !new.rollover_unused {
+            return Ok(());
+        }
+        let occ = new.series.map(|l| l.occurrence.to_string()).unwrap_or_default();
+        let prev = sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM finance_budgets WHERE series_id = ? AND series_occurrence < ? AND trashed_at IS NULL
+               ORDER BY series_occurrence DESC LIMIT 1"#,
+            s.meta.id.0,
+            occ
+        )
+        .fetch_optional(self.conn())
+        .await?;
+        if let Some(prev) = prev {
+            let before = FinanceBudget::get(self.conn(), Id(prev))
+                .await?
+                .ok_or(StoreError::NotFound { record_type: "FinanceBudget", id: Id(prev) })?;
+            if before.rolls_into.is_none() && before.rollover_unused {
+                let mut after = before.clone();
+                after.rolls_into = Some(Ref::new(new.meta.id));
+                after.meta.touch(self.clock());
+                self.save_budget("rollover_link", &before, &after).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a new series against its parent and fills target defaults:
+    /// **SE5**, **SE6**; ChecklistRun: the checklist exists and the title defaults to "Run <name>";
+    /// Assignment: **AG5** for every instance the series will create.
+    async fn prepare_series(&mut self, s: &mut Series) -> StoreResult<()> {
+        if s.target == SeriesTarget::ChecklistRun {
+            let id = s.parent_id.ok_or_else(|| DomainError::rule("SE5", "a checklist series needs its checklist"))?;
+            self.ensure_ref_active::<Checklist>("L4", id).await?;
+            let cl =
+                Checklist::get(self.conn(), id).await?.ok_or(StoreError::NotFound { record_type: "Checklist", id })?;
+            if s.template.get("title").is_none() {
+                s.template["title"] = serde_json::Value::String(format!("Run {}", cl.title.as_str()));
+            }
+        }
+        let course = self.series_course(s).await?;
+        s.check_template(self.clock(), course.as_ref())?;
+        if let (SeriesTarget::Assignment, Some(c)) = (s.target, &course) {
+            self.check_series_weights(s, c).await?;
+        }
+        Ok(())
+    }
+
+    /// **AG5** for a whole assignment series: existing weights + weight × instances ≤ 100.
+    async fn check_series_weights(&mut self, s: &Series, course: &Course) -> StoreResult<()> {
+        let t: AssignmentTemplate =
+            serde_json::from_value(s.template.clone()).map_err(|e| DomainError::rule("SE5", e.to_string()))?;
+        let Some(w) = t.weight else { return Ok(()) };
+        let mut probe = s.clone();
+        probe.generated_until = s.anchor_date().yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?;
+        let n = probe.due_dates(course.end).len();
+        let others = sqlx::query_scalar!(
+            "SELECT weight FROM assignments WHERE course_id = ? AND trashed_at IS NULL AND weight IS NOT NULL",
+            course.meta.id.0
+        )
+        .fetch_all(self.conn())
+        .await?;
+        let mut total = w.value() * rust_decimal::Decimal::from(n as u64);
+        for x in others.into_iter().flatten() {
+            total += x.parse::<rust_decimal::Decimal>().map_err(|e| DomainError::invalid("weight", e.to_string()))?;
+        }
+        if total > rust_decimal::Decimal::from(100) {
+            return Err(DomainError::rule(
+                "AG5",
+                format!("{n} assignments of {}% would bring the course to {total}%", w.value()),
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// `Series::try_new` + store: **SE5** (template builds a valid first instance), then generates.
     pub async fn create_series(&mut self, s: &Series) -> StoreResult<Vec<Id>> {
-        s.check_template(self.clock())?;
+        let mut s = s.clone();
+        self.prepare_series(&mut s).await?;
+        let s = &s;
         self.create(s).await?;
         self.generate_series(s.meta.id).await
     }
@@ -384,7 +576,69 @@ impl<'s> WriteTx<'s> {
             .into_iter()
             .map(|r| (r.id, r.o, r.movable))
             .collect(),
-            _ => vec![],
+            SeriesTarget::ChecklistRun => sqlx::query!(
+                r#"SELECT id as "id: uuid::Uuid", series_occurrence as "o!", (series_detached = 0 AND trashed_at IS NULL
+                     AND archived_at IS NULL AND status = 'Todo' AND started_at IS NULL) as "movable!: bool"
+                   FROM tasks WHERE series_id = ? AND series_occurrence >= ?"#,
+                s.meta.id.0,
+                f
+            )
+            .fetch_all(self.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.o, r.movable))
+            .collect(),
+            SeriesTarget::CourseSession => sqlx::query!(
+                r#"SELECT id as "id: uuid::Uuid", series_occurrence as "o!", (series_detached = 0 AND trashed_at IS NULL
+                     AND archived_at IS NULL AND status = 'Scheduled' AND attended = 0) as "movable!: bool"
+                   FROM course_sessions WHERE series_id = ? AND series_occurrence >= ?"#,
+                s.meta.id.0,
+                f
+            )
+            .fetch_all(self.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.o, r.movable))
+            .collect(),
+            SeriesTarget::Assignment => sqlx::query!(
+                r#"SELECT id as "id: uuid::Uuid", series_occurrence as "o!", (series_detached = 0 AND trashed_at IS NULL
+                     AND archived_at IS NULL AND status = 'Pending' AND grade IS NULL) as "movable!: bool"
+                   FROM assignments WHERE series_id = ? AND series_occurrence >= ?"#,
+                s.meta.id.0,
+                f
+            )
+            .fetch_all(self.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.o, r.movable))
+            .collect(),
+            SeriesTarget::Transaction => sqlx::query!(
+                r#"SELECT id as "id: uuid::Uuid", series_occurrence as "o!", (series_detached = 0 AND trashed_at IS NULL
+                     AND archived_at IS NULL AND status = 'Planned') as "movable!: bool"
+                   FROM finance_transactions WHERE series_id = ? AND series_occurrence >= ?"#,
+                s.meta.id.0,
+                f
+            )
+            .fetch_all(self.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.o, r.movable))
+            .collect(),
+            SeriesTarget::Budget => {
+                let today = self.clock().today().to_string();
+                sqlx::query!(
+                r#"SELECT id as "id: uuid::Uuid", series_occurrence as "o!", (series_detached = 0 AND trashed_at IS NULL
+                     AND archived_at IS NULL AND start > ?) as "movable!: bool"
+                   FROM finance_budgets WHERE series_id = ? AND series_occurrence >= ?"#,
+                today, s.meta.id.0,
+                f
+            )
+            .fetch_all(self.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.o, r.movable))
+            .collect()
+            }
         };
         rows.into_iter().map(|(id, o, m)| Ok(Instance { id: Id(id), occurrence: date(T, &o)?, movable: m })).collect()
     }
@@ -392,9 +646,12 @@ impl<'s> WriteTx<'s> {
     /// Trashes one instance of the series' target type.
     async fn trash_instance(&mut self, s: &Series, id: Id) -> StoreResult<()> {
         match s.target {
-            SeriesTarget::Task => drop(self.trash::<TaskData>(id).await?),
+            SeriesTarget::Task | SeriesTarget::ChecklistRun => drop(self.trash::<TaskData>(id).await?),
             SeriesTarget::Event => drop(self.trash::<EventData>(id).await?),
-            _ => {}
+            SeriesTarget::CourseSession => drop(self.trash::<CourseSessionData>(id).await?),
+            SeriesTarget::Assignment => drop(self.trash::<AssignmentData>(id).await?),
+            SeriesTarget::Transaction => drop(self.trash::<FinanceTransactionData>(id).await?),
+            SeriesTarget::Budget => drop(self.trash::<FinanceBudget>(id).await?),
         }
         Ok(())
     }
@@ -442,7 +699,9 @@ impl<'s> WriteTx<'s> {
     ) -> StoreResult<Id> {
         let s = self.series(id).await?;
         let (old, mut new) = s.clone().try_split(self.clock(), from, template, offsets, pattern)?;
-        new.check_template(self.clock()).or_else(|e| {
+        old.check_fixed_fields(&new.template)?;
+        let course = self.series_course(&new).await?;
+        new.check_template(self.clock(), course.as_ref()).or_else(|e| {
             // The first new occurrence may already be in the past for tasks (T5); the template
             // itself must still be valid, so only that check may fail here.
             if e.has_rule("T5") || e.has_rule("T3") { Ok(()) } else { Err(e) }
@@ -455,7 +714,11 @@ impl<'s> WriteTx<'s> {
             if !i.movable {
                 continue;
             }
-            if !new.pattern.matches(i.occurrence, new.anchor_date()) || new.skipped.contains(&i.occurrence) {
+            // Targets other than tasks and events are replaced: the untouched instance goes and
+            // the new series generates its own for that date.
+            let in_place = matches!(new.target, SeriesTarget::Task | SeriesTarget::ChecklistRun | SeriesTarget::Event);
+            if !in_place || !new.pattern.matches(i.occurrence, new.anchor_date()) || new.skipped.contains(&i.occurrence)
+            {
                 self.trash_instance(&s, i.id).await?;
                 continue;
             }
@@ -477,7 +740,7 @@ impl<'s> WriteTx<'s> {
     async fn move_instance(&mut self, new: &Series, id: Id, d: Date) -> StoreResult<()> {
         let link = Some(SeriesLink { series_id: Ref::new(new.meta.id), occurrence: d, detached: false });
         match new.target {
-            SeriesTarget::Task => {
+            SeriesTarget::Task | SeriesTarget::ChecklistRun => {
                 let before =
                     TaskData::get(self.conn(), id).await?.ok_or(StoreError::NotFound { record_type: "Task", id })?;
                 let f = new.task_fields(d)?;
@@ -566,4 +829,24 @@ pub(crate) fn event_edited(b: &EventData, a: &EventData) -> bool {
 pub(crate) fn finished(b: &TaskData, a: &TaskData) -> bool {
     !matches!(b.status, TaskStatus::Done | TaskStatus::Cancelled)
         && matches!(a.status, TaskStatus::Done | TaskStatus::Cancelled)
+}
+
+/// Returns `after` with its link marked detached when one of `fields` changed (an instance
+/// edited on its own leaves future bulk edits alone).
+pub(crate) fn detach_if_edited<T: serde::Serialize + Clone>(
+    b: &T,
+    a: &T,
+    link: Option<SeriesLink>,
+    fields: &[&str],
+    set: impl FnOnce(&mut T, SeriesLink),
+) -> Option<T> {
+    let (bv, av) = (serde_json::to_value(b).unwrap_or_default(), serde_json::to_value(a).unwrap_or_default());
+    match link {
+        Some(l) if !l.detached && fields.iter().any(|f| bv.get(f) != av.get(f)) => {
+            let mut x = a.clone();
+            set(&mut x, SeriesLink { detached: true, ..l });
+            Some(x)
+        }
+        _ => None,
+    }
 }

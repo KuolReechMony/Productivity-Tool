@@ -354,7 +354,7 @@ impl<'s> WriteTx<'s> {
             check_no_cycle(d.meta.id, &d.depends_on, &g)?;
         }
         TaskData::insert(self, d).await?;
-        let action = if d.reopened_from.is_some() { "reopen_as_new" } else { "create" };
+        let action = if d.reopened_from.is_some() { "reopen_as_new" } else { self.create_action };
         self.log(TaskData::RECORD_TYPE, d.meta.id, action, None::<&TaskData>, Some(d)).await
     }
 

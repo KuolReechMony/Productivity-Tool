@@ -6,14 +6,17 @@
 
 #![warn(missing_docs)]
 
+pub mod analytics;
 pub mod auth;
 pub mod career;
 pub mod checklists;
 pub mod college;
 pub mod enums;
 pub mod events;
+pub mod feeds;
 pub mod finance;
 pub mod ids;
+pub mod integrations;
 pub mod inventory;
 pub mod meta;
 pub mod nutrition;

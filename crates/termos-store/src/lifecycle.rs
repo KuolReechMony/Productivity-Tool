@@ -228,6 +228,15 @@ impl<'s> WriteTx<'s> {
         .execute(self.conn())
         .await?;
         sqlx::query!("UPDATE _purge_guard SET active = 0").execute(self.conn()).await?;
+        // CD5: overwrite a credential's ciphertext before the row goes (secure_delete is also on).
+        if table == "credentials" {
+            sqlx::query!(
+                "UPDATE credentials SET secret_ciphertext = zeroblob(length(secret_ciphertext)), secret_nonce = zeroblob(24) WHERE id = ?",
+                id.0
+            )
+            .execute(self.conn())
+            .await?;
+        }
         sqlx::query(&format!("DELETE FROM {} WHERE id = ?", q(table))).bind(id.0).execute(self.conn()).await?;
         if let Some((series, occ)) = occurrence {
             self.record_purged_occurrence(Id(series), &occ).await?;

@@ -186,7 +186,8 @@ impl<'s> WriteTx<'s> {
     pub async fn create_event(&mut self, v: &EventData) -> StoreResult<()> {
         self.check_event_refs(None, v).await?;
         EventData::insert(self, v).await?;
-        self.log(EventData::RECORD_TYPE, v.meta.id, "create", None::<&EventData>, Some(v)).await
+        let action = self.create_action;
+        self.log(EventData::RECORD_TYPE, v.meta.id, action, None::<&EventData>, Some(v)).await
     }
 
     /// Saves an edited or transitioned event and logs `action`. A series instance edited on its own is marked `detached`, so later "edit future" changes leave it alone.
