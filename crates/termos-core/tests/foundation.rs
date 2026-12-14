@@ -243,3 +243,17 @@ fn fake_clock_ids_are_unique_and_v7() {
     assert_ne!(a, b);
     assert_eq!(a.0.get_version_num(), 7);
 }
+
+#[test]
+fn fixed_offset_zones_keep_their_offset() {
+    // P-02: a zone without an IANA name is stored as its offset, not as UTC.
+    use termos_core::tasks::TzName;
+    let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(5));
+    let name = TzName::from_tz(&tz);
+    assert_eq!(name.as_str(), "+05:00");
+    assert_eq!(TzName::parse("-03:30").unwrap().tz().to_fixed_offset().unwrap().seconds(), -(3 * 3600 + 1800));
+    let dt: jiff::civil::DateTime = "2026-12-12T09:00".parse().unwrap();
+    assert_eq!(dt.to_zoned(name.tz()).unwrap().timestamp().to_string(), "2026-12-12T04:00:00Z");
+    assert!(TzName::parse("+5:00").is_err() && TzName::parse("Mars/Base").is_err());
+    assert_eq!(TzName::from_tz(&jiff::tz::TimeZone::get("Europe/London").unwrap()).as_str(), "Europe/London");
+}

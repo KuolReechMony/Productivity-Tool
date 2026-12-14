@@ -57,6 +57,7 @@ async fn write_joins(conn: &mut SqliteConnection, v: &EventData) -> StoreResult<
 
 impl Repo for EventData {
     const TABLE: &'static str = T;
+    const TYPED_API: Option<&'static str> = Some("create_event / save_event");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -203,6 +204,6 @@ impl<'s> WriteTx<'s> {
             _ => after,
         };
         self.check_event_refs(Some(before), after).await?;
-        self.save(action, before, after).await
+        self.save_raw(action, before, after).await
     }
 }

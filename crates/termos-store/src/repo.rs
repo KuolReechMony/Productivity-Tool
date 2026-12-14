@@ -14,6 +14,10 @@ use crate::store::WriteTx;
 pub trait Repo: Record + Serialize + Clone + Send + Sync + Sized {
     /// Table name (must match the migrations).
     const TABLE: &'static str;
+    /// The typed `WriteTx` methods that also run this record's cross-record rules (L4, T7, FA4,
+    /// AG5, …). When set, the generic [`WriteTx::create`] / [`WriteTx::save`] refuse the type, so
+    /// those rules can't be skipped by accident (P-03).
+    const TYPED_API: Option<&'static str> = None;
     /// Inserts the row (and its child/join rows).
     fn insert(tx: &mut WriteTx<'_>, v: &Self) -> impl Future<Output = StoreResult<()>> + Send;
     /// Updates every column of the row (and replaces child/join rows).

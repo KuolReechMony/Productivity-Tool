@@ -51,7 +51,9 @@ async fn raw_err(st: &termos_store::Store, update: &str) -> StoreError {
     .execute(st.raw_writer())
     .await
     .unwrap();
-    StoreError::from(sqlx::query(update).bind(id.0).execute(st.raw_writer()).await.unwrap_err())
+    StoreError::from(
+        sqlx::query(sqlx::AssertSqlSafe(update.to_string())).bind(id.0).execute(st.raw_writer()).await.unwrap_err(),
+    )
 }
 
 #[tokio::test]

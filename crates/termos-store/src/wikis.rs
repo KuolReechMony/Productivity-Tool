@@ -38,6 +38,7 @@ fn ids<X>(v: &[Ref<X>]) -> Vec<Id> {
 
 impl Repo for Wiki {
     const TABLE: &'static str = T;
+    const TYPED_API: Option<&'static str> = Some("create_wiki / save_wiki");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -115,11 +116,11 @@ impl<'s> WriteTx<'s> {
     /// Saves a new wiki page (**L4** on tags, resources) and logs `create`.
     pub async fn create_wiki(&mut self, v: &Wiki) -> StoreResult<()> {
         self.wiki_refs(None, v).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited wiki page (**L4** on newly added refs) and logs `action`.
     pub async fn save_wiki(&mut self, action: &str, b: &Wiki, a: &Wiki) -> StoreResult<()> {
         self.wiki_refs(Some(b), a).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 }

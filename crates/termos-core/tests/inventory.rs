@@ -42,7 +42,7 @@ fn rule_do1_received_not_future_and_expiry_after_received() {
 }
 
 #[test]
-fn document_validity_derived_from_expiry() {
+fn rule_do2_validity_derived_from_expiry() {
     let c = c();
     let d = Document::try_new(&c, s("Warranty"), date(2025, 12, 1), Some(date(2026, 12, 20))).unwrap();
     assert_eq!(d.validity(&c), DocumentValidity::Valid);
@@ -72,7 +72,7 @@ fn rule_li1_dates_ordered_and_not_future() {
 }
 
 #[test]
-fn lent_item_overdue_when_out_past_due() {
+fn rule_li3_overdue_when_out_past_due() {
     let c = c();
     let item = lend(&c, Some("2026-12-12T10:00"));
     assert!(!item.data().overdue(&c));

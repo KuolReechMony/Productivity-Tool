@@ -1005,10 +1005,10 @@ struct LentItem<S: LendState> {
 ```
 - **AS1** `[ALWAYS]` `title.to_lowercase()` is UNIQUE
 - **DO1** `[ALWAYS]` `received <= today`; `expires.map_or(true, |e| e > received)`
-- **DO2 Derived:** `Valid` / `Expired` (`expires <= today`)
+- **DO2** Derived: `Valid` / `Expired` (`expires <= today`)
 - **LI1** `[ALWAYS]` `due_date.map_or(true, |d| d > checked_out_at)`; `returned_at.map_or(true, |r| r >= checked_out_at)`; times resolve to `<= now`
 - **LI2** `[ALWAYS]` `direction == LentOut && asset_id == Some(a) ⇒` there is no other Out LentItem for `a`
-- **LI3 Derived:** `overdue() = Out && due_date < now`
+- **LI3** Derived: `overdue() = Out && due_date < now`
 - `contact` is a required `Ref`, so a Contact can't be trashed while a Live LentItem references it (**L5**).
 - **States:** `Out` (`returned_at == None`), `Returned`
 
@@ -1358,7 +1358,7 @@ struct ApiCall {
 ```
 - **AC1** append-only, like the change log; synced to DuckDB. Triggers reject UPDATE and DELETE; only the retention job (AC3) deletes, behind a guard flag. `api_calls` is not written to the change log; a credential's `last_used_at` is logged at most once a day.
 - **AC2** Request and response **bodies are not stored**, only the metadata above, so no personal data or secrets end up in the log.
-- **AC3 Retention:** raw rows are kept 90 days (configurable). Daily rollups per integration, job and endpoint (calls, errors, bytes, records_changed, p50/p95 latency) are kept forever.
+- **AC3** Retention: raw rows are kept 90 days (configurable). Daily rollups per integration, job and endpoint (calls, errors, bytes, records_changed, p50/p95 latency) are kept forever.
 - **Rate limiting:** a local token bucket per integration enforces `quota` before the provider does. Errors back off exponentially (1 → 2 → 4 … up to 30 min).
 
 **Source of truth:** every record fetched from outside carries where it came from.
@@ -1824,7 +1824,7 @@ impl Series {
 ```
 - **G1** Only dates **after** `generated_until` are generated, then `generated_until` moves forward. Dates in `skipped` are never generated.
 - **G2** `generate()` runs on app start and after series changes. It is idempotent: running it twice creates nothing new. The app is assumed to be opened at least once every 24 hours, so start-up is the only scheduled run; with the default 3-month horizon, instances are created long before their date (Q-009). An instance generated after its due date (app closed longer than the horizon, or a past date unskipped) is still created, skipping only the `[ON_CREATE]` T3/T5 checks, and shows as overdue.
-- **G3 Completion mode:** exactly one open instance at a time. Completing or cancelling it generates the next one, at `completed_at.date() + pattern`.
+- **G3** Completion mode: exactly one open instance at a time. Completing or cancelling it generates the next one, at `completed_at.date() + pattern`.
 - **G4** Each generated instance is logged as `generate` in the change log, with `series_id` and `occurrence`.
 
 ### Deleting a single occurrence (without touching the rest)

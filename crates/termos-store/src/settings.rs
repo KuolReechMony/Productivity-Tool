@@ -16,6 +16,7 @@ use crate::store::WriteTx;
 
 impl Repo for UserSettings {
     const TABLE: &'static str = "user_settings";
+    const TYPED_API: Option<&'static str> = Some("bootstrap / save_settings");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (started, tz, hours) = (to_micros(v.app_started_at), v.home_tz.as_str(), v.active_hours.as_str());
@@ -112,6 +113,7 @@ async fn insert_overrides(conn: &mut SqliteConnection, v: &UserSettings) -> Stor
 
 impl Repo for Mode {
     const TABLE: &'static str = "modes";
+    const TYPED_API: Option<&'static str> = Some("create_mode / save_mode / activate_mode");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (name, pause, active, order) =
@@ -239,10 +241,10 @@ impl<'s> WriteTx<'s> {
             return Ok(s);
         }
         let s = UserSettings::first_run(self.clock(), home_tz, active_hours)?;
-        self.create(&s).await?;
+        self.create_raw(&s).await?;
         let modes = Mode::defaults(self.clock());
         for m in &modes {
-            self.create(m).await?;
+            self.create_raw(m).await?;
         }
         self.activate_mode(modes[0].meta.id).await?;
         Ok(s)
@@ -255,7 +257,7 @@ impl<'s> WriteTx<'s> {
         before: &UserSettings,
         after: &UserSettings,
     ) -> StoreResult<()> {
-        self.save(action, before, after).await
+        self.save_raw(action, before, after).await
     }
 
     /// Saves a new, inactive mode. **MD1**: making a mode active goes through [`WriteTx::activate_mode`].
@@ -263,7 +265,7 @@ impl<'s> WriteTx<'s> {
         if m.is_active {
             return Err(DomainError::rule("MD1", "use activate_mode to make a mode active").into());
         }
-        self.create(m).await
+        self.create_raw(m).await
     }
 
     /// Edits name/modules/order. **MD1**: `is_active` only changes through `activate_mode`.
@@ -271,7 +273,7 @@ impl<'s> WriteTx<'s> {
         if before.is_active != after.is_active {
             return Err(DomainError::rule("MD1", "use activate_mode to switch modes").into());
         }
-        self.save(action, before, after).await
+        self.save_raw(action, before, after).await
     }
 
     /// `Mode::activate`: deactivates the current mode and activates `id` in the same transaction (**MD1**).
@@ -285,10 +287,10 @@ impl<'s> WriteTx<'s> {
         }
         if let Some(cur) = active_mode(self.conn()).await? {
             let off = cur.clone().with_active(self.clock(), false)?;
-            self.save("deactivate", &cur, &off).await?;
+            self.save_raw("deactivate", &cur, &off).await?;
         }
         let on = target.clone().with_active(self.clock(), true)?;
-        self.save("activate", &target, &on).await?;
+        self.save_raw("activate", &target, &on).await?;
         Ok(on)
     }
 

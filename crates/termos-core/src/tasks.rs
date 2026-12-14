@@ -89,7 +89,8 @@ impl TaskStatus {
     }
 }
 
-/// A time zone stored by IANA name (`America/Chicago`).
+/// A time zone stored by IANA name (`America/Chicago`), or as a fixed UTC offset (`+05:30`)
+/// for a zone without a name, so the instant a date-time refers to is never lost (P-02).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TzName(String);
@@ -97,22 +98,55 @@ pub struct TzName(String);
 impl TzName {
     /// Accepts only names known to the bundled tz database.
     pub fn parse(s: &str) -> DomainResult<Self> {
+        if parse_offset(s).is_some() {
+            return Ok(Self(s.to_string()));
+        }
         Tz::get(s).map_err(|e| DomainError::invalid("time zone", e.to_string()))?;
         Ok(Self(s.to_string()))
     }
-    /// The IANA name of `tz`, or `UTC` for zones without a name (fixed offsets).
+    /// The IANA name of `tz`; for a zone without a name, its fixed offset (`+05:30`). A zone with
+    /// neither (a POSIX TZ rule) falls back to its standard offset.
     pub fn from_tz(tz: &Tz) -> Self {
-        Self(tz.iana_name().unwrap_or("UTC").to_string())
+        if let Some(name) = tz.iana_name() {
+            return Self(name.to_string());
+        }
+        // No clock reads in core: a POSIX-rule zone uses its offset at the Unix epoch.
+        let off = tz.to_fixed_offset().unwrap_or_else(|_| tz.to_offset(jiff::Timestamp::UNIX_EPOCH));
+        Self(format_offset(off))
     }
     /// The time zone itself (looked up again; the name was validated on construction).
     pub fn tz(&self) -> Tz {
-        Tz::get(&self.0).expect("validated on construction")
+        match parse_offset(&self.0) {
+            Some(off) => Tz::fixed(off),
+            None => Tz::get(&self.0).expect("validated on construction"),
+        }
     }
     /// The IANA name.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
+fn format_offset(off: jiff::tz::Offset) -> String {
+    let secs = off.seconds();
+    let (sign, a) = if secs < 0 { ('-', -secs) } else { ('+', secs) };
+    format!("{sign}{:02}:{:02}", a / 3600, (a % 3600) / 60)
+}
+
+/// `+HH:MM` or `-HH:MM`.
+fn parse_offset(s: &str) -> Option<jiff::tz::Offset> {
+    let b = s.as_bytes();
+    if b.len() != 6 || !matches!(b[0], b'+' | b'-') || b[3] != b':' {
+        return None;
+    }
+    let h: i32 = s.get(1..3)?.parse().ok()?;
+    let m: i32 = s.get(4..6)?.parse().ok()?;
+    if h > 25 || m > 59 {
+        return None;
+    }
+    let secs = (h * 3600 + m * 60) * if b[0] == b'-' { -1 } else { 1 };
+    jiff::tz::Offset::from_seconds(secs).ok()
+}
+
 impl TryFrom<String> for TzName {
     type Error = DomainError;
     fn try_from(s: String) -> DomainResult<Self> {

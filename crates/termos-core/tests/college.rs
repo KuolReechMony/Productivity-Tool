@@ -197,3 +197,15 @@ fn rule_t10_assignment_task_links_course() {
     assert!(t.try_set_course(&c, None, Some(Ref::new(a.data().meta.id))).unwrap_err().has_rule("T10"));
     c.advance(1.day());
 }
+
+#[test]
+fn from_data_rejects_status_timestamp_mismatch() {
+    // P-04: a corrupt stored row is refused instead of being wrapped in the wrong typestate.
+    let c = c();
+    let co = course(&c);
+    let mut d = assignment(&c, &co, "2026-12-01T00:00", "2026-12-15T23:59").into_data();
+    d.status = AssignmentStatus::Submitted; // but no submitted_at
+    assert!(AnyAssignment::from_data(d).unwrap_err().has_rule("AG2"));
+    let ok = assignment(&c, &co, "2026-12-01T00:00", "2026-12-15T23:59").into_data();
+    assert!(matches!(AnyAssignment::from_data(ok).unwrap(), AnyAssignment::Pending(_)));
+}

@@ -123,6 +123,7 @@ async fn insert_codes(conn: &mut SqliteConnection, a: &AuthConfig) -> StoreResul
 
 impl Repo for AuthConfig {
     const TABLE: &'static str = "auth_config";
+    const TYPED_API: Option<&'static str> = Some("create_auth / save_auth");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -288,10 +289,10 @@ pub async fn load_auth(conn: &mut SqliteConnection) -> StoreResult<Option<AuthCo
 impl<'s> WriteTx<'s> {
     /// First-run setup. **AU1**: a second account is rejected by the singleton index.
     pub async fn create_auth(&mut self, a: &AuthConfig) -> StoreResult<()> {
-        self.create(a).await
+        self.create_raw(a).await
     }
     /// Saves after `unlock`/`change_password`/TOTP changes — also after a failed attempt (AU3 counter).
     pub async fn save_auth(&mut self, action: &str, before: &AuthConfig, after: &AuthConfig) -> StoreResult<()> {
-        self.save(action, before, after).await
+        self.save_raw(action, before, after).await
     }
 }

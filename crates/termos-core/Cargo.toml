@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "termos-core"
 description = "TermOS domain model: types, rules, typestates. No I/O."
 edition.workspace = true

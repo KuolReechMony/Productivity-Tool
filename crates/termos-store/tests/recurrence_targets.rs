@@ -74,11 +74,12 @@ async fn account(tx: &mut WriteTx<'_>, name: &str) -> FinanceAccount {
 }
 async fn count(tx: &mut WriteTx<'_>, table: &str, series: Id) -> i64 {
     let sql = format!("SELECT count(*) FROM {table} WHERE series_id = ? AND trashed_at IS NULL");
-    sqlx::query_scalar(&sql).bind(series.0).fetch_one(tx.conn()).await.unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(series.0).fetch_one(tx.conn()).await.unwrap()
 }
 async fn ids(tx: &mut WriteTx<'_>, table: &str, series: Id) -> Vec<Id> {
     let sql = format!("SELECT id FROM {table} WHERE series_id = ? ORDER BY series_occurrence");
-    let v: Vec<uuid::Uuid> = sqlx::query_scalar(&sql).bind(series.0).fetch_all(tx.conn()).await.unwrap();
+    let v: Vec<uuid::Uuid> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(series.0).fetch_all(tx.conn()).await.unwrap();
     v.into_iter().map(Id).collect()
 }
 fn weekly(day: Day) -> Repeat {

@@ -27,7 +27,7 @@ async fn checklist_and_run_round_trip() {
     let run = cl.start_run(st.clock()).unwrap();
     tx.create_run(run.data()).await.unwrap();
     let AnyChecklistRun::InProgress(r1) = run.clone().try_check_next(st.clock()).unwrap() else { panic!() };
-    tx.save("check_next", run.data(), r1.data()).await.unwrap();
+    tx.save_run("check_next", run.data(), r1.data()).await.unwrap();
     let got = ChecklistRunData::get(tx.conn(), run.data().meta.id).await.unwrap().unwrap();
     assert_eq!(&got, r1.data());
 }

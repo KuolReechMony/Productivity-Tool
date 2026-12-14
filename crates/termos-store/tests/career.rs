@@ -157,7 +157,7 @@ async fn rule_ja6_application_with_position_cannot_be_trashed() {
 
     // JPo1: a second position for the same application is rejected by the unique index
     let (_, pos2) = o.clone().try_accept(c, dt("2026-11-07T09:00"), job).unwrap();
-    let e = tx.create(&pos2).await.unwrap_err();
+    let e = tx.accept(&o, &acc, &pos2).await.unwrap_err();
     assert!(e.has_rule("JPo1"), "{e}");
 }
 

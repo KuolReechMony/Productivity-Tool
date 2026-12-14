@@ -128,6 +128,7 @@ async fn write_joins(conn: &mut SqliteConnection, v: &TaskData) -> StoreResult<(
 
 impl Repo for TaskData {
     const TABLE: &'static str = T;
+    const TYPED_API: Option<&'static str> = Some("create_task / save_task");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -376,7 +377,7 @@ impl<'s> WriteTx<'s> {
             g.remove(&after.meta.id);
             check_no_cycle(after.meta.id, &after.depends_on, &g)?;
         }
-        self.save(action, before, after).await?;
+        self.save_raw(action, before, after).await?;
         // G3: completion-mode series generate the next instance when this one finishes.
         if crate::recurrence::finished(before, after) {
             self.on_task_finished(after).await?;

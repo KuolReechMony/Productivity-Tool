@@ -116,6 +116,7 @@ async fn course_joins(conn: &mut SqliteConnection, v: &Course) -> StoreResult<()
 
 impl Repo for Course {
     const TABLE: &'static str = "courses";
+    const TYPED_API: Option<&'static str> = Some("create_course / save_course");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (code, title, term, start, end) =
@@ -176,6 +177,7 @@ impl Repo for Course {
 
 impl Repo for CourseSessionData {
     const TABLE: &'static str = "course_sessions";
+    const TYPED_API: Option<&'static str> = Some("create_session / save_session");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (course, kind, title, status) =
@@ -246,6 +248,7 @@ impl Repo for CourseSessionData {
 
 impl Repo for AssignmentData {
     const TABLE: &'static str = "assignments";
+    const TYPED_API: Option<&'static str> = Some("create_assignment / save_assignment");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (course, title, instr, status) =
@@ -332,6 +335,7 @@ impl Repo for AssignmentData {
 
 impl Repo for CourseRequirementData {
     const TABLE: &'static str = "course_requirements";
+    const TYPED_API: Option<&'static str> = Some("create_requirement / save_requirement");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (course, kind, title, det) =
@@ -423,7 +427,7 @@ impl<'s> WriteTx<'s> {
         self.refs_active::<Location>(v.location.map(|l| vec![l.id]).unwrap_or_default()).await?;
         self.refs_active::<Resource>(ids(&v.resources)).await?;
         self.refs_active::<Tag>(ids(&v.tags)).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
 
     /// **CO3**: if the dates change, every Live session must still fit.
@@ -450,14 +454,15 @@ impl<'s> WriteTx<'s> {
         .await?;
         self.refs_active::<Resource>(added(Some(&b.resources), &a.resources)).await?;
         self.refs_active::<Tag>(added(Some(&b.tags), &a.tags)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// `trash_with_children()`: sessions, assignments and requirements, then the course (avoids L5).
     pub async fn trash_course_with_children(&mut self, id: Id) -> StoreResult<()> {
         for (table, kind) in [("course_sessions", 0), ("assignments", 1), ("course_requirements", 2)] {
             let q = format!("SELECT id FROM {table} WHERE course_id = ? AND trashed_at IS NULL");
-            let rows: Vec<uuid::Uuid> = sqlx::query_scalar(&q).bind(id.0).fetch_all(self.conn()).await?;
+            let rows: Vec<uuid::Uuid> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str())).bind(id.0).fetch_all(self.conn()).await?;
             for child in rows {
                 match kind {
                     0 => drop(self.trash::<CourseSessionData>(Id(child)).await?),
@@ -478,7 +483,7 @@ impl<'s> WriteTx<'s> {
         d.check_in_course(&course)?;
         self.refs_active::<Location>(d.location.map(|l| vec![l.id]).unwrap_or_default()).await?;
         self.refs_active::<Resource>(ids(&d.resources)).await?;
-        self.create(d).await
+        self.create_raw(d).await
     }
 
     /// Saves an edited session; re-checks **CS1** against the course when the times change, **L4** on new refs.
@@ -505,13 +510,13 @@ impl<'s> WriteTx<'s> {
         )
         .await?;
         self.refs_active::<Resource>(added(Some(&b.resources), &a.resources)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// Loads a session with its typestate. `NotFound` if missing.
     pub async fn load_session(&mut self, id: Id) -> StoreResult<AnyCourseSession> {
         let d = CourseSessionData::get(self.conn(), id).await?.ok_or_else(|| not_found::<CourseSessionData>(id))?;
-        Ok(AnyCourseSession::from_data(d))
+        Ok(AnyCourseSession::from_data(d)?)
     }
 
     /// **AG5**: weights of the course's Live assignments (with `v` in place of its old version) total ≤ 100.
@@ -543,7 +548,7 @@ impl<'s> WriteTx<'s> {
         self.check_weights(d).await?;
         self.refs_active::<Resource>(ids(&d.resources)).await?;
         self.refs_active::<Tag>(ids(&d.tags)).await?;
-        self.create(d).await
+        self.create_raw(d).await
     }
 
     /// Saves an edited assignment; re-checks **AG5** when the weight changes, **L4** on new refs. `original_due` is protected by a DB trigger (**AG1**).
@@ -561,7 +566,7 @@ impl<'s> WriteTx<'s> {
         }
         self.refs_active::<Resource>(added(Some(&b.resources), &a.resources)).await?;
         self.refs_active::<Tag>(added(Some(&b.tags), &a.tags)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// Restoring a weighted assignment re-checks **AG5**.
@@ -575,7 +580,7 @@ impl<'s> WriteTx<'s> {
     /// Loads an assignment with its typestate. `NotFound` if missing.
     pub async fn load_assignment(&mut self, id: Id) -> StoreResult<AnyAssignment> {
         let d = AssignmentData::get(self.conn(), id).await?.ok_or_else(|| not_found::<AssignmentData>(id))?;
-        Ok(AnyAssignment::from_data(d))
+        Ok(AnyAssignment::from_data(d)?)
     }
 
     /// Saves a new requirement (course Active, **L4**).
@@ -583,7 +588,7 @@ impl<'s> WriteTx<'s> {
         let d = v.data();
         self.ensure_ref_active::<Course>("L4", d.course_id.id).await?;
         self.refs_active::<Resource>(ids(&d.resources)).await?;
-        self.create(d).await
+        self.create_raw(d).await
     }
 
     /// Saves an edited requirement (**L4** on a newly linked asset and new resources).
@@ -598,6 +603,6 @@ impl<'s> WriteTx<'s> {
         )
         .await?;
         self.refs_active::<Resource>(added(Some(&b.resources), &a.resources)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 }

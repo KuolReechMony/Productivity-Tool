@@ -21,6 +21,28 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # Licences, RustSec advisories, wildcard/duplicate bans, sources (deny.toml).
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # Line coverage, reported in the job summary (not a gate; 04-testing.md §11).
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --workspace --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
+
   test:
     strategy:
       # Let every OS finish (and save its cache) even if another one fails.
@@ -47,4 +69,6 @@ jobs:
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo xtask rule-coverage
+      # Every spec rule needs a test named rule_<id>_…, and no test may name an unknown id
+      # (04-testing.md §9).
+      - run: cargo xtask rule-coverage --strict

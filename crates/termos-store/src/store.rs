@@ -111,15 +111,43 @@ impl<'s> WriteTx<'s> {
         &mut self.tx
     }
 
-    /// Inserts a new record and logs `create`.
+    /// Inserts a record and logs it. Only for types without module rules (primitives, cooked
+    /// logs, …); types with a typed method (`Repo::TYPED_API`) are refused (P-03).
     pub async fn create<T: crate::repo::Repo>(&mut self, v: &T) -> StoreResult<()> {
+        Self::guard::<T>()?;
+        self.create_raw(v).await
+    }
+
+    /// Saves a changed record and logs the diff. Refused for types with a typed method (P-03).
+    pub async fn save<T: crate::repo::Repo>(&mut self, action: &str, before: &T, after: &T) -> StoreResult<()> {
+        Self::guard::<T>()?;
+        self.save_raw(action, before, after).await
+    }
+
+    fn guard<T: crate::repo::Repo>() -> StoreResult<()> {
+        match T::TYPED_API {
+            Some(api) => Err(termos_core::rules::DomainError::invalid(
+                "api",
+                format!("{} has module rules: use {api}", T::RECORD_TYPE),
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn create_raw<T: crate::repo::Repo>(&mut self, v: &T) -> StoreResult<()> {
         T::insert(self, v).await?;
         let action = self.create_action;
         self.log(T::RECORD_TYPE, v.meta().id, action, None::<&T>, Some(v)).await
     }
 
     /// Updates a record (all columns) and logs `action` with the changed fields only.
-    pub async fn save<T: crate::repo::Repo>(&mut self, action: &str, before: &T, after: &T) -> StoreResult<()> {
+    pub(crate) async fn save_raw<T: crate::repo::Repo>(
+        &mut self,
+        action: &str,
+        before: &T,
+        after: &T,
+    ) -> StoreResult<()> {
         T::update(self, after).await?;
         self.log(T::RECORD_TYPE, after.meta().id, action, Some(before), Some(after)).await
     }

@@ -77,6 +77,7 @@ fn meta(id: uuid::Uuid, c: i64, u: i64, a: Option<i64>, t: Option<i64>) -> termo
 
 impl Repo for Asset {
     const TABLE: &'static str = "assets";
+    const TYPED_API: Option<&'static str> = Some("create_asset / save_asset");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (title, desc, loc) = (v.title.as_str(), v.description.as_str(), v.location.map(|l| l.id.0));
@@ -136,6 +137,7 @@ impl Repo for Asset {
 
 impl Repo for Document {
     const TABLE: &'static str = "documents";
+    const TYPED_API: Option<&'static str> = Some("create_document / save_document");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (title, rec, exp, asset) =
@@ -192,6 +194,7 @@ impl Repo for Document {
 
 impl Repo for LentItemData {
     const TABLE: &'static str = "lent_items";
+    const TYPED_API: Option<&'static str> = Some("create_lent_item / save_lent_item");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (title, desc, dir) = (v.title.as_str(), v.description.as_str(), v.direction.as_str());
@@ -289,7 +292,7 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Location>("L4", l.id).await?;
         }
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited asset (**L4** on newly added refs) and logs `action`.
     pub async fn save_asset(&mut self, action: &str, b: &Asset, a: &Asset) -> StoreResult<()> {
@@ -297,7 +300,7 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Location>("L4", l.id).await?;
         }
         self.inv_refs(added(Some(&b.tags), &a.tags), added(Some(&b.resources), &a.resources)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// Saves a new document (**L4** on asset, tags, resources) and logs `create`.
@@ -306,7 +309,7 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Asset>("L4", x.id).await?;
         }
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited document (**L4** on newly added refs) and logs `action`.
     pub async fn save_document(&mut self, action: &str, b: &Document, a: &Document) -> StoreResult<()> {
@@ -314,7 +317,7 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Asset>("L4", x.id).await?;
         }
         self.inv_refs(added(Some(&b.tags), &a.tags), added(Some(&b.resources), &a.resources)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// L4 on contact/asset; **LI2** via the unique index.
@@ -324,7 +327,7 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Asset>("L4", x.id).await?;
         }
         self.inv_refs(ids(&v.tags), ids(&v.resources)).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited or returned/un-returned item. **L4** on a changed contact and new refs; **LI2** via the unique index.
     pub async fn save_lent_item(&mut self, action: &str, b: &LentItemData, a: &LentItemData) -> StoreResult<()> {
@@ -332,13 +335,13 @@ impl<'s> WriteTx<'s> {
             self.ensure_ref_active::<Contact>("L4", a.contact.id).await?;
         }
         self.inv_refs(added(Some(&b.tags), &a.tags), added(Some(&b.resources), &a.resources)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
     /// Loads a lent item with its typestate. `NotFound` if missing.
     pub async fn load_lent_item(&mut self, id: Id) -> StoreResult<AnyLentItem> {
         let d = LentItemData::get(self.conn(), id)
             .await?
             .ok_or(crate::StoreError::NotFound { record_type: "LentItem", id })?;
-        Ok(AnyLentItem::from_data(d))
+        Ok(AnyLentItem::from_data(d)?)
     }
 }

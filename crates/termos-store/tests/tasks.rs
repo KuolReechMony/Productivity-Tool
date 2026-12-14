@@ -49,7 +49,9 @@ async fn raw_err(st: &Store, update: &str) -> StoreError {
     .execute(st.raw_writer())
     .await
     .unwrap();
-    StoreError::from(sqlx::query(update).bind(id.0).execute(st.raw_writer()).await.unwrap_err())
+    StoreError::from(
+        sqlx::query(sqlx::AssertSqlSafe(update.to_string())).bind(id.0).execute(st.raw_writer()).await.unwrap_err(),
+    )
 }
 
 #[tokio::test]
@@ -253,4 +255,22 @@ async fn trashed_task_status_is_recoverable_from_change_log() {
         .unwrap();
     assert!(after.contains("trashed_at"));
     assert_eq!(load(st, x.id()).await.status, TaskStatus::InProgress);
+}
+
+#[tokio::test]
+async fn generic_create_and_save_refuse_types_with_module_rules() {
+    // P-03: the generic calls would skip L4/T7/T8; they point at the typed method instead.
+    let t = common::store().await;
+    let st = &t.store;
+    let task = termos_core::tasks::Task::try_new(
+        st.clock(),
+        termos_core::tasks::NewTask::new(common::s("t"), "2026-12-20T09:00".parse().unwrap()),
+    )
+    .unwrap();
+    let mut tx = st.write().await.unwrap();
+    let e = tx.create(task.data()).await.unwrap_err();
+    assert!(e.to_string().contains("create_task"), "{e}");
+    tx.create_task(&task).await.unwrap();
+    let e = tx.save("edit", task.data(), task.data()).await.unwrap_err();
+    assert!(e.to_string().contains("save_task"), "{e}");
 }

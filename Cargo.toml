@@ -19,7 +19,7 @@ thiserror = "2"
 url = { version = "2", features = ["serde"] }
 email_address = "0.2"
 opening-hours-syntax = "2"
-sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "uuid", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "uuid", "json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 termos-core = { path = "crates/termos-core" }
 termos-vault = { path = "crates/termos-vault" }

@@ -503,14 +503,15 @@ pub enum AnyJobProspect {
 }
 
 impl AnyJobProspect {
-    /// Wraps stored data by status (consistency is checked on every change and by the DB).
-    pub fn from_data(d: JobProspectData) -> Self {
-        match d.status {
+    /// Wraps stored data by status after re-checking **JP4** (the log ends with the status).
+    pub fn from_data(d: JobProspectData) -> DomainResult<Self> {
+        d.validate(Timestamp::MAX)?;
+        Ok(match d.status {
             JobProspectStatus::Researching => Self::Researching(JobProspect::wrap(d)),
             JobProspectStatus::ReadyToApply => Self::ReadyToApply(JobProspect::wrap(d)),
             JobProspectStatus::Applied => Self::Applied(JobProspect::wrap(d)),
             JobProspectStatus::Abandoned => Self::Abandoned(JobProspect::wrap(d)),
-        }
+        })
     }
     /// The underlying record, whatever the state.
     pub fn data(&self) -> &JobProspectData {
@@ -813,10 +814,21 @@ pub enum AnyJobApplication {
 }
 
 impl AnyJobApplication {
-    /// Wraps stored data by status (consistency is checked on every change and by the DB).
-    pub fn from_data(d: JobApplicationData) -> Self {
+    /// Wraps stored data by status after re-checking that the stage log ends with it (**JA3**)
+    /// and **JA5**.
+    pub fn from_data(d: JobApplicationData) -> DomainResult<Self> {
         use JobApplicationStatus as S;
-        match d.application_status {
+        let mut c = Checks::new();
+        c.require(d.status_log.last().is_some_and(|e| e.status == d.application_status), "JA3", || {
+            "the stage log must end with the current stage".into()
+        });
+        c.require(
+            d.response_required_by.is_none() || matches!(d.application_status, S::Interviewing | S::Offer),
+            "JA5",
+            || "a response deadline only applies while interviewing or holding an offer".into(),
+        );
+        c.finish()?;
+        Ok(match d.application_status {
             S::Applied => Self::Applied(JobApplication::wrap(d)),
             S::Screening => Self::Screening(JobApplication::wrap(d)),
             S::Interviewing => Self::Interviewing(JobApplication::wrap(d)),
@@ -825,7 +837,7 @@ impl AnyJobApplication {
             S::Declined => Self::Declined(JobApplication::wrap(d)),
             S::Rejected => Self::Rejected(JobApplication::wrap(d)),
             S::Withdrawn => Self::Withdrawn(JobApplication::wrap(d)),
-        }
+        })
     }
     /// The underlying record, whatever the state.
     pub fn data(&self) -> &JobApplicationData {

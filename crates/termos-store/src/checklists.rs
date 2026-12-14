@@ -45,6 +45,7 @@ async fn write_steps(conn: &mut SqliteConnection, v: &Checklist) -> StoreResult<
 
 impl Repo for Checklist {
     const TABLE: &'static str = "checklists";
+    const TYPED_API: Option<&'static str> = Some("create_checklist / save_checklist");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -132,6 +133,7 @@ async fn write_checks(conn: &mut SqliteConnection, v: &ChecklistRunData) -> Stor
 
 impl Repo for ChecklistRunData {
     const TABLE: &'static str = "checklist_runs";
+    const TYPED_API: Option<&'static str> = Some("create_run / save_run");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -211,21 +213,26 @@ impl<'s> WriteTx<'s> {
         for id in ids(&v.tags) {
             self.ensure_ref_active::<Tag>("L4", id).await?;
         }
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited template (**L4** on newly added tags) and logs `action`. Existing runs keep their own step snapshot.
     pub async fn save_checklist(&mut self, action: &str, b: &Checklist, a: &Checklist) -> StoreResult<()> {
         for id in ids(&a.tags).into_iter().filter(|i| !b.tags.iter().any(|r| r.id == *i)) {
             self.ensure_ref_active::<Tag>("L4", id).await?;
         }
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
     /// Saves a new run; its template must be Active (**L4**).
     pub async fn create_run(&mut self, v: &ChecklistRunData) -> StoreResult<()> {
         self.ensure_ref_active::<Checklist>("L4", v.checklist_id.id).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
-    /// Loads a run with its typestate (checks **CR1**). `NotFound` if missing.
+    /// Saves a run after a transition (check, skip, complete, abandon).
+    pub async fn save_run(&mut self, action: &str, b: &ChecklistRunData, a: &ChecklistRunData) -> StoreResult<()> {
+        self.save_raw(action, b, a).await
+    }
+
+    /// Loads a run with its typestate (checks **CR1**–**CR3**). `NotFound` if missing.
     pub async fn load_run(&mut self, id: Id) -> StoreResult<AnyChecklistRun> {
         let d = ChecklistRunData::get(self.conn(), id)
             .await?

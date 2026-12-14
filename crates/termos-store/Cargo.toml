@@ -1,4 +1,5 @@
 [package]
+publish = false
 name = "termos-store"
 description = "TermOS SQLite store: migrations, repositories, change log, lifecycle."
 edition.workspace = true

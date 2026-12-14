@@ -103,6 +103,7 @@ link_sql!(
 
 impl Repo for Series {
     const TABLE: &'static str = T;
+    const TYPED_API: Option<&'static str> = Some("create_series / skip_occurrence / stop_series / edit_future");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let r = row(v);
@@ -457,7 +458,7 @@ impl<'s> WriteTx<'s> {
         let mut s = s.clone();
         self.prepare_series(&mut s).await?;
         let s = &s;
-        self.create(s).await?;
+        self.create_raw(s).await?;
         self.generate_series(s.meta.id).await
     }
 
@@ -490,7 +491,7 @@ impl<'s> WriteTx<'s> {
         };
         s.mark_generated(self.clock(), until);
         if s != before {
-            self.save("generate", &before, &s).await?;
+            self.save_raw("generate", &before, &s).await?;
         }
         Ok(out)
     }
@@ -525,7 +526,7 @@ impl<'s> WriteTx<'s> {
         let id = self.create_instance(&before, next).await?;
         let mut s = before.clone();
         s.mark_generated(self.clock(), next);
-        self.save("generate", &before, &s).await?;
+        self.save_raw("generate", &before, &s).await?;
         Ok(Some(id))
     }
 
@@ -533,7 +534,7 @@ impl<'s> WriteTx<'s> {
     pub async fn skip_occurrence(&mut self, id: Id, d: Date) -> StoreResult<()> {
         let s = self.series(id).await?;
         let after = s.clone().try_skip(self.clock(), d)?;
-        self.save("skip_occurrence", &s, &after).await
+        self.save_raw("skip_occurrence", &s, &after).await
     }
 
     /// `unskip_occurrence(date)`: if the date is already behind the high-water mark, the
@@ -541,7 +542,7 @@ impl<'s> WriteTx<'s> {
     pub async fn unskip_occurrence(&mut self, id: Id, d: Date) -> StoreResult<Option<Id>> {
         let s = self.series(id).await?;
         let after = s.clone().try_unskip(self.clock(), d)?;
-        self.save("unskip_occurrence", &s, &after).await?;
+        self.save_raw("unskip_occurrence", &s, &after).await?;
         if d <= after.generated_until && !self.instance_exists(&after, d).await? {
             return Ok(Some(self.create_instance(&after, d).await?));
         }
@@ -660,7 +661,7 @@ impl<'s> WriteTx<'s> {
     pub async fn stop_series(&mut self, id: Id, from: Date) -> StoreResult<()> {
         let s = self.series(id).await?;
         let after = s.clone().try_stop(self.clock(), from)?;
-        self.save("stop", &s, &after).await?;
+        self.save_raw("stop", &s, &after).await?;
         for i in self.instances_from(&after, from).await? {
             if i.movable {
                 self.trash_instance(&after, i.id).await?;
@@ -706,10 +707,10 @@ impl<'s> WriteTx<'s> {
             // itself must still be valid, so only that check may fail here.
             if e.has_rule("T5") || e.has_rule("T3") { Ok(()) } else { Err(e) }
         })?;
-        self.save("edit_future", &s, &old).await?;
+        self.save_raw("edit_future", &s, &old).await?;
         // The new series covers what the old one had generated from `from` onwards.
         new.generated_until = s.generated_until.max(new.generated_until);
-        self.create(&new).await?;
+        self.create_raw(&new).await?;
         for i in self.instances_from(&s, from).await? {
             if !i.movable {
                 continue;
@@ -757,7 +758,7 @@ impl<'s> WriteTx<'s> {
                 after.series = link;
                 after.meta.touch(self.clock());
                 after.validate(self.clock().now())?;
-                self.save("edit_future", &before, &after).await
+                self.save_raw("edit_future", &before, &after).await
             }
             SeriesTarget::Event => {
                 let before =
@@ -774,7 +775,7 @@ impl<'s> WriteTx<'s> {
                 after.series = link;
                 after.meta.touch(self.clock());
                 after.validate(self.clock().now())?;
-                self.save("edit_future", &before, &after).await
+                self.save_raw("edit_future", &before, &after).await
             }
             _ => Ok(()),
         }
@@ -787,7 +788,7 @@ impl<'s> WriteTx<'s> {
         let d = date(T, occurrence)?;
         let after = s.clone().try_record_purged(self.clock(), d)?;
         if after != s {
-            self.save("purge_occurrence", &s, &after).await?;
+            self.save_raw("purge_occurrence", &s, &after).await?;
         }
         Ok(())
     }
@@ -799,7 +800,7 @@ impl<'s> WriteTx<'s> {
         link.detached = true;
         let mut after = before.clone();
         after.series = Some(link);
-        self.save("detach", &before, &after).await
+        self.save_raw("detach", &before, &after).await
     }
 }
 

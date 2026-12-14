@@ -144,6 +144,7 @@ async fn write_prospect_children(conn: &mut SqliteConnection, v: &JobProspectDat
 
 impl Repo for JobProspectData {
     const TABLE: &'static str = "job_prospects";
+    const TYPED_API: Option<&'static str> = Some("create_prospect / save_prospect / apply_to_job");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (role, company, desc, status) =
@@ -256,6 +257,7 @@ async fn write_application_children(conn: &mut SqliteConnection, v: &JobApplicat
 
 impl Repo for JobApplicationData {
     const TABLE: &'static str = "job_applications";
+    const TYPED_API: Option<&'static str> = Some("apply_to_job / save_application");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (pid, st, form) = (v.job_prospect_id.id.0, v.application_status.as_str(), v.application_form.as_str());
@@ -332,6 +334,7 @@ impl Repo for JobApplicationData {
 
 impl Repo for JobPosition {
     const TABLE: &'static str = "job_positions";
+    const TYPED_API: Option<&'static str> = Some("accept / save_position");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (app, title, start, end) =
@@ -462,19 +465,19 @@ impl<'s> WriteTx<'s> {
     /// Loads a prospect with its typestate. `NotFound` if missing.
     pub async fn load_prospect(&mut self, id: Id) -> StoreResult<AnyJobProspect> {
         let d = JobProspectData::get(self.conn(), id).await?.ok_or_else(|| not_found::<JobProspectData>(id))?;
-        Ok(AnyJobProspect::from_data(d))
+        Ok(AnyJobProspect::from_data(d)?)
     }
     /// Loads an application with its typestate. `NotFound` if missing.
     pub async fn load_application(&mut self, id: Id) -> StoreResult<AnyJobApplication> {
         let d = JobApplicationData::get(self.conn(), id).await?.ok_or_else(|| not_found::<JobApplicationData>(id))?;
-        Ok(AnyJobApplication::from_data(d))
+        Ok(AnyJobApplication::from_data(d)?)
     }
 
     /// Saves a new prospect (**L4** on location, contacts, resources, tags) and logs `create`.
     pub async fn create_prospect(&mut self, p: &JobProspect<Researching>) -> StoreResult<()> {
         let d = p.data();
         self.career_refs(d.location.map(|l| l.id), ids(&d.contacts), ids(&d.resources), ids(&d.tags)).await?;
-        self.create(d).await
+        self.create_raw(d).await
     }
 
     /// Edits and status moves that don't involve an application. **JP3**: Applied is only
@@ -493,7 +496,7 @@ impl<'s> WriteTx<'s> {
             added(&b.tags, &a.tags),
         )
         .await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// `apply()`: saves the Applied prospect and creates the application (**JP3**, **JA1**, **JA2**).
@@ -508,8 +511,8 @@ impl<'s> WriteTx<'s> {
             return Err(DomainError::rule("JP3", "application and prospect don't match").into());
         }
         self.career_refs(None, vec![], vec![], ids(&ap.tags)).await?;
-        self.save("apply", b, a).await?;
-        self.create(ap).await
+        self.save_raw("apply", b, a).await?;
+        self.create_raw(ap).await
     }
 
     /// Saves an edited or moved application (**L4** on newly added tags) and logs `action`.
@@ -520,7 +523,7 @@ impl<'s> WriteTx<'s> {
         a: &JobApplicationData,
     ) -> StoreResult<()> {
         self.career_refs(None, vec![], vec![], added(&b.tags, &a.tags)).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// `accept()`: saves the Accepted application and creates the position (**JPo1**, **JPo2**).
@@ -538,8 +541,8 @@ impl<'s> WriteTx<'s> {
         }
         let p = position;
         self.career_refs(p.location.map(|l| l.id), ids(&p.contacts), ids(&p.resources), ids(&p.tags)).await?;
-        self.save("accept", before.data(), after.data()).await?;
-        self.create(p).await
+        self.save_raw("accept", before.data(), after.data()).await?;
+        self.create_raw(p).await
     }
 
     /// Saves an edited position. **JPo2**: `start` is fixed at acceptance. **L4** on newly added refs.
@@ -555,7 +558,7 @@ impl<'s> WriteTx<'s> {
             added(&b.tags, &a.tags),
         )
         .await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// **JP3** (automatic): when the last Live application of an Applied prospect goes, it becomes ReadyToApply.
@@ -570,7 +573,7 @@ impl<'s> WriteTx<'s> {
             && let AnyJobProspect::Applied(p) = self.load_prospect(prospect).await?
         {
             let reopened = p.clone().try_reopen(self.clock())?;
-            self.save("reopen", p.data(), reopened.data()).await?;
+            self.save_raw("reopen", p.data(), reopened.data()).await?;
         }
         Ok(())
     }
@@ -599,7 +602,7 @@ impl<'s> WriteTx<'s> {
         let _: JobApplicationData = self.restore(id).await?;
         if let Some(p) = p {
             let applied = p.clone().try_mark_applied_again(self.clock())?;
-            self.save("applied_again", p.data(), applied.data()).await?;
+            self.save_raw("applied_again", p.data(), applied.data()).await?;
         }
         Ok(())
     }

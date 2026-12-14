@@ -6,7 +6,7 @@
 
 | Layer | Crate(s) | What | Tools | Speed |
 |---|---|---|---|---|
-| L1 Unit | `termos-core` | verified types, each constraint, each transition guard and effect, typestate methods, recurrence math | `cargo nextest`, `rstest` | ms |
+| L1 Unit | `termos-core` | verified types, each constraint, each transition guard and effect, typestate methods, recurrence math | `cargo test` | ms |
 | L2 Property | `termos-core`, `termos-feeds` | invariants over random inputs and random action sequences | `proptest` | < 30 s total |
 | L3 Database | `termos-store` | DDL CHECKs/triggers/indexes match core rules; repositories; lifecycle (L1–L9); change log; migrations | in-memory / temp-file SQLite | < 1 min |
 | L4 Integration | `termos-integrations`, `termos-feeds`, `termos-vault` | HTTP clients against recorded responses, rate limiting, ApiCall logging, feed matching, crypto, auth | `wiremock`, recorded fixtures | < 1 min |

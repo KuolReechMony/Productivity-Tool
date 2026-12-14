@@ -348,6 +348,7 @@ pub async fn upsert_film(conn: &mut SqliteConnection, f: &Film) -> StoreResult<I
 
 impl Repo for TrackingList {
     const TABLE: &'static str = "tracking_lists";
+    const TYPED_API: Option<&'static str> = Some("create_tracking_list / save_tracking_list");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let kind = v.kind.as_str();
@@ -466,6 +467,7 @@ pub async fn tracking_lists(conn: &mut SqliteConnection) -> StoreResult<Vec<Trac
 
 impl Repo for FilmEntryData {
     const TABLE: &'static str = "film_entries";
+    const TYPED_API: Option<&'static str> = Some("create_film_entry / save_film_entry");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (imdb, status, added, rating, notes) = (
@@ -559,6 +561,7 @@ async fn write_viewings(conn: &mut SqliteConnection, v: &FilmEntryData) -> Store
 
 impl Repo for WeatherLocation {
     const TABLE: &'static str = "weather_locations";
+    const TYPED_API: Option<&'static str> = Some("create_weather_location / set_primary_weather_location");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let loc = v.location_id.id.0;
@@ -656,7 +659,7 @@ pub async fn spells(conn: &mut SqliteConnection, loc: Id) -> StoreResult<Vec<Pre
 impl<'s> WriteTx<'s> {
     /// **TL1**: one list per kind (unique index).
     pub async fn create_tracking_list(&mut self, l: &TrackingList) -> StoreResult<()> {
-        self.create(l).await
+        self.create_raw(l).await
     }
 
     /// Saves a list and re-runs matching over stored fixtures immediately.
@@ -669,7 +672,7 @@ impl<'s> WriteTx<'s> {
         if a.kind != b.kind {
             return Err(DomainError::rule("TL1", "a list's kind can't change").into());
         }
-        self.save(action, b, a).await?;
+        self.save_raw(action, b, a).await?;
         let lists = tracking_lists(self.conn()).await?;
         retrack_matches(self.conn(), &lists).await
     }
@@ -679,7 +682,7 @@ impl<'s> WriteTx<'s> {
         for t in &e.tags {
             self.ensure_ref_active::<Tag>("L4", t.id).await?;
         }
-        self.create(e).await
+        self.create_raw(e).await
     }
 
     /// Saves a film entry (L4 on new tags).
@@ -687,7 +690,7 @@ impl<'s> WriteTx<'s> {
         for t in a.tags.iter().filter(|t| !b.tags.contains(t)) {
             self.ensure_ref_active::<Tag>("L4", t.id).await?;
         }
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// Loads a film entry in its state.
@@ -714,9 +717,9 @@ impl<'s> WriteTx<'s> {
             && let Some(old) = current
         {
             let off = old.clone().set_primary(self.clock(), false)?;
-            self.save("unset_primary", &old, &off).await?;
+            self.save_raw("unset_primary", &old, &off).await?;
         }
-        self.create(&w).await?;
+        self.create_raw(&w).await?;
         Ok(w)
     }
 
@@ -737,11 +740,11 @@ impl<'s> WriteTx<'s> {
         let w = WeatherLocation::get(self.conn(), id).await?.ok_or_else(|| not_found::<WeatherLocation>(id))?;
         if let Some(old) = self.primary_weather_location().await?.filter(|o| o.meta.id != id) {
             let off = old.clone().set_primary(self.clock(), false)?;
-            self.save("unset_primary", &old, &off).await?;
+            self.save_raw("unset_primary", &old, &off).await?;
         }
         if !w.is_primary {
             let on = w.clone().set_primary(self.clock(), true)?;
-            self.save("set_primary", &w, &on).await?;
+            self.save_raw("set_primary", &w, &on).await?;
         }
         Ok(())
     }

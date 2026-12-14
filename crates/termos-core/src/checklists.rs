@@ -292,11 +292,12 @@ pub enum AnyChecklistRun {
 }
 
 impl AnyChecklistRun {
-    /// Wraps stored data after checking **CR1**.
+    /// Wraps stored data after re-checking **CR1**–**CR3**.
     pub fn from_data(d: ChecklistRunData) -> DomainResult<Self> {
         if d.checked_at.len() != d.steps.len() {
             return Err(DomainError::rule("CR1", "one check slot per step"));
         }
+        d.validate(Timestamp::MAX)?;
         Ok(match d.status {
             ChecklistRunStatus::InProgress => Self::InProgress(ChecklistRun::wrap(d)),
             ChecklistRunStatus::Completed => Self::Completed(ChecklistRun::wrap(d)),

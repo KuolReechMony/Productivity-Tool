@@ -137,7 +137,7 @@ impl<'s> WriteTx<'s> {
         let before: T = self.load(id).await?;
         let mut after = before.clone();
         f(after.meta_mut(), &*self.store.clock)?;
-        self.save(action, &before, &after).await?;
+        self.save_raw(action, &before, &after).await?;
         Ok(after)
     }
 
@@ -170,7 +170,8 @@ impl<'s> WriteTx<'s> {
                 c = q(&fk.src_col),
                 p = q(&fk.target_table)
             );
-            let missing: i64 = sqlx::query_scalar(&sql).bind(id.0).fetch_one(self.conn()).await?;
+            let missing: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(id.0).fetch_one(self.conn()).await?;
             if missing > 0 {
                 return Err(DomainError::rule("L6", format!("{} points to a purged record", fk.src_col)).into());
             }
@@ -210,7 +211,7 @@ impl<'s> WriteTx<'s> {
         let occurrence: Option<(uuid::Uuid, String)> = if linked {
             let sql =
                 format!("SELECT series_id, series_occurrence FROM {} WHERE id = ? AND series_id IS NOT NULL", q(table));
-            sqlx::query_as(&sql).bind(id.0).fetch_optional(self.conn()).await?
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())).bind(id.0).fetch_optional(self.conn()).await?
         } else {
             None
         };
@@ -237,7 +238,10 @@ impl<'s> WriteTx<'s> {
             .execute(self.conn())
             .await?;
         }
-        sqlx::query(&format!("DELETE FROM {} WHERE id = ?", q(table))).bind(id.0).execute(self.conn()).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {} WHERE id = ?", q(table))))
+            .bind(id.0)
+            .execute(self.conn())
+            .await?;
         if let Some((series, occ)) = occurrence {
             self.record_purged_occurrence(Id(series), &occ).await?;
         }
@@ -248,7 +252,7 @@ impl<'s> WriteTx<'s> {
     pub async fn ensure_ref_active<T: Repo>(&mut self, rule: &'static str, id: Id) -> StoreResult<()> {
         let sql =
             format!("SELECT count(*) FROM {} WHERE id = ? AND archived_at IS NULL AND trashed_at IS NULL", q(T::TABLE));
-        let n: i64 = sqlx::query_scalar(&sql).bind(id.0).fetch_one(self.conn()).await?;
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(id.0).fetch_one(self.conn()).await?;
         if n == 1 {
             Ok(())
         } else {
@@ -263,7 +267,8 @@ impl<'s> WriteTx<'s> {
         for fk in fks {
             let live = if live_only && fk.src_is_record { " AND trashed_at IS NULL" } else { "" };
             let sql = format!("SELECT count(*) FROM {} WHERE {} = ?{live}", q(&fk.src_table), q(&fk.src_col));
-            let n: i64 = sqlx::query_scalar(&sql).bind(id.0).fetch_one(self.conn()).await?;
+            let n: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(id.0).fetch_one(self.conn()).await?;
             if n > 0 {
                 out.push(format!("{}.{} ({n})", fk.src_table, fk.src_col));
             }

@@ -32,7 +32,7 @@ async fn occurrences(tx: &mut WriteTx<'_>, series: Id, table: &str) -> Vec<(Stri
     let sql = format!(
         "SELECT series_occurrence, trashed_at IS NOT NULL FROM {table} WHERE series_id = ? ORDER BY series_occurrence"
     );
-    sqlx::query_as(&sql).bind(series.0).fetch_all(tx.conn()).await.unwrap()
+    sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(series.0).fetch_all(tx.conn()).await.unwrap()
 }
 fn live(v: &[(String, bool)]) -> Vec<&str> {
     v.iter().filter(|(_, t)| !t).map(|(d, _)| d.as_str()).collect()

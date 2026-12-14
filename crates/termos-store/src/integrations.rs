@@ -33,6 +33,7 @@ fn not_found<T: Record>(id: Id) -> StoreError {
 
 impl Repo for Integration {
     const TABLE: &'static str = "integrations";
+    const TYPED_API: Option<&'static str> = Some("create_integration / save_integration");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (provider, name, url, auth) = (v.provider.as_str(), v.name.as_str(), v.base_url.as_str(), json(&v.auth));
@@ -91,6 +92,7 @@ impl Repo for Integration {
 
 impl Repo for CredentialData {
     const TABLE: &'static str = "credentials";
+    const TYPED_API: Option<&'static str> = Some("create_credential / save_credential");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let s = &v.secret.0;
@@ -177,6 +179,7 @@ impl Repo for CredentialData {
 
 impl Repo for FetchJob {
     const TABLE: &'static str = "fetch_jobs";
+    const TYPED_API: Option<&'static str> = Some("create_fetch_job / record_job_run");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let (name, integ, module, trig) = (v.name.as_str(), v.integration_id.id.0, v.module.as_str(), json(&v.trigger));
@@ -294,7 +297,7 @@ impl<'s> WriteTx<'s> {
         if v.enabled {
             return Err(DomainError::rule("IG2", "create disabled, add a credential, then enable").into());
         }
-        self.create(v).await
+        self.create_raw(v).await
     }
 
     /// Edits an integration; enabling goes through `enable_integration` (**IG2**).
@@ -302,7 +305,7 @@ impl<'s> WriteTx<'s> {
         if a.enabled && !b.enabled {
             return Err(DomainError::rule("IG2", "use enable_integration").into());
         }
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// **IG2**: enables only with a usable credential (when the integration needs one).
@@ -311,7 +314,7 @@ impl<'s> WriteTx<'s> {
         let now = self.clock().now();
         let has = default_credential(self.conn(), id, now).await?.is_some();
         let a = b.clone().try_enable(self.clock(), has)?;
-        self.save("enable", &b, &a).await?;
+        self.save_raw("enable", &b, &a).await?;
         Ok(a)
     }
 
@@ -319,7 +322,7 @@ impl<'s> WriteTx<'s> {
     pub async fn disable_integration(&mut self, id: Id) -> StoreResult<Integration> {
         let b = self.integration(id).await?;
         let a = b.clone().try_disable(self.clock())?;
-        self.save("disable", &b, &a).await?;
+        self.save_raw("disable", &b, &a).await?;
         Ok(a)
     }
 
@@ -335,7 +338,7 @@ impl<'s> WriteTx<'s> {
         {
             d.is_default = true;
         }
-        self.create(&d).await?;
+        self.create_raw(&d).await?;
         Ok(d)
     }
 
@@ -351,7 +354,7 @@ impl<'s> WriteTx<'s> {
 
     /// Rotate / verify / edits. The change log gets the fingerprint, never the secret (**CD4**).
     pub async fn save_credential(&mut self, action: &str, b: &CredentialData, a: &CredentialData) -> StoreResult<()> {
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     /// Makes `id` the default credential of its integration (**CD3**).
@@ -370,10 +373,10 @@ impl<'s> WriteTx<'s> {
             && let AnyCredential::Active(old) = self.load_credential(Id(cur)).await?
         {
             let off = old.clone().try_set_default(self.clock(), false)?;
-            self.save("unset_default", old.data(), off.data()).await?;
+            self.save_raw("unset_default", old.data(), off.data()).await?;
         }
         let on = c.clone().try_set_default(self.clock(), true)?;
-        self.save("set_default", c.data(), on.data()).await
+        self.save_raw("set_default", c.data(), on.data()).await
     }
 
     /// `revoke()`. The next Active credential becomes the default; with none left, the
@@ -385,7 +388,7 @@ impl<'s> WriteTx<'s> {
         let was_default = c.data().is_default;
         let integ = c.data().integration_id.id;
         let r = c.clone().try_revoke(self.clock())?;
-        self.save("revoke", c.data(), r.data()).await?;
+        self.save_raw("revoke", c.data(), r.data()).await?;
         if was_default {
             let next = sqlx::query_scalar!(
                 r#"SELECT id as "id: uuid::Uuid" FROM credentials WHERE integration_id = ? AND status = 'Active' AND trashed_at IS NULL
@@ -460,7 +463,7 @@ impl<'s> WriteTx<'s> {
                 .is_some_and(|l| l.to_zoned(tz.clone()).date() == c.at.to_zoned(tz.clone()).date());
             if !same_day {
                 let used = cred.clone().try_mark_used(self.clock())?;
-                self.save("used", cred.data(), used.data()).await?;
+                self.save_raw("used", cred.data(), used.data()).await?;
             }
         }
         Ok(())
@@ -513,7 +516,7 @@ impl<'s> WriteTx<'s> {
     /// Adds a fetch job (L4 on the integration).
     pub async fn create_fetch_job(&mut self, j: &FetchJob) -> StoreResult<()> {
         self.ensure_ref_active::<Integration>("L4", j.integration_id.id).await?;
-        self.create(j).await
+        self.create_raw(j).await
     }
 
     /// Records a run and schedules the next (with backoff after failures).
@@ -527,7 +530,7 @@ impl<'s> WriteTx<'s> {
         let b = FetchJob::get(self.conn(), id).await?.ok_or_else(|| not_found::<FetchJob>(id))?;
         let mut a = b.clone();
         a.record_run(self.clock(), ok, outcome, anchors);
-        self.save("run", &b, &a).await?;
+        self.save_raw("run", &b, &a).await?;
         Ok(a)
     }
 }

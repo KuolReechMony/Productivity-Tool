@@ -147,6 +147,7 @@ join_table!(
 
 impl Repo for FinanceInstitute {
     const TABLE: &'static str = "finance_institutes";
+    const TYPED_API: Option<&'static str> = Some("create_institute / save_institute");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -211,6 +212,7 @@ impl Repo for FinanceInstitute {
 
 impl Repo for FinanceAccount {
     const TABLE: &'static str = "finance_accounts";
+    const TYPED_API: Option<&'static str> = Some("create_account / save_account");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -297,6 +299,7 @@ impl Repo for FinanceAccount {
 
 impl Repo for FinanceTransactionData {
     const TABLE: &'static str = "finance_transactions";
+    const TYPED_API: Option<&'static str> = Some("create_transaction / save_transaction");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -391,6 +394,7 @@ impl Repo for FinanceTransactionData {
 
 impl Repo for FinanceBudget {
     const TABLE: &'static str = "finance_budgets";
+    const TYPED_API: Option<&'static str> = Some("create_budget / save_budget");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -460,6 +464,7 @@ impl Repo for FinanceBudget {
 
 impl Repo for SubscriptionData {
     const TABLE: &'static str = "subscriptions";
+    const TYPED_API: Option<&'static str> = Some("create_subscription / save_subscription");
 
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
@@ -593,7 +598,7 @@ impl<'s> WriteTx<'s> {
     /// Saves a new institute (**L4** on tags, resources, locations) and logs `create`.
     pub async fn create_institute(&mut self, v: &FinanceInstitute) -> StoreResult<()> {
         self.l4_common(ids(&v.tags), ids(&v.resources), ids(&v.locations), vec![]).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited institute (**L4** on newly added refs) and logs `action`.
     pub async fn save_institute(
@@ -609,7 +614,7 @@ impl<'s> WriteTx<'s> {
             vec![],
         )
         .await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     // Accounts
@@ -623,7 +628,7 @@ impl<'s> WriteTx<'s> {
             return Err(rule("FA3", "add opening transactions after the account exists"));
         }
         self.l4_common(ids(&v.tags), ids(&v.resources), vec![], vec![]).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
 
     /// **FA6** (currency), **FA3**/**FA4** (new opening transactions).
@@ -632,7 +637,7 @@ impl<'s> WriteTx<'s> {
             return Err(rule("FA6", "currency can't change once a transaction touches the account"));
         }
         self.l4_common(added(Some(&b.tags), &a.tags), added(Some(&b.resources), &a.resources), vec![], vec![]).await?;
-        self.save(action, b, a).await?;
+        self.save_raw(action, b, a).await?;
         for t in added(Some(&b.opening_transaction_ids), &a.opening_transaction_ids) {
             self.check_opening(a, t).await?;
         }
@@ -761,7 +766,7 @@ impl<'s> WriteTx<'s> {
                 let mut after = acc.clone();
                 after.opening_transaction_ids.push(Ref::new(t.meta.id));
                 after.meta.touch(&*clock);
-                self.save("add_opening_transaction", &acc, &after).await?;
+                self.save_raw("add_opening_transaction", &acc, &after).await?;
             } else {
                 self.check_fa4(&acc).await?;
             }
@@ -772,7 +777,7 @@ impl<'s> WriteTx<'s> {
     /// Saves a new transaction (FT3, FT6, FT7, FT8, L4). If it is Completed, the account's first Completed transaction becomes its opening transaction (**FA5**), otherwise **FA4** is re-checked.
     pub async fn create_transaction(&mut self, t: &FinanceTransactionData) -> StoreResult<()> {
         self.check_transaction(None, t).await?;
-        self.create(t).await?;
+        self.create_raw(t).await?;
         if t.status == FinanceTransactionStatus::Completed {
             self.after_completion(t).await?;
         }
@@ -795,7 +800,7 @@ impl<'s> WriteTx<'s> {
         );
         let a = edited.as_ref().unwrap_or(a);
         self.check_transaction(Some(b), a).await?;
-        self.save(action, b, a).await?;
+        self.save_raw(action, b, a).await?;
         if b.status != FinanceTransactionStatus::Completed && a.status == FinanceTransactionStatus::Completed {
             self.after_completion(a).await?;
         }
@@ -880,7 +885,7 @@ impl<'s> WriteTx<'s> {
     /// Saves a new budget (FB2, FB3, L4) and logs `create`.
     pub async fn create_budget(&mut self, v: &FinanceBudget) -> StoreResult<()> {
         self.check_budget(None, v).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited budget (FB2–FB5, L4) and logs `action`.
     pub async fn save_budget(&mut self, action: &str, b: &FinanceBudget, a: &FinanceBudget) -> StoreResult<()> {
@@ -893,7 +898,7 @@ impl<'s> WriteTx<'s> {
         );
         let a = edited.as_ref().unwrap_or(a);
         self.check_budget(Some(b), a).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 
     // Subscriptions
@@ -930,7 +935,7 @@ impl<'s> WriteTx<'s> {
     /// Saves a new subscription: account Active (**SU5**) with the same currency (**SU3**); **L4** on refs.
     pub async fn create_subscription(&mut self, v: &SubscriptionData) -> StoreResult<()> {
         self.check_subscription(None, v).await?;
-        self.create(v).await
+        self.create_raw(v).await
     }
     /// Saves an edited or transitioned subscription; re-checks **SU5**/**SU3** on reactivation or an account/currency change.
     pub async fn save_subscription(
@@ -940,7 +945,7 @@ impl<'s> WriteTx<'s> {
         a: &SubscriptionData,
     ) -> StoreResult<()> {
         self.check_subscription(Some(b), a).await?;
-        self.save(action, b, a).await
+        self.save_raw(action, b, a).await
     }
 }
 

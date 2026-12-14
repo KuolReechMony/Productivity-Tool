@@ -64,12 +64,14 @@ macro_rules! typestate {
             ),+
         }
         impl $any {
-            /// Wraps stored data by its status. The timestamp/status consistency rules are
-            /// not re-checked here; they are checked on every change and by DB CHECKs.
-            pub fn from_data(d: $data) -> Self {
-                match d.$field {
+            /// Wraps stored data by its status, after re-checking the record's own rules
+            /// (status vs timestamps: **CS3**, **AG2**, **CRQ1**, …) so a corrupt row is never put
+            /// in the wrong typestate (P-04). Checks against "now" can't fail here.
+            pub fn from_data(d: $data) -> DomainResult<Self> {
+                d.validate(Timestamp::MAX)?;
+                Ok(match d.$field {
                     $($status::$st => Self::$st($wrapper::wrap(d))),+
-                }
+                })
             }
             /// The underlying record, whatever the state.
             pub fn data(&self) -> &$data {

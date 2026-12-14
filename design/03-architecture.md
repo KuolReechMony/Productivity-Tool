@@ -7,18 +7,14 @@
 Cargo.toml                 # workspace
 crates/
   termos-core/             # domain: types, validation, typestates, transitions, recurrence math. NO I/O.
-  termos-store/            # SQLite: migrations, repositories, change log, transactions, lifecycle (trash/purge)
-  termos-vault/            # auth (Argon2id, TOTP), key hierarchy, XChaCha20-Poly1305, keychain (optional)
-  termos-integrations/     # HTTP clients per provider, rate limiter, ApiCall logging, FetchJob scheduler
-  termos-feeds/            # feed sync logic: soccer matching rules, weather spells, F1, films (uses integrations + store)
-  termos-analytics/        # DuckDB attach, views/macros (SQL files), query API returning typed results
-  termos-tui/              # ratatui app: layout, regions, modes, keymap, pickers, edit sessions, screens
-  termos-app/              # binary `termos`: config, startup, wiring, logging, $EDITOR handoff
-  termos-testkit/          # fixtures, fake clock, fake providers, DB builders (dev-dependency only)
+  termos-store/            # SQLite: migrations/ (embedded), repositories, change log, lifecycle, recurrence, feeds and integration storage
+  termos-vault/            # auth (Argon2id, TOTP, recovery), key hierarchy, XChaCha20-Poly1305
+  termos-app/              # binary `termos`: config, data dir, system clock, TUI (ratatui), CLI subcommands
+xtask/                     # cargo xtask rule-coverage
 design/                    # these docs
-migrations/                # V0001__init.sql …  (embedded by termos-store)
-analytics/                 # *.sql views and macros (embedded by termos-analytics)
+docs/                      # how the code is built and why
 ```
+Planned, not yet split out (their code lives in the crates above or doesn't exist yet): `termos-integrations` (HTTP clients), `termos-feeds` (sync), `termos-analytics` (DuckDB), `termos-tui` (the TUI is a module of `termos-app` for v0), `termos-testkit` (deferred, P-11).
 
 ### Dependency direction (enforced by `cargo deny`/workspace review)
 ```
@@ -53,17 +49,18 @@ termos-app ─► termos-tui ─► termos-core
 
 ## 3. Domain layer (`termos-core`)
 - **Verified types** (`NonEmptyString`, `Email`, `Money`, `Percent`, …) have private fields and a `TryFrom`/`parse` constructor; invalid values cannot exist.
-- **Typestates** as in the core spec (`Task<Todo>`, …). Each module also has an `Any*` enum for values loaded from the DB, with `fn into_state<S>() -> Result<Task<S>, WrongState>`.
+- **Typestates** as in the core spec (`Task<Todo>`, …). Each module also has an `Any*` enum for values loaded from the DB; `AnyX::from_data` re-checks the status/timestamp rules before wrapping, so a corrupt row never lands in the wrong typestate (P-04). Callers `match` on the enum to get the typed value.
 - **Rules as data:** every constraint has an ID constant (`RuleId::T4`) used in errors, Changes-pane checks and test names.
 ```rust
 pub struct Violation { pub rule: RuleId, pub message: String, pub field: Option<FieldId> }
-pub enum DomainError { Violations(Vec<Violation>), WrongState { from: &'static str, action: &'static str }, NotFound(Id) }
+pub enum DomainError { Violations(Vec<Violation>), WrongState { from: String, action: &'static str }, Invalid { kind: &'static str, message: String } }
 ```
-- **Context for cross-record rules:** methods that need other records (T7 cycles, FT3 currencies, AG5 weights) take a read-only `&dyn RuleContext` that the store implements over a transaction snapshot; tests implement it in memory.
+  A missing record is `StoreError::NotFound` in the store, not a domain error.
+- **Cross-record rules:** core checks what one record (plus small lookup traits such as `TaskLookup` / `TaskGraph`, implemented by the store and by tests) can decide; everything that needs other rows (L4, T7 cycles, FA4, FT3, AG5, JP3, …) is checked by the store's typed write methods (`create_task`, `save_transaction`, …). The generic `WriteTx::create` / `save` refuse types that have such methods (`Repo::TYPED_API`, P-03).
 - **Clock:** all `now`/`today` comes from `trait Clock { fn now(&self) -> Timestamp; fn tz(&self) -> TimeZone; }`. Production uses `SystemClock` + `effective_settings`; tests use `FakeClock`.
 - **Dry-run:** every `try_*` method is pure (`self` in, `Result<Self>` out), so the UI validates drafts by calling the same methods on a cloned value. There is no separate validation code path.
-- **Recurrence:** `Repeat::occurrences(anchor, tz, from, to) -> impl Iterator<Item = DateTime>` and `Series::plan(...) -> Vec<PlannedInstance>` are pure; the store executes the plan.
-- **Change records:** each method returns `(new_value, Vec<Change>)` where `Change { action, before, after }` holds the changed fields; the store writes them to `change_log`.
+- **Recurrence:** `Repeat::matches` / `next_after` and `Series::due_dates(until)` are pure; `Series::build_*` turn a date into a typed instance; the store creates them through each module's typed path and logs them as `generate`.
+- **Change records:** domain methods return the new value only; the store diffs `before`/`after` (serde JSON, changed fields only) and writes the `change_log` row in the same transaction. Secret-derived fields are `Redacted` and serialise to a constant.
 
 ## 4. Store layer (`termos-store`)
 - **sqlx with compile-time checked queries.** `build.rs` applies `migrations/` to a scratch database in `OUT_DIR` and sets `DATABASE_URL` for the crate, so every `sqlx::query!` is checked against the current schema at build time (a typo in a column name is a compile error). `SQLX_OFFLINE=true` skips this for builds that must not touch the filesystem.
@@ -71,7 +68,7 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: &'static s
 - Writes use a pool with **one** connection (serialised writer); reads use a separate read-only pool (`query_only`).
 - **Exception to compile-time checking:** the generic lifecycle operations (trash/restore/purge checks, L4–L7) build SQL from table and column names read from the schema itself (`PRAGMA foreign_key_list`), never from user input, so they use runtime queries. They are exercised for every table by tests.
 - DB constraint failures are mapped back to rule IDs: CHECK constraints are named `CONSTRAINT <RULE>[_suffix]`, unique indexes are named after the rule, triggers `RAISE(ABORT, '<RULE>: …')`.
-- Repositories per record type: `get`, `list(query)`, `insert`, `update`, plus lifecycle `archive/unarchive/trash/restore/purge` implementing L3–L9 generically from a per-table **reference map** (which tables hold required / optional / vec refs to it), generated from the schema at build time and checked by a test against `PRAGMA foreign_key_list`.
+- Repositories per record type: `get`, `list(query)`, `insert`, `update`, plus lifecycle `archive/unarchive/trash/restore/purge` implementing L3–L9 generically from a per-table **reference map** (which tables hold required / optional / vec refs to it), read from `PRAGMA foreign_key_list` when the store opens (always matches the live schema; nothing to keep in sync).
 - `purge` sets `_purge_guard.active = 1`, deletes change-log rows for the record (CH3), inserts a tombstone, applies module rules (FT10, series `skipped` on instance purge), deletes the row, resets the guard. All of it runs inside `SAVEPOINT purge`: if a trigger rejects the DELETE (US3, MD1, …) the savepoint is rolled back, so the history and the guard flag are untouched.
 - Reads use a pool of read-only connections; list queries are paged (`LIMIT/OFFSET` on indexed sort keys, keyset pagination for change_log).
 - Backups: `VACUUM INTO` daily on first start of the day; keep 14.
@@ -127,7 +124,7 @@ Everything else (modes, integrations, lists) lives in the database, not in confi
 
 ## 10. Build, CI and release
 - Toolchain pinned in `rust-toolchain.toml`; MSRV = pinned stable.
-- CI (GitHub Actions) on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo nextest run`, `cargo test --doc`, `cargo deny check` (licences, advisories, bans), coverage with `cargo llvm-cov` (Linux; report only, gates in `04-testing.md`).
+- CI (GitHub Actions) on Linux and Windows: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace` (unit, integration and doc tests; plain `cargo test`, not nextest), `cargo doc` with warnings denied, `cargo xtask rule-coverage --strict`, `cargo deny check` (licences, advisories, bans; `deny.toml`), coverage with `cargo llvm-cov` (Linux; report only, gates in `04-testing.md`).
 - Release: `cargo dist` (or plain workflows) producing Linux x86_64 (`.tar.gz`, `.rpm` for Fedora) and Windows x86_64 (`.zip`).
 - Commits: Conventional Commits; PRs must reference the design section or rule IDs they implement.
 

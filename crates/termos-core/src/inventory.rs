@@ -385,9 +385,10 @@ pub enum AnyLentItem {
 }
 
 impl AnyLentItem {
-    /// Wraps stored data (no check needed: the state is derived from `returned_at`).
-    pub fn from_data(d: LentItemData) -> Self {
-        if d.returned_at.is_some() { Self::Returned(LentItem::wrap(d)) } else { Self::Out(LentItem::wrap(d)) }
+    /// Wraps stored data after re-checking **LI1** (the state is derived from `returned_at`).
+    pub fn from_data(d: LentItemData) -> DomainResult<Self> {
+        d.validate(Timestamp::MAX)?;
+        Ok(if d.returned_at.is_some() { Self::Returned(LentItem::wrap(d)) } else { Self::Out(LentItem::wrap(d)) })
     }
     /// The underlying record, whatever the state.
     pub fn data(&self) -> &LentItemData {

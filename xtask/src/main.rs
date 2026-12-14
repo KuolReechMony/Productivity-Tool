@@ -43,6 +43,13 @@ fn rule_coverage(args: &[String]) {
             if !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit()) {
                 match prev.take() {
                     Some(p) => {
+                        // `f1_1` names F1-1, not F1: move the count over.
+                        if let Some(n) = named.get_mut(&p) {
+                            *n -= 1;
+                            if *n == 0 {
+                                named.remove(&p);
+                            }
+                        }
                         *named.entry(format!("{p}{tok}")).or_default() += 1;
                         continue;
                     }
@@ -70,11 +77,17 @@ fn rule_coverage(args: &[String]) {
         println!("{:<8} {}", r, covered[*r]);
     }
     println!("\n{} / {} rules covered", selected.len() - missing.len(), selected.len());
+    // Tests naming an ID the spec doesn't define (renamed or removed rules), `04-testing.md` §9.
+    let known: BTreeSet<String> = rules.iter().map(|r| r.replace('-', "").to_uppercase()).collect();
+    let stale: Vec<&String> = named.keys().filter(|k| !known.contains(*k)).collect();
+    if !stale.is_empty() {
+        println!("tests name unknown rule ids: {}", stale.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+    }
     if !missing.is_empty() {
         println!("missing: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
-        if strict {
-            std::process::exit(1);
-        }
+    }
+    if strict && (!missing.is_empty() || !stale.is_empty()) {
+        std::process::exit(1);
     }
 }
 
