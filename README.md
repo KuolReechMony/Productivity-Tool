@@ -25,6 +25,7 @@ docs/              how the code is built and why
 | Document | What it covers |
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | System architecture as built: layers, write path, rule enforcement, lifecycle, recurrence, security, database, testing, and how to make common changes |
+| [`INSTALL.md`](INSTALL.md) | Install and uninstall: source build today, the app and its data later |
 | [`docs/decisions.md`](docs/decisions.md) | Design decisions with their reasons and costs, open questions, sharp edges |
 | [`crates/termos-core/README.md`](crates/termos-core/README.md) | Domain crate: module map, how a record is built, conventions |
 | [`crates/termos-store/README.md`](crates/termos-store/README.md) | Store crate: usage, module map, migrations, adding a repository |
@@ -32,6 +33,12 @@ docs/              how the code is built and why
 | [`xtask/README.md`](xtask/README.md) | The rule-coverage tool |
 | [`design/README.md`](design/README.md) | The specification: core spec, UI, DB schema, planned architecture, testing |
 | API reference | `cargo doc --workspace --no-deps --open` (every public item is documented) |
+
+## Installing and uninstalling
+
+See [`INSTALL.md`](INSTALL.md): building from source on Fedora and Windows (what works
+today), how the finished app is meant to be installed, where it keeps its files, and how to
+remove the build, the app and its data.
 
 ## Building and testing
 
