@@ -154,3 +154,28 @@ pub async fn stats(conn: &mut SqliteConnection) -> StoreResult<Vec<(&'static str
     let changes = sqlx::query_scalar!("SELECT count(*) FROM change_log").fetch_one(&mut *conn).await?;
     Ok(vec![("tasks", tasks), ("events", events), ("wikis", wikis), ("change log rows", changes)])
 }
+
+/// Ids of live records of `T`, oldest first; with `archived`, archived ones too (never trashed).
+/// Modules sort the loaded records themselves.
+pub async fn live_ids<T: crate::Repo>(conn: &mut SqliteConnection, archived: bool) -> StoreResult<Vec<Id>> {
+    let extra = if archived { "" } else { " AND archived_at IS NULL" };
+    let sql = format!("SELECT id FROM {} WHERE trashed_at IS NULL{extra} ORDER BY created_at", T::TABLE);
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_all(&mut *conn).await?;
+    Ok(ids(rows))
+}
+
+/// Ids of trashed records of `T` with their trash time (µs), most recent first.
+pub async fn trashed_ids<T: crate::Repo>(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, i64)>> {
+    let sql = format!("SELECT id, trashed_at FROM {} WHERE trashed_at IS NOT NULL ORDER BY trashed_at DESC", T::TABLE);
+    let rows: Vec<(uuid::Uuid, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).fetch_all(&mut *conn).await?;
+    Ok(rows.into_iter().map(|(u, t)| (Id(u), t)).collect())
+}
+
+/// Records of `T`, loaded: live ones (plus archived with `archived`).
+pub async fn live<T: crate::Repo>(conn: &mut SqliteConnection, archived: bool) -> StoreResult<Vec<T>> {
+    let mut out = vec![];
+    for id in live_ids::<T>(conn, archived).await? {
+        out.extend(T::get(conn, id).await?);
+    }
+    Ok(out)
+}

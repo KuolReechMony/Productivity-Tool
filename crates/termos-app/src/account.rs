@@ -12,7 +12,7 @@ use termos_core::tasks::TzName;
 use termos_core::types::{Availability, NonEmptyString};
 use termos_store::Store;
 use termos_store::auth::load_auth;
-use termos_vault::{DataKey, Vault};
+use termos_vault::{DataKey, TotpEnrollment, Vault};
 
 /// Default active hours written at first run (editable later).
 pub const DEFAULT_ACTIVE_HOURS: &str = "Mo-Fr 09:00-17:00";
@@ -98,6 +98,43 @@ impl<'a> Account<'a> {
         code: Option<&str>,
     ) -> Result<DomainResult<()>> {
         self.attempt("change_password", |v, a, c| v.change_password(a, c, old, new, code)).await
+    }
+
+    /// Starts two-factor enrolment: a new secret, as an `otpauth://` URI (for the QR code) and
+    /// base32. Nothing is stored until [`Account::confirm_totp`] succeeds (**AU5**).
+    pub async fn begin_totp(&self, key: &DataKey) -> Result<DomainResult<TotpEnrollment>> {
+        let auth = self.load().await?.context("no account yet")?;
+        Ok(self.vault.begin_totp_enrollment(&auth, key))
+    }
+
+    /// Finishes enrolment with one code from the authenticator; returns the recovery codes
+    /// (shown once).
+    pub async fn confirm_totp(
+        &self,
+        key: &DataKey,
+        enrollment: TotpEnrollment,
+        code: &str,
+    ) -> Result<DomainResult<Vec<SecretString>>> {
+        self.attempt("enable_totp", |v, a, c| v.confirm_totp(a, c, key, enrollment, code)).await
+    }
+
+    /// Turns two-factor off (password and a current code).
+    pub async fn disable_totp(&self, password: &SecretString, code: &str) -> Result<DomainResult<()>> {
+        self.attempt("disable_totp", |v, a, c| v.disable_totp(a, c, password, code)).await
+    }
+
+    /// New recovery codes; needs a logged-in session (the data key) and an authenticator code.
+    pub async fn new_recovery_codes(&self, key: &DataKey, code: &str) -> Result<DomainResult<Vec<SecretString>>> {
+        self.attempt("regenerate_recovery_codes", |v, a, c| v.regenerate_recovery_codes(a, c, key, code)).await
+    }
+
+    /// A new 24-word recovery key (the old one stops working).
+    pub async fn new_recovery_key(
+        &self,
+        password: &SecretString,
+        code: Option<&str>,
+    ) -> Result<DomainResult<SecretString>> {
+        self.attempt("regenerate_recovery_key", |v, a, c| v.regenerate_recovery_key(a, c, password, code)).await
     }
 
     /// Whether two-factor is on (the login screen then asks for a code).

@@ -6,6 +6,7 @@
 //! - [`account`]: first-run setup, unlock and lock, always saving the account record (P-01).
 //! - [`data`]: a synchronous facade over the async store for the UI.
 //! - [`tui`]: the terminal UI (state machine + rendering).
+//! - [`secure`]: copying or saving recovery secrets.
 //! - [`cli`]: the `doctor` and `backup` subcommands.
 
 #![warn(missing_docs)]
@@ -17,4 +18,5 @@ pub mod config;
 pub mod data;
 pub mod input;
 pub mod paths;
+pub mod secure;
 pub mod tui;

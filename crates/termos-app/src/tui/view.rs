@@ -2,146 +2,234 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::calendar::{CalendarEventStore, Monthly};
+use ratatui::widgets::{Block, Borders, Cell as TCell, Clear, Paragraph, Row as TRow, Table, Wrap};
 use secrecy::ExposeSecret;
-use termos_core::events::{EventData, EventStatus};
 use termos_core::settings::Module;
-use termos_core::tasks::{TaskData, TaskStatus};
-use termos_core::time::Timestamp;
 
-use super::app::{App, LineNumbers, LoginMethod, Purpose, RAIL, Rows, Screen, module_name, sub_views};
-use super::forms::Check;
-use crate::input::{fmt_dt, fmt_span};
-
-const BG: Color = Color::Rgb(0x0E, 0x14, 0x16);
-const SURFACE: Color = Color::Rgb(0x16, 0x1D, 0x1E);
-const SURFACE_HI: Color = Color::Rgb(0x1E, 0x26, 0x28);
-const FG: Color = Color::Rgb(0xDD, 0xE4, 0xE5);
-const DIM: Color = Color::Rgb(0x85, 0x93, 0x97);
-const BORDER: Color = Color::Rgb(0x3C, 0x49, 0x4C);
-const ACCENT: Color = Color::Rgb(0x2F, 0xD9, 0xF4);
-const ERROR: Color = Color::Rgb(0xFF, 0x6B, 0x6B);
-const WARN: Color = Color::Rgb(0xFA, 0xCC, 0x15);
-const OK: Color = Color::Rgb(0x4A, 0xDE, 0x80);
-
-fn st(fg: Color) -> Style {
-    Style::new().fg(fg)
-}
+use super::app::{App, LineNumbers, LoginMethod, Purpose, Screen, SecretKind};
+use super::picker::{Calendar, List, Picker, Row};
+use super::screen::{Detail, W};
+use super::style::*;
+use crate::input::fmt_dt;
 
 fn block(title: impl Into<Line<'static>>) -> Block<'static> {
-    Block::new().borders(Borders::ALL).border_type(BorderType::Plain).border_style(st(BORDER)).title(title)
+    Block::new().borders(Borders::ALL).border_style(fg(BORDER)).title(title)
 }
 
 /// Draws the whole UI.
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), area);
-    if area.width < 60 || area.height < 16 {
-        let p = Paragraph::new(format!("TermOS needs at least 60×16 (now {}×{})", area.width, area.height))
-            .alignment(Alignment::Center);
+    if area.width < 40 || area.height < 12 {
+        let p = Paragraph::new(format!("TermOS needs at least 40×12 (now {}×{})", area.width, area.height))
+            .wrap(Wrap { trim: true });
         f.render_widget(p, area);
         return;
     }
     match &app.screen {
         Screen::Main => draw_main(f, app, area),
-        Screen::RecoveryKey(phrase) => draw_recovery_key(f, phrase.expose_secret(), area),
+        Screen::Secret(kind, s) => draw_secret(f, app, *kind, s.expose_secret(), area),
+        Screen::Totp { qr, base32 } => draw_totp(f, app, qr, base32.expose_secret(), area),
         Screen::Setup | Screen::Login => draw_auth(f, app, area),
     }
 }
 
-fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width);
-    let h = h.min(area.height);
-    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+/// Header bar used by the full-screen pages.
+fn header(f: &mut Frame, r: Rect, title: &str) {
+    let l = Line::from(vec![
+        Span::styled(" TERMOS ", fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  {title}"), fg(FG).add_modifier(Modifier::BOLD)),
+    ]);
+    f.render_widget(Paragraph::new(l).style(Style::new().bg(SURFACE)), r);
+}
+
+/// The readable column of a full-screen page: the whole width up to 100 columns, with a margin.
+fn page(area: Rect) -> Rect {
+    let w = area.width.saturating_sub(4).min(100);
+    Rect { x: area.x + 2, y: area.y, width: w, height: area.height }
 }
 
 fn draw_auth(f: &mut Frame, app: &App, area: Rect) {
     let setup = matches!(app.screen, Screen::Setup);
-    let r = centered(area, 64, 12);
-    f.render_widget(Clear, r);
-    let title = if setup { " TermOS — create your account " } else { " TermOS — locked " };
-    let b = block(Span::styled(title, st(ACCENT).add_modifier(Modifier::BOLD)));
-    let inner = b.inner(r);
-    f.render_widget(b, r);
-    let mut lines = vec![];
+    let [top, body, bottom] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    header(f, top, if setup { "create your account" } else { "locked" });
+    let mut lines = vec![Line::from("")];
     if setup {
-        lines.push(Line::from("Welcome. Choose a username and a password (8+ characters)."));
-        lines.push(Line::styled("The password unlocks your data; there is no server to reset it.", st(DIM)));
+        lines.push(Line::from("Welcome. Choose a username and a password (8 or more characters)."));
+        lines.push(Line::styled(
+            "The password unlocks your data on this computer. There is no server that can reset it,",
+            fg(DIM),
+        ));
+        lines.push(Line::styled("so you'll get a recovery key next: keep it somewhere safe.", fg(DIM)));
     } else {
         lines.push(Line::from(format!("Hello, {}.", app.username)));
-        let how = match app.login_method {
-            LoginMethod::Password => "Unlock with your password.",
-            LoginMethod::RecoveryKey => "Forgot the password: enter your 24-word recovery key.",
-            LoginMethod::RecoveryCode => "Forgot the password: enter one recovery code.",
-        };
-        lines.push(Line::styled(how, st(DIM)));
+        lines.push(Line::styled(
+            match app.login_method {
+                LoginMethod::Password => "Unlock with your password.",
+                LoginMethod::RecoveryKey => {
+                    "Forgot your password? Type your 24-word recovery key, then choose a new password."
+                }
+                LoginMethod::RecoveryCode => {
+                    "Forgot your password? Type one recovery code, then choose a new password."
+                }
+            },
+            fg(DIM),
+        ));
     }
     lines.push(Line::from(""));
     if let Some(p) = &app.prompt {
-        lines.push(prompt_line(p.label.as_str(), &p.buf, p.masked));
+        lines.push(prompt_line(&p.label, &p.buf, p.masked));
     }
     lines.push(Line::from(""));
     if let Some(m) = &app.auth_message {
-        lines.push(Line::styled(format!("✗ {m}"), st(ERROR)));
+        lines.push(Line::styled(format!("✗ {m}"), fg(ERROR)));
     }
-    let hint = if setup {
-        "Enter next · Esc start over · Ctrl-c quit"
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), page(body));
+    let hints: &[(&str, &str)] = if setup {
+        &[("Enter", "next"), ("Esc", "start over"), ("Ctrl-c", "quit")]
     } else {
-        "Enter unlock · Tab forgot password · Ctrl-c quit"
+        &[("Enter", "unlock"), ("Tab", "forgot password"), ("Ctrl-c", "quit")]
     };
-    lines.push(Line::styled(hint, st(DIM)));
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    f.render_widget(Paragraph::new(key_line(hints, FG)).style(Style::new().bg(SURFACE)), bottom);
 }
 
 fn prompt_line(label: &str, buf: &str, masked: bool) -> Line<'static> {
     let shown = if masked { "•".repeat(buf.chars().count()) } else { buf.to_string() };
-    Line::from(vec![Span::styled(format!("{label} › "), st(ACCENT)), Span::raw(shown), Span::styled("█", st(ACCENT))])
+    Line::from(vec![Span::styled(format!("{label} › "), fg(ACCENT)), Span::raw(shown), Span::styled("█", fg(ACCENT))])
 }
 
-fn draw_recovery_key(f: &mut Frame, phrase: &str, area: Rect) {
-    let r = centered(area, 76, 16);
-    f.render_widget(Clear, r);
-    let b = block(Span::styled(" Your recovery key — write it down now ", st(WARN).add_modifier(Modifier::BOLD)));
-    let inner = b.inner(r);
-    f.render_widget(b, r);
-    let words: Vec<&str> = phrase.split_whitespace().collect();
-    let mut lines = vec![
-        Line::from("If you forget your password, these 24 words are the only way back in."),
-        Line::styled("They are shown once. Keep them offline (paper, password manager).", st(DIM)),
-        Line::from(""),
-    ];
-    for (i, chunk) in words.chunks(6).enumerate() {
-        let spans: Vec<Span> = chunk
+fn draw_secret(f: &mut Frame, app: &App, kind: SecretKind, secret: &str, area: Rect) {
+    let [top, body, cmd, bottom] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1), Constraint::Length(1)])
+            .areas(area);
+    let title = match kind {
+        SecretKind::RecoveryKey => "your recovery key",
+        SecretKind::RecoveryCodes => "your recovery codes",
+    };
+    header(f, top, title);
+    let r = page(body);
+    let mut lines = vec![Line::from("")];
+    match kind {
+        SecretKind::RecoveryKey => {
+            lines.push(Line::from("If you forget your password, these 24 words are the only way back in."));
+            lines.push(Line::styled(
+                "They are shown once. Keep them offline: on paper, or in a password manager.",
+                fg(DIM),
+            ));
+        }
+        SecretKind::RecoveryCodes => {
+            lines.push(Line::from(
+                "Each code unlocks your account once if you forget your password or lose your phone.",
+            ));
+            lines.push(Line::styled("They are shown once. Keep them offline.", fg(DIM)));
+        }
+    }
+    lines.push(Line::from(""));
+    let words: Vec<&str> = secret.split_whitespace().collect();
+    // As many columns as fit; every word is always shown, wrapping onto more rows.
+    let cell = words.iter().map(|w| w.chars().count()).max().unwrap_or(8) + 5;
+    let cols = (r.width as usize / cell).clamp(1, 6);
+    for chunk in words.chunks(cols).enumerate() {
+        let (row, ws) = chunk;
+        let spans: Vec<Span> = ws
             .iter()
             .enumerate()
-            .map(|(j, w)| Span::styled(format!("{:>2}. {:<10}", i * 6 + j + 1, w), st(FG).add_modifier(Modifier::BOLD)))
+            .map(|(j, w)| {
+                Span::styled(
+                    format!("{:>2}. {:<width$}", row * cols + j + 1, w, width = cell - 4),
+                    fg(FG).add_modifier(Modifier::BOLD),
+                )
+            })
             .collect();
         lines.push(Line::from(spans));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled("Press Enter when you have saved it.", st(ACCENT)));
-    f.render_widget(Paragraph::new(lines), inner);
+    lines.push(Line::from(keys(
+        &[("y", "copy to clipboard"), ("s", "save to a file…"), ("Enter", "I've saved it, continue")],
+        FG,
+    )));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), r);
+    draw_cmd(f, app, cmd);
+    draw_toast_bar(f, app, bottom);
 }
+
+fn draw_totp(f: &mut Frame, app: &App, qr: &[String], base32: &str, area: Rect) {
+    let [top, body, cmd, bottom] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1), Constraint::Length(1)])
+            .areas(area);
+    header(f, top, "turn on two-factor");
+    let r = page(body);
+    let mut lines = vec![
+        Line::from(""),
+        Line::from("1. Scan this code with an authenticator app (Aegis, Google Authenticator, 1Password, …)."),
+        Line::styled("   Can't scan? Type this secret into the app instead:", fg(DIM)),
+        Line::styled(format!("   {base32}"), fg(WARN).add_modifier(Modifier::BOLD)),
+        Line::from("2. Type the 6-digit code the app shows."),
+        Line::from(""),
+    ];
+    let fits = qr.first().is_some_and(|row| row.chars().count() as u16 <= r.width) && qr.len() as u16 + 8 <= r.height;
+    if fits {
+        lines.extend(qr.iter().map(|row| Line::styled(row.clone(), fg(FG))));
+    } else {
+        lines.push(Line::styled(
+            "(the window is too small for the QR code: make it bigger, or type the secret above)",
+            fg(WARN),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines), r);
+    draw_cmd(f, app, cmd);
+    draw_toast_bar(f, app, bottom);
+}
+
+fn draw_toast_bar(f: &mut Frame, app: &App, r: Rect) {
+    let line = match &app.toast {
+        Some((m, err, _)) => Line::styled(format!(" {m}"), fg(if *err { ERROR } else { OK })),
+        None => Line::from(vec![Span::raw(" ")].into_iter().chain(keys(&app.hints(), FG)).collect::<Vec<_>>()),
+    };
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(SURFACE)), r);
+}
+
+const RAIL_W: u16 = 10;
 
 fn draw_main(f: &mut Frame, app: &App, area: Rect) {
     let [top, main, cmd, status] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(5), Constraint::Length(1), Constraint::Length(1)])
             .areas(area);
-    let right_w = (area.width / 3).clamp(30, 60);
+    let right_w = if area.width < 90 { 0 } else { (area.width / 3).clamp(30, 64) };
     let [center, right, rail] =
-        Layout::horizontal([Constraint::Min(30), Constraint::Length(right_w), Constraint::Length(5)]).areas(main);
+        Layout::horizontal([Constraint::Min(30), Constraint::Length(right_w), Constraint::Length(RAIL_W)]).areas(main);
     draw_top(f, app, top);
-    if let Some(s) = &app.edit {
-        let form_h = (s.fields.len() as u16 + 2).min(center.height.saturating_sub(5));
-        let [list, form] = Layout::vertical([Constraint::Min(3), Constraint::Length(form_h)]).areas(center);
+    let picker = app.prompt.as_ref().and_then(|p| p.picker.as_ref());
+    if let Some(form) = &app.form {
+        let picker_h = picker.map_or(0, picker_height);
+        let form_h = (form.fields.len() as u16 + 2).min(center.height.saturating_sub(4 + picker_h));
+        let [list, fa, pa] =
+            Layout::vertical([Constraint::Min(3), Constraint::Length(form_h), Constraint::Length(picker_h)])
+                .areas(center);
         draw_list(f, app, list);
-        draw_form(f, app, form);
-        draw_changes(f, app, right);
+        draw_form(f, app, fa);
+        if let Some(p) = picker {
+            draw_picker(f, app, p, pa);
+        }
+        if right_w > 0 {
+            draw_changes(f, app, right);
+        }
     } else {
-        draw_list(f, app, center);
-        draw_right(f, app, right);
+        if let Some(p) = picker {
+            let h = picker_height(p).min(center.height.saturating_sub(3));
+            let [list, pa] = Layout::vertical([Constraint::Min(3), Constraint::Length(h)]).areas(center);
+            draw_list(f, app, list);
+            draw_picker(f, app, p, pa);
+        } else {
+            draw_list(f, app, center);
+        }
+        if right_w > 0 {
+            draw_right(f, app, right);
+        }
     }
     draw_rail(f, app, rail);
     draw_cmd(f, app, cmd);
@@ -153,405 +241,238 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_top(f: &mut Frame, app: &App, r: Rect) {
     let mode = app.active_mode.as_ref().map(|m| m.name.as_str().to_uppercase()).unwrap_or_default();
-    let mut right = module_name(app.module);
-    let subs = sub_views(app.module);
-    if subs.len() > 1 {
-        right = format!("{right} · {}", subs[app.sub].to_uppercase());
+    let m = app.module();
+    let mut right = format!("{}:{}", m.key, m.name.to_uppercase());
+    if m.views.len() > 1 {
+        right.push_str(&format!(" · {}", app.view().name().to_uppercase()));
     }
-    if app.edit.is_some() {
+    if app.form.is_some() {
         right.push_str(" // EDIT");
     }
     let left = Line::from(vec![
-        Span::styled(" TERMOS ", st(BG).bg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(" TERMOS ", fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
-        Span::styled(format!("[{mode}]"), st(ACCENT)),
+        Span::styled(format!("[{mode}]"), fg(ACCENT)),
     ]);
     f.render_widget(Paragraph::new(left).style(Style::new().bg(SURFACE)), r);
     f.render_widget(
-        Paragraph::new(Span::styled(format!("{right} "), st(FG).add_modifier(Modifier::BOLD)))
+        Paragraph::new(Span::styled(format!("{right} "), fg(FG).add_modifier(Modifier::BOLD)))
             .alignment(Alignment::Right),
         r,
     );
 }
 
 fn draw_rail(f: &mut Frame, app: &App, r: Rect) {
-    let b = block("");
+    let b = Block::new().borders(Borders::LEFT).border_style(fg(BORDER));
     let inner = b.inner(r);
     f.render_widget(b, r);
-    let compact = inner.height < 33;
-    let mut lines = vec![];
-    for (m, key, label, icon) in RAIL.iter().filter(|x| x.0 != Module::Account) {
-        rail_item(&mut lines, app, *m, *key, label, icon, compact);
-    }
-    let acc = RAIL.iter().find(|x| x.0 == Module::Account).expect("account in rail");
-    let mut tail = vec![];
-    tail.push(Line::styled("───", st(BORDER)));
-    rail_item(&mut tail, app, acc.0, acc.1, acc.2, acc.3, true);
-    let top_h = inner.height.saturating_sub(tail.len() as u16);
-    lines.truncate(top_h as usize);
-    f.render_widget(Paragraph::new(lines), Rect { height: top_h, ..inner });
-    f.render_widget(Paragraph::new(tail), Rect { y: inner.y + top_h, height: inner.height - top_h, ..inner });
-}
-
-fn rail_item(lines: &mut Vec<Line<'static>>, app: &App, m: Module, _key: char, label: &str, icon: &str, compact: bool) {
-    let active = app.module == m;
-    let style = if active {
-        st(ACCENT).add_modifier(Modifier::BOLD)
-    } else if !app.enabled(m) {
-        st(BORDER)
-    } else {
-        st(FG)
+    let tall = inner.height >= 36;
+    let item = |lines: &mut Vec<Line<'static>>, i: usize| {
+        let m = &app.modules[i];
+        let active = i == app.cur;
+        let enabled = app.enabled(m.module);
+        let style = if active {
+            fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else if enabled {
+            fg(FG)
+        } else {
+            fg(BORDER)
+        };
+        let bar = if active { Span::styled("▌", fg(ACCENT)) } else { Span::raw(" ") };
+        let num =
+            Span::styled(m.key.to_string(), if enabled { fg(KEY).add_modifier(Modifier::BOLD) } else { fg(BORDER) });
+        lines.push(Line::from(vec![bar.clone(), num, Span::raw(" "), Span::styled(m.icon, style)]));
+        lines.push(Line::from(vec![bar, Span::styled(m.name.to_string(), style)]));
+        if tall {
+            lines.push(Line::from(""));
+        }
     };
-    let bar = if active { Span::styled("▌", st(ACCENT)) } else { Span::raw(" ") };
-    lines.push(Line::from(vec![bar.clone(), Span::styled(format!("{icon} "), style)]));
-    lines.push(Line::from(vec![bar, Span::styled(label.to_string(), style)]));
-    if !compact {
-        lines.push(Line::from(""));
+    let acc = app.modules.iter().position(|m| m.module == Module::Account);
+    let mut lines = vec![];
+    for i in 0..app.modules.len() {
+        if Some(i) != acc {
+            item(&mut lines, i);
+        }
     }
+    let mut tail = vec![Line::styled("─".repeat(inner.width as usize), fg(BORDER))];
+    if let Some(a) = acc {
+        item(&mut tail, a);
+    }
+    let tail_h = (tail.len() as u16).min(inner.height);
+    let top_h = inner.height - tail_h;
+    f.render_widget(Paragraph::new(lines), Rect { height: top_h, ..inner });
+    f.render_widget(Paragraph::new(tail), Rect { y: inner.y + top_h, height: tail_h, ..inner });
 }
 
 fn gutter(app: &App, i: usize) -> String {
     match app.line_numbers {
         LineNumbers::Off => String::new(),
-        LineNumbers::Absolute => format!("{:>3} ", i + 1),
-        LineNumbers::Relative if i == app.cursor => format!("{:<3} ", i + 1),
-        LineNumbers::Relative => format!("{:>3} ", i.abs_diff(app.cursor)),
+        LineNumbers::Absolute => format!("{:>3}", i + 1),
+        LineNumbers::Relative if i == app.cursor => format!("{:<3}", i + 1),
+        LineNumbers::Relative => format!("{:>3}", i.abs_diff(app.cursor)),
     }
-}
-
-fn task_glyph(t: &TaskData, app: &App) -> (&'static str, Color) {
-    let c = app.clock();
-    match t.status {
-        TaskStatus::Todo if t.is_overdue(c) => ("●", ERROR),
-        TaskStatus::Todo if !t.is_available(c) => ("●", DIM),
-        TaskStatus::Todo => ("●", FG),
-        TaskStatus::InProgress if t.is_overdue(c) => ("◐", ERROR),
-        TaskStatus::InProgress => ("◐", ACCENT),
-        TaskStatus::Waiting => ("◌", WARN),
-        TaskStatus::Done => ("✓", OK),
-        TaskStatus::Cancelled => ("✗", DIM),
-    }
-}
-
-fn event_glyph(e: &EventData, app: &App) -> (&'static str, Color) {
-    let now = app.clock().now();
-    match e.status {
-        EventStatus::Cancelled => ("✗", DIM),
-        _ if e.attended => ("✓", OK),
-        _ if e.missed(app.clock()) => ("!", ERROR),
-        _ if e.start_at() <= now && now < e.end_at() => ("◉", ACCENT),
-        _ if e.end_at() <= now => ("○", DIM),
-        _ => ("○", FG),
-    }
-}
-
-fn micros(us: i64) -> String {
-    Timestamp::from_microsecond(us)
-        .map(|t| fmt_dt(t.to_zoned(jiff::tz::TimeZone::system()).datetime()))
-        .unwrap_or_default()
 }
 
 fn draw_list(f: &mut Frame, app: &App, r: Rect) {
-    let subs = sub_views(app.module);
-    let sub = if subs.len() > 1 { format!(" · {}", subs[app.sub]) } else { String::new() };
-    let filt = if app.filter.is_empty() { String::new() } else { format!(" /{}", app.filter) };
-    let name = format!("{:?}", app.module);
+    let m = app.module();
+    let view = app.view();
+    let sub = if m.views.len() > 1 { format!(" · {}", view.name()) } else { String::new() };
+    let mut extra = vec![];
+    if let Some((c, asc)) = app.sort
+        && let Some(col) = view.columns().get(c)
+    {
+        extra.push(format!("sort: {} {}", col.name.to_lowercase(), if asc { "↑" } else { "↓" }));
+    }
+    if let Some(s) = &app.status_filter {
+        extra.push(format!("show: {s}"));
+    }
+    if !app.search.is_empty() {
+        extra.push(format!("/{}", app.search));
+    }
+    if app.show_archived {
+        extra.push("+archived".into());
+    }
     let title = Line::from(vec![
-        Span::styled(format!(" {name}{sub} "), st(FG).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("({}){filt} ", app.rows.len()), st(DIM)),
+        Span::styled(format!(" {} ", m.key), fg(KEY).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{}{sub} ", m.name), fg(FG).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("({}) {}", app.rows.len(), extra.join("  ")), fg(DIM)),
     ]);
-    let focused = app.edit.is_none();
-    let b = block(title).border_style(st(if focused { ACCENT } else { BORDER }));
+    let focused = app.form.is_none();
+    let b = block(title).border_style(fg(if focused { ACCENT } else { BORDER }));
     let inner = b.inner(r);
     f.render_widget(b, r);
-    if matches!(app.rows, Rows::NotYet) {
-        let msg = vec![
-            Line::from(""),
-            Line::styled(format!("{name} is not in v0 yet."), st(FG)),
-            Line::styled("Its data model and rules exist (see design/); the screens come next.", st(DIM)),
-            Line::styled("Available now: Tasks (gt), Events (ge), Wikis (gw), Account (ga).", st(DIM)),
-        ];
-        f.render_widget(Paragraph::new(msg).alignment(Alignment::Center), inner);
-        return;
-    }
     if app.rows.is_empty() {
-        let hint = match app.module {
-            Module::Tasks => "n: new task",
-            Module::Events => "n: new event",
-            Module::Wikis => "n: new page",
-            _ => "nothing here",
-        };
-        let txt = if app.filter.is_empty() {
-            hint.to_string()
+        let txt = if app.search.is_empty() && app.status_filter.is_none() {
+            view.empty().to_string()
         } else {
-            format!("no match for /{} · Esc clears", app.filter)
+            "nothing matches · [Esc] clear".to_string()
         };
-        f.render_widget(
-            Paragraph::new(vec![Line::from(""), Line::styled(txt, st(DIM))]).alignment(Alignment::Center),
-            inner,
-        );
+        let line = hint_line(&txt);
+        f.render_widget(Paragraph::new(vec![Line::from(""), line]).alignment(Alignment::Center), inner);
         return;
     }
-    let wide = inner.width >= 90;
-    let (header, widths, rows): (Vec<&str>, Vec<Constraint>, Vec<Row>) = match &app.rows {
-        Rows::Tasks(v) => {
-            let mut w = vec![Constraint::Length(4), Constraint::Length(2), Constraint::Min(12), Constraint::Length(16)];
-            let mut h = vec!["", "", "TITLE", "DUE ↑"];
-            if wide {
-                h.extend(["REVIEW", "EST"]);
-                w.extend([Constraint::Length(10), Constraint::Length(7)]);
+    let cols: Vec<(usize, super::screen::Col)> =
+        view.columns().into_iter().enumerate().filter(|(_, c)| inner.width >= c.min_list_width).collect();
+    let mut widths =
+        vec![Constraint::Length(if app.line_numbers == LineNumbers::Off { 0 } else { 3 }), Constraint::Length(1)];
+    widths.extend(cols.iter().map(|(_, c)| match c.width {
+        W::Fixed(n) => Constraint::Length(n),
+        W::Flex(n) => Constraint::Min(n),
+    }));
+    let mut header = vec![TCell::from(""), TCell::from("")];
+    header.extend(cols.iter().map(|(i, c)| {
+        let mark = match app.sort {
+            Some((s, asc)) if s == *i => {
+                if asc {
+                    " ↑"
+                } else {
+                    " ↓"
+                }
             }
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    let (g, c) = task_glyph(t, app);
-                    let mut cells = vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(g).style(st(c)),
-                        Cell::from(t.title.as_str().to_string()),
-                        Cell::from(fmt_dt(t.due_date)).style(st(if t.is_overdue(app.clock()) { ERROR } else { FG })),
-                    ];
-                    if wide {
-                        cells.push(Cell::from(t.review_date.map(|d| d.to_string()).unwrap_or_default()).style(st(DIM)));
-                        cells.push(
-                            Cell::from(t.estimate.as_ref().map(|s| fmt_span(&s.0)).unwrap_or_default()).style(st(DIM)),
-                        );
-                    }
-                    Row::new(cells)
-                })
-                .collect();
-            (h, w, rows)
-        }
-        Rows::Events(v) => {
-            let h = vec!["", "", "WHEN", "TITLE", "DURATION"];
-            let w = vec![
-                Constraint::Length(4),
-                Constraint::Length(2),
-                Constraint::Length(17),
-                Constraint::Min(12),
-                Constraint::Length(9),
-            ];
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    let (g, c) = event_glyph(e, app);
-                    let dur = e.start.until(e.end).map(|s| fmt_span(&s)).unwrap_or_default();
-                    Row::new(vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(g).style(st(c)),
-                        Cell::from(e.start.strftime("%a %m-%d %H:%M").to_string()),
-                        Cell::from(e.title.as_str().to_string()),
-                        Cell::from(dur).style(st(DIM)),
-                    ])
-                })
-                .collect();
-            (h, w, rows)
-        }
-        Rows::Wikis(v) => {
-            let h = vec!["", "TITLE", "UPDATED"];
-            let w = vec![Constraint::Length(4), Constraint::Min(12), Constraint::Length(16)];
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    Row::new(vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(p.title.as_str().to_string()),
-                        Cell::from(fmt_dt(p.meta.updated_at.to_zoned(app.clock().tz()).datetime())).style(st(DIM)),
-                    ])
-                })
-                .collect();
-            (h, w, rows)
-        }
-        Rows::Profile(v) => {
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, (k, val))| {
-                    Row::new(vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(k.clone()).style(st(DIM)),
-                        Cell::from(val.clone()),
-                    ])
-                })
-                .collect();
-            (vec!["", "", ""], vec![Constraint::Length(4), Constraint::Length(16), Constraint::Min(10)], rows)
-        }
-        Rows::Modes(v) => {
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, m)| {
-                    let mods: Vec<String> = m.modules.iter().map(|x| format!("{x:?}")).collect();
-                    Row::new(vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(if m.is_active { "●" } else { " " }).style(st(ACCENT)),
-                        Cell::from(m.name.as_str().to_string()),
-                        Cell::from(mods.join(", ")).style(st(DIM)),
-                    ])
-                })
-                .collect();
-            (
-                vec!["", "", "MODE", "MODULES"],
-                vec![Constraint::Length(4), Constraint::Length(2), Constraint::Length(12), Constraint::Min(10)],
-                rows,
-            )
-        }
-        Rows::Trash(v) => {
-            let rows = v
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    Row::new(vec![
-                        Cell::from(gutter(app, i)).style(st(DIM)),
-                        Cell::from(t.record_type).style(st(DIM)),
-                        Cell::from(t.title.clone()),
-                        Cell::from(micros(t.trashed_at)).style(st(DIM)),
-                    ])
-                })
-                .collect();
-            (
-                vec!["", "TYPE", "TITLE", "TRASHED"],
-                vec![Constraint::Length(4), Constraint::Length(6), Constraint::Min(10), Constraint::Length(16)],
-                rows,
-            )
-        }
-        Rows::NotYet => unreachable!(),
-    };
-    // Keep the cursor visible: scroll by whole pages of the visible height.
+            _ => "",
+        };
+        TCell::from(format!("{}{mark}", c.name))
+    }));
     let visible = inner.height.saturating_sub(1).max(1) as usize;
     let offset = app.cursor.saturating_sub(visible - 1);
-    let rows: Vec<Row> =
-        rows.into_iter()
-            .enumerate()
-            .skip(offset)
-            .take(visible)
-            .map(|(i, row)| {
-                if i == app.cursor { row.style(Style::new().bg(SURFACE_HI).add_modifier(Modifier::BOLD)) } else { row }
-            })
-            .collect();
-    let t = Table::new(rows, widths).header(Row::new(header).style(st(DIM)));
+    let rows: Vec<TRow> = app
+        .rows
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible)
+        .map(|(i, it)| {
+            let mut cells = vec![
+                TCell::from(gutter(app, i)).style(fg(DIM)),
+                TCell::from(if it.archived { "⊘" } else { it.glyph.0 }).style(fg(tone(it.glyph.1))),
+            ];
+            cells.extend(cols.iter().map(|(ci, _)| {
+                let c = it.cells.get(*ci);
+                TCell::from(c.map(|c| c.text.clone()).unwrap_or_default()).style(fg(if it.archived {
+                    DIM
+                } else {
+                    c.map_or(FG, |c| tone(c.tone))
+                }))
+            }));
+            let row = TRow::new(cells);
+            if i == app.cursor { row.style(Style::new().bg(SURFACE_HI).add_modifier(Modifier::BOLD)) } else { row }
+        })
+        .collect();
+    let t = Table::new(rows, widths).header(TRow::new(header).style(fg(DIM))).column_spacing(1);
     f.render_widget(t, inner);
 }
 
-fn kv(k: &str, v: impl Into<String>) -> Line<'static> {
-    Line::from(vec![Span::styled(format!("{k:<15}"), st(DIM)), Span::raw(v.into())])
+/// A hint text where `[x]` parts are drawn as keys.
+fn hint_line(s: &str) -> Line<'static> {
+    let mut spans = vec![];
+    let mut rest = s;
+    while let Some(a) = rest.find('[') {
+        let Some(b) = rest[a..].find(']') else { break };
+        spans.push(Span::styled(rest[..a].to_string(), fg(DIM)));
+        spans.push(key(&rest[a + 1..a + b]));
+        rest = &rest[a + b + 1..];
+    }
+    spans.push(Span::styled(rest.to_string(), fg(DIM)));
+    Line::from(spans)
 }
 
 fn draw_right(f: &mut Frame, app: &App, r: Rect) {
-    let b = block(Span::styled(" Details ", st(FG)));
+    let b = block(Span::styled(" Details ", fg(FG)));
     let inner = b.inner(r);
     f.render_widget(b, r);
-    if !app.details || app.rows.is_empty() {
-        let hint = match app.rows {
-            Rows::Modes(_) => "Enter: activate",
-            Rows::Trash(_) => "r: restore • D: purge",
-            Rows::NotYet | Rows::Profile(_) => "",
-            _ => "Enter: open • e: edit",
-        };
-        f.render_widget(
-            Paragraph::new(vec![Line::from(""), Line::styled(hint, st(DIM))]).alignment(Alignment::Center),
-            inner,
-        );
+    let Some(it) = app.selected() else {
+        return;
+    };
+    if !app.details || it.details.is_empty() {
+        let mut lines = vec![Line::from("")];
+        if !it.details.is_empty() {
+            lines.push(Line::from(keys(&[("Enter", "open"), ("e", "edit")], DIM)));
+        }
+        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
         return;
     }
-    let i = app.cursor;
-    let c = app.clock();
     let mut lines: Vec<Line> = vec![];
-    match &app.rows {
-        Rows::Tasks(v) => {
-            let t = &v[i];
-            lines.push(Line::styled(t.title.as_str().to_string(), st(FG).add_modifier(Modifier::BOLD)));
-            lines.push(Line::from(""));
-            let mut status = format!("{:?}", t.status);
-            if t.is_overdue(c) {
-                status.push_str(" · overdue");
-            } else if t.status == TaskStatus::Todo && !t.is_available(c) {
-                status.push_str(" · not yet available");
-            }
-            lines.push(kv("Status", status));
-            lines.push(kv("Due", fmt_dt(t.due_date)));
-            if t.original_due_date != t.due_date {
-                lines.push(kv("Original due", fmt_dt(t.original_due_date)));
-            }
-            if let Some(a) = t.available_from {
-                lines.push(kv("Available from", fmt_dt(a)));
-            }
-            if let Some(d) = t.review_date {
-                lines.push(kv("Review", d.to_string()));
-            }
-            if let Some(e) = &t.estimate {
-                lines.push(kv("Estimate", fmt_span(&e.0)));
-            }
-            if let Some(w) = &t.waiting_on {
-                lines.push(kv("Waiting on", w.as_str().to_string()));
-            }
-            lines.push(kv("Time zone", t.tz.as_str().to_string()));
-            if t.series.is_some() {
-                lines.push(kv("Series", "generated by a recurring series"));
-            }
-            if let Some(d) = &t.description {
-                lines.push(Line::from(""));
-                lines.extend(d.as_str().lines().map(|l| Line::from(l.to_string())));
-            }
+    for d in &it.details {
+        match d {
+            Detail::Heading(h) => lines.push(Line::styled(h.clone(), fg(FG).add_modifier(Modifier::BOLD))),
+            Detail::Kv(k, v, t) => lines.push(Line::from(vec![
+                Span::styled(format!("{k:<15}"), fg(DIM)),
+                Span::styled(v.clone(), fg(tone(*t))),
+            ])),
+            Detail::Text(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
+            Detail::Markdown(m) => lines.extend(markdown(m)),
+            Detail::Gap => lines.push(Line::from("")),
         }
-        Rows::Events(v) => {
-            let e = &v[i];
-            lines.push(Line::styled(e.title.as_str().to_string(), st(FG).add_modifier(Modifier::BOLD)));
-            lines.push(Line::from(""));
-            let mut status = format!("{:?}", e.status);
-            if e.attended {
-                status.push_str(" · attended");
-            } else if e.missed(c) {
-                status.push_str(" · missed");
-            }
-            lines.push(kv("Status", status));
-            lines.push(kv("Start", fmt_dt(e.start)));
-            lines.push(kv("End", fmt_dt(e.end)));
-            lines.push(kv("Time zone", e.tz.as_str().to_string()));
-            if let Some(d) = &e.description {
-                lines.push(Line::from(""));
-                lines.extend(d.as_str().lines().map(|l| Line::from(l.to_string())));
-            }
-        }
-        Rows::Wikis(v) => {
-            let w = &v[i];
-            lines.push(Line::styled(w.title.as_str().to_string(), st(FG).add_modifier(Modifier::BOLD)));
-            lines.push(Line::from(""));
-            lines.extend(markdown(w.notes.as_str()));
-        }
-        _ => {}
     }
     if !app.history.is_empty() {
         lines.push(Line::from(""));
-        lines.push(Line::styled("History", st(DIM)));
+        lines.push(Line::styled("History", fg(DIM)));
         for (a, at) in &app.history {
+            let when = termos_core::time::from_micros(*at).to_zoned(app.clock().tz()).datetime();
             lines.push(Line::from(vec![
-                Span::styled(format!(" {} ", micros(*at)), st(DIM)),
+                Span::styled(format!(" {} ", fmt_dt(when)), fg(DIM)),
                 Span::raw(a.replace('_', " ")),
             ]));
         }
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled("e edit · Esc close", st(DIM)));
+    lines.push(Line::from(keys(&[("e", "edit"), ("Esc", "close")], DIM)));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-/// Minimal Markdown styling for the wiki reader (`01-ui.md` §10.7).
+/// Light Markdown styling (`01-ui.md` §10.7).
 fn markdown(s: &str) -> Vec<Line<'static>> {
     let mut code = false;
     s.lines()
         .map(|l| {
             if l.trim_start().starts_with("```") {
                 code = !code;
-                return Line::styled(l.to_string(), st(DIM));
+                return Line::styled(l.to_string(), fg(DIM));
             }
             if code {
-                Line::styled(l.to_string(), st(DIM))
+                Line::styled(l.to_string(), fg(DIM))
             } else if let Some(h) = l.strip_prefix('#') {
-                Line::styled(h.trim_start_matches('#').trim().to_string(), st(ACCENT).add_modifier(Modifier::BOLD))
+                Line::styled(h.trim_start_matches('#').trim().to_string(), fg(ACCENT).add_modifier(Modifier::BOLD))
             } else if let Some(item) = l.trim_start().strip_prefix("- ").or_else(|| l.trim_start().strip_prefix("* ")) {
                 Line::from(format!("  • {item}"))
             } else {
@@ -562,35 +483,58 @@ fn markdown(s: &str) -> Vec<Line<'static>> {
 }
 
 fn draw_form(f: &mut Frame, app: &App, r: Rect) {
-    let Some(s) = &app.edit else { return };
-    let title = Line::from(vec![
-        Span::styled(format!(" {} ", s.title()), st(ACCENT).add_modifier(Modifier::BOLD)),
-        Span::styled("w save  q quit ", st(DIM)),
-    ]);
-    let b = block(title).border_style(st(ACCENT));
+    let Some(form) = &app.form else { return };
+    let mut title = vec![Span::styled(format!(" {} ", form.title), fg(ACCENT).add_modifier(Modifier::BOLD))];
+    title.extend(keys(&[("w", "save"), ("q", "quit")], FG));
+    title.push(Span::raw(" "));
+    let b = block(Line::from(title)).border_style(fg(ACCENT));
     let inner = b.inner(r);
     f.render_widget(b, r);
-    let lines: Vec<Line> = s
+    let label_w = form.fields.iter().map(|f| f.label.chars().count()).max().unwrap_or(10) + 1;
+    let visible = inner.height.max(1) as usize;
+    let offset = form.sel.saturating_sub(visible - 1);
+    let lines: Vec<Line> = form
         .fields
         .iter()
         .enumerate()
+        .skip(offset)
+        .take(visible)
         .map(|(i, fl)| {
-            let sel = i == s.sel;
-            let marker = if sel { "▶ " } else { "  " };
-            let changed = if fl.changed() { "●" } else { " " };
-            let val = fl.value().unwrap_or("∅");
-            let mut first = val.lines().next().unwrap_or("").to_string();
-            if val.lines().count() > 1 {
+            let sel = i == form.sel;
+            let bad = form.field_problems(i).next().is_some();
+            let mark = if bad {
+                Span::styled("✗", fg(ERROR))
+            } else if fl.changed() {
+                Span::styled("●", fg(WARN))
+            } else {
+                Span::raw(" ")
+            };
+            let shown = fl.display();
+            let mut first = shown.lines().next().unwrap_or("").to_string();
+            if shown.lines().count() > 1 {
                 first.push('…');
             }
+            let label_style = if fl.read_only {
+                fg(BORDER)
+            } else if sel {
+                fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                fg(DIM)
+            };
             let mut spans = vec![
-                Span::styled(marker, st(ACCENT)),
-                Span::styled(format!("{:<15}", fl.label), if sel { st(ACCENT) } else { st(DIM) }),
-                Span::styled(format!("{changed} "), st(WARN)),
-                Span::styled(first, if fl.value().is_none() { st(DIM) } else { st(FG) }),
+                Span::styled(if sel { "▶ " } else { "  " }, fg(ACCENT)),
+                Span::styled(
+                    format!("{:<label_w$}", format!("{}{}", fl.label, if fl.required { "*" } else { "" })),
+                    label_style,
+                ),
+                mark,
+                Span::raw(" "),
+                Span::styled(first, if fl.value().is_none() { fg(DIM) } else { fg(FG) }),
             ];
-            if fl.ty.multiline() {
-                spans.push(Span::styled("   ↗ $EDITOR", st(DIM)));
+            if fl.kind.multiline() {
+                spans.push(Span::raw("  "));
+                spans.push(key("E"));
+                spans.push(Span::styled(" $EDITOR", fg(DIM)));
             }
             let line = Line::from(spans);
             if sel { line.style(Style::new().bg(SURFACE_HI)) } else { line }
@@ -599,63 +543,185 @@ fn draw_form(f: &mut Frame, app: &App, r: Rect) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The Changes pane: what will change, and per field whether it is valid.
 fn draw_changes(f: &mut Frame, app: &App, r: Rect) {
-    let Some(s) = &app.edit else { return };
-    let n = s.changes();
-    let mut title = vec![Span::styled(format!(" Changes ({n}) "), st(FG))];
+    let Some(form) = &app.form else { return };
+    let n = form.changes();
+    let mut title = vec![Span::styled(format!(" Changes ({n}) "), fg(FG))];
     if n > 0 {
-        title.push(Span::styled("unsaved ", st(WARN)));
+        title.push(Span::styled("unsaved ", fg(WARN)));
     }
     let b = block(Line::from(title));
     let inner = b.inner(r);
     f.render_widget(b, r);
     let mut lines = vec![];
-    for fl in s.fields.iter().filter(|f| f.changed()) {
-        lines.push(Line::styled(fl.label.to_string(), st(FG).add_modifier(Modifier::BOLD)));
-        if fl.ty.multiline() {
+    for fl in form.fields.iter().filter(|f| f.changed()) {
+        lines.push(Line::styled(fl.label.to_string(), fg(FG).add_modifier(Modifier::BOLD)));
+        if fl.kind.multiline() {
             let old = fl.saved.as_deref().map_or(0, |v| v.lines().count());
             let new = fl.value().map_or(0, |v| v.lines().count());
-            lines.push(Line::styled(format!("  {old} → {new} lines"), st(WARN)));
+            lines.push(Line::styled(format!("  {old} → {new} lines"), fg(WARN)));
         } else {
-            if !s.is_new() {
-                lines.push(Line::styled(format!("  - {}", fl.saved.as_deref().unwrap_or("∅")), st(ERROR)));
+            if !form.is_new {
+                lines.push(Line::styled(format!("  - {}", fl.display_saved()), fg(ERROR)));
             }
-            lines.push(Line::styled(format!("  + {}", fl.value().unwrap_or("∅")), st(OK)));
+            lines.push(Line::styled(format!("  + {}", fl.display()), fg(OK)));
         }
     }
-    lines.push(Line::styled("─".repeat(inner.width as usize), st(BORDER)));
-    lines.push(Line::styled("Checks", st(DIM)));
-    let mut checks = s.checks.clone();
-    checks.sort_by_key(|c| match c {
-        Check::Fail(_) => 0,
-        Check::Warn(_) => 1,
-        Check::Pass(_) => 2,
-    });
-    for c in &checks {
-        lines.push(match c {
-            Check::Fail(m) => Line::styled(format!(" ✗ {m}"), st(ERROR)),
-            Check::Warn(m) => Line::styled(format!(" ⚠ {m}"), st(WARN)),
-            Check::Pass(m) => Line::styled(format!(" ✓ {m}"), st(OK)),
-        });
+    if n > 0 {
+        lines.push(Line::styled("─".repeat(inner.width as usize), fg(BORDER)));
+    }
+    lines.push(Line::styled("Fields", fg(DIM)));
+    for (i, fl) in form.fields.iter().enumerate().filter(|(_, f)| !f.read_only) {
+        let probs: Vec<&str> = form.field_problems(i).collect();
+        if probs.is_empty() {
+            lines.push(Line::from(vec![Span::styled(" ✓ ", fg(OK)), Span::styled(fl.label.to_string(), fg(DIM))]));
+        } else {
+            lines.push(Line::from(vec![
+                Span::styled(" ✗ ", fg(ERROR)),
+                Span::styled(fl.label.to_string(), fg(FG).add_modifier(Modifier::BOLD)),
+            ]));
+            for p in probs {
+                lines.push(Line::styled(format!("    {p}"), fg(ERROR)));
+            }
+        }
+    }
+    for p in form.general_problems() {
+        lines.push(Line::styled(format!(" ✗ {p}"), fg(ERROR)));
+    }
+    for w in &form.warnings {
+        lines.push(Line::styled(format!(" ⚠ {w}"), fg(WARN)));
     }
     lines.push(Line::from(""));
-    lines.push(Line::styled("u undo field  U undo all", st(DIM)));
-    lines.push(Line::styled("w save        q discard", st(DIM)));
+    lines.push(Line::from(keys(&[("u", "undo field"), ("U", "undo all")], DIM)));
+    lines.push(Line::from(keys(&[("w", "save"), ("q", "discard")], DIM)));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn picker_height(p: &Picker) -> u16 {
+    match p {
+        Picker::Calendar(_) => 11,
+        Picker::List(l) => (l.visible().len() as u16).clamp(1, 8) + 3 + u16::from(l.multi),
+    }
+}
+
+fn draw_picker(f: &mut Frame, app: &App, p: &Picker, r: Rect) {
+    let label = app.prompt.as_ref().map(|p| p.label.clone()).unwrap_or_default();
+    let b = block(Span::styled(format!(" Pick — {label} "), fg(ACCENT))).border_style(fg(ACCENT));
+    let inner = b.inner(r);
+    f.render_widget(Clear, r);
+    f.render_widget(b, r);
+    match p {
+        Picker::Calendar(c) => draw_calendar(f, app, c, inner),
+        Picker::List(l) => draw_list_picker(f, l, inner),
+    }
+}
+
+fn to_time_date(d: termos_core::time::Date) -> Option<time::Date> {
+    let m = time::Month::try_from(d.month() as u8).ok()?;
+    time::Date::from_calendar_date(i32::from(d.year()), m, d.day() as u8).ok()
+}
+
+fn draw_calendar(f: &mut Frame, app: &App, c: &Calendar, r: Rect) {
+    let today = app.clock().now_civil().date();
+    let mut ev = CalendarEventStore::default();
+    if let Some(t) = to_time_date(today) {
+        ev.add(t, fg(OK).add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
+    }
+    if let Some(s) = c.saved.and_then(to_time_date) {
+        ev.add(s, fg(WARN));
+    }
+    if let Some(cur) = to_time_date(c.cursor) {
+        ev.add(cur, Style::new().fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD));
+    }
+    let Some(display) = to_time_date(c.cursor) else { return };
+    let cal = Monthly::new(display, ev)
+        .show_month_header(fg(FG).add_modifier(Modifier::BOLD))
+        .show_weekdays_header(fg(DIM))
+        .show_surrounding(fg(BORDER))
+        .default_style(fg(FG));
+    let [left, right] = Layout::horizontal([Constraint::Length(24), Constraint::Min(10)]).areas(r);
+    f.render_widget(cal, left);
+    let mut info = vec![Line::from(vec![
+        Span::styled("picked  ", fg(DIM)),
+        Span::styled(c.text(), fg(ACCENT).add_modifier(Modifier::BOLD)),
+    ])];
+    if let Some(t) = c.time {
+        info.push(Line::from(vec![
+            Span::styled("time    ", fg(DIM)),
+            Span::styled(t.strftime("%H:%M").to_string(), fg(FG)),
+        ]));
+    }
+    info.push(Line::from(vec![Span::styled("today   ", fg(DIM)), Span::styled(today.to_string(), fg(OK))]));
+    if let Some(s) = c.saved {
+        info.push(Line::from(vec![Span::styled("saved   ", fg(DIM)), Span::styled(s.to_string(), fg(WARN))]));
+    }
+    info.push(Line::from(""));
+    info.push(Line::from(keys(&[("←→", "day"), ("↑↓", "week")], DIM)));
+    info.push(Line::from(keys(&[("PgUp/PgDn", "month"), ("Home", "today")], DIM)));
+    if c.time.is_some() {
+        info.push(Line::from(keys(&[("Shift+↑↓", "±15 min"), ("Shift+←→", "±1 h")], DIM)));
+    }
+    info.push(Line::from(keys(&[("Enter", "set")], DIM)));
+    f.render_widget(Paragraph::new(info), right);
+}
+
+fn draw_list_picker(f: &mut Frame, l: &List, r: Rect) {
+    let rows = l.visible();
+    let mut lines = vec![];
+    if l.multi {
+        let sel = l.selected_labels();
+        lines.push(Line::from(vec![
+            Span::styled("selected: ", fg(DIM)),
+            Span::styled(if sel.is_empty() { "none".into() } else { sel.join(", ") }, fg(OK)),
+        ]));
+    }
+    let h = r.height.saturating_sub(lines.len() as u16).max(1) as usize;
+    let offset = l.cursor.saturating_sub(h - 1);
+    for (i, row) in rows.iter().enumerate().skip(offset).take(h) {
+        let cur = i == l.cursor;
+        let (mark, text, style) = match row {
+            Row::Opt(o) => {
+                let o = &l.opts[*o];
+                let on = l.selected.contains(&o.key);
+                (
+                    if l.multi { if on { "[x] " } else { "[ ] " } } else { "" },
+                    o.label.clone(),
+                    fg(if on { OK } else { FG }),
+                )
+            }
+            Row::Create(t) => ("+ ", format!("create \"{t}\""), fg(ACCENT)),
+        };
+        let line = Line::from(vec![
+            Span::styled(if cur { "▶ " } else { "  " }, fg(ACCENT)),
+            Span::styled(format!("{mark}{text}"), style),
+        ]);
+        lines.push(if cur { line.style(Style::new().bg(SURFACE_HI)) } else { line });
+    }
+    if rows.is_empty() {
+        lines.push(Line::styled("  nothing matches", fg(DIM)));
+    }
+    f.render_widget(Paragraph::new(lines), r);
 }
 
 fn draw_cmd(f: &mut Frame, app: &App, r: Rect) {
     let line = match &app.prompt {
         Some(p) => match p.purpose {
             Purpose::Command => {
-                Line::from(vec![Span::styled(":", st(ACCENT)), Span::raw(p.buf.clone()), Span::styled("█", st(ACCENT))])
+                Line::from(vec![Span::styled(":", fg(ACCENT)), Span::raw(p.buf.clone()), Span::styled("█", fg(ACCENT))])
             }
             Purpose::Search => {
-                Line::from(vec![Span::styled("/", st(ACCENT)), Span::raw(p.buf.clone()), Span::styled("█", st(ACCENT))])
+                Line::from(vec![Span::styled("/", fg(ACCENT)), Span::raw(p.buf.clone()), Span::styled("█", fg(ACCENT))])
             }
-            _ => prompt_line(&p.label, &p.buf, p.masked),
+            _ => {
+                let mut l = prompt_line(&p.label, &p.buf, p.masked);
+                if !p.hint.is_empty() {
+                    l.spans.push(Span::styled(format!("   {}", p.hint), fg(DIM)));
+                }
+                l
+            }
         },
-        None => Line::styled("›", st(DIM)),
+        None => Line::styled("›", fg(DIM)),
     };
     f.render_widget(Paragraph::new(line), r);
 }
@@ -667,58 +733,107 @@ fn draw_status(f: &mut Frame, app: &App, r: Rect, full: Rect) {
         Some(_) => ("INSERT", WARN),
         None => ("NORMAL", ACCENT),
     };
-    let pos = if let Some(s) = &app.edit {
-        format!("field {}/{}", s.sel + 1, s.fields.len())
+    let pos = if let Some(form) = &app.form {
+        format!("field {}/{}", form.sel + 1, form.fields.len())
     } else if app.rows.is_empty() {
         String::new()
     } else {
         format!("row {}/{}", app.cursor + 1, app.rows.len())
     };
-    let mut hint = app.hints().to_string();
-    if let Some(Purpose::Field) = app.prompt.as_ref().map(|p| &p.purpose)
-        && let Some(s) = &app.edit
-    {
-        hint = format!("{} · {hint}", s.fields[s.sel].ty.hint());
-    }
-    let left = Line::from(vec![
-        Span::styled(format!(" {badge} "), st(BG).bg(color).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {hint}"), st(DIM)),
-    ]);
-    f.render_widget(Paragraph::new(left).style(Style::new().bg(SURFACE)), r);
+    let mut spans =
+        vec![Span::styled(format!(" {badge} "), fg(BG).bg(color).add_modifier(Modifier::BOLD)), Span::raw(" ")];
+    spans.extend(keys(&app.hints(), FG));
+    f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(SURFACE)), r);
     let right = match &app.toast {
-        Some((m, err, _)) => Span::styled(format!("{m}  "), st(if *err { ERROR } else { OK })),
-        None => Span::styled(format!("{pos}  {}×{} ", full.width, full.height), st(DIM)),
+        Some((m, err, _)) => Span::styled(format!(" {m} "), fg(if *err { ERROR } else { OK })),
+        None => Span::styled(format!(" {pos}  {}×{} ", full.width, full.height), fg(DIM)),
     };
-    // Toasts win over hints: draw them with a background so they stay readable over long hints.
     let w = (right.width() as u16).min(r.width);
-    let rr = Rect { x: r.x + r.width - w, width: w, ..r };
-    f.render_widget(Paragraph::new(right).style(Style::new().bg(SURFACE)), rr);
+    f.render_widget(
+        Paragraph::new(right).style(Style::new().bg(SURFACE)),
+        Rect { x: r.x + r.width - w, width: w, ..r },
+    );
 }
 
 fn draw_help(f: &mut Frame, area: Rect) {
-    let r = centered(area, 78, 30);
+    let w = area.width.saturating_sub(4).min(96);
+    let h = area.height.saturating_sub(2).min(34);
+    let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
     f.render_widget(Clear, r);
-    let b = block(Span::styled(" Keys (any key closes) ", st(ACCENT)));
+    let b = block(Line::from(vec![Span::styled(" Keys ", fg(ACCENT)), Span::styled("(any key closes) ", fg(DIM))]))
+        .border_style(fg(ACCENT));
     let inner = b.inner(r);
     f.render_widget(b, r);
-    let rows: &[(&str, &str)] = &[
-        ("Move", "j/k ↑/↓ · 5j · gg/G · Ctrl-d/Ctrl-u"),
-        ("Modules", "gt tasks · ge events · gw wikis · ga account (gf gj gc gn gk gi gF: not in v0)"),
-        ("Sub-views", "[ and ]"),
-        ("Records", "Enter details · e edit · n new · d trash · u undo trash (30 s)"),
-        ("Tasks", "s start · c complete · W wait · r resume · C cancel · R reviewed · O reopen"),
-        ("Events", "a attended · A unmark · C cancel · r reinstate"),
-        ("Account", "Modes: Enter activates · Trash: r restore, D purge"),
-        ("Edit session", "j/k field · Enter edit · E $EDITOR · x clear · u/U undo · w save · q discard"),
-        ("Command line", "Ctrl-u clear · Ctrl-w word · Ctrl-r saved value · Esc cancel"),
-        ("Search", "/text filters the list · Esc clears"),
-        ("Commands", ":w :q :wq :q! :mode <name> :new [module] :trash :restore"),
-        ("", ":passwd :lock :messages :set nu|rnu|nonu :help"),
-        ("Lock", "L or :lock (also automatic after the idle time in config)"),
+    let rows: &[(&str, &[(&str, &str)])] = &[
+        ("Windows", &[("g1", "Tasks"), ("g2", "Events"), ("g3", "Money"), ("g4", "Career"), ("g5", "School")]),
+        ("", &[("g6", "Food"), ("g7", "Wikis"), ("g8", "Lists"), ("g9", "Items"), ("g0", "Feeds"), ("ga", "Me")]),
+        ("Move", &[("j/k", "down/up"), ("5j", "5 down"), ("gg/G", "top/bottom"), ("Ctrl-d/u", "half page")]),
+        (
+            "Views",
+            &[
+                ("[ ]", "sub-view"),
+                ("/", "search"),
+                ("f", "filter"),
+                ("o", "sort (again: flip)"),
+                ("O", "unsort"),
+                ("zA", "archived"),
+            ],
+        ),
+        (
+            "Records",
+            &[
+                ("Enter", "details"),
+                ("e", "edit"),
+                ("n", "new"),
+                ("d", "trash"),
+                ("u", "undo trash"),
+                ("y", "copy title"),
+            ],
+        ),
+        (
+            "Forms",
+            &[
+                ("j/k", "field"),
+                ("Enter", "edit field"),
+                ("E", "$EDITOR"),
+                ("x", "clear"),
+                ("u/U", "undo"),
+                ("w", "save"),
+                ("q", "discard"),
+            ],
+        ),
+        (
+            "Pickers",
+            &[
+                ("←→↑↓", "move"),
+                ("PgUp/PgDn", "month"),
+                ("Shift+arrows", "time"),
+                ("Space", "toggle"),
+                ("Enter", "set"),
+            ],
+        ),
+        ("Typing", &[("Ctrl-u", "clear"), ("Ctrl-w", "word"), ("Ctrl-r", "saved value"), ("Esc", "cancel")]),
+        ("App", &[("m", "switch mode"), ("L", "lock"), ("?", "this help"), (":q", "quit")]),
+        (
+            "Commands",
+            &[
+                (":w", "save"),
+                (":wq", "save+quit"),
+                (":q!", "quit"),
+                (":new <module>", ""),
+                (":archive", ""),
+                (":unarchive", ""),
+            ],
+        ),
+        ("", &[(":trash", ""), (":restore", "trash"), (":mode <name>", ""), (":passwd", ""), (":set nu|rnu|nonu", "")]),
     ];
-    let lines: Vec<Line> = rows
-        .iter()
-        .map(|(k, v)| Line::from(vec![Span::styled(format!("{k:<14}"), st(ACCENT)), Span::raw(v.to_string())]))
-        .collect();
+    let mut lines = vec![];
+    for (head, ks) in rows {
+        let mut spans = vec![Span::styled(format!("{head:<10}"), fg(ACCENT))];
+        spans.extend(keys(ks, FG));
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled("Each module adds its own keys: they are listed on the status line.", fg(DIM)));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

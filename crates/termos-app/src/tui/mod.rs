@@ -1,9 +1,20 @@
-//! The terminal UI: [`app`] is the state machine, [`view`] draws it, [`forms`] holds edit
-//! sessions, and [`run`] owns the terminal (raw mode, alternate screen, `$EDITOR` suspension,
-//! auto-lock on idle).
+//! The terminal UI.
+//!
+//! - [`app`]: the state machine (keys in, state and [`app::Effect`]s out).
+//! - [`screen`]: what a module screen provides; [`modules`]: the screens themselves.
+//! - [`form`] and [`picker`]: edit forms with per-field checks, calendar and list pickers.
+//! - [`records`]: trash, restore, purge, archive and history for every record type.
+//! - [`view`] and [`style`]: rendering.
+//! - [`run`]: owns the terminal (raw mode, `$EDITOR` suspension, clipboard, Save dialog,
+//!   auto-lock on idle).
 
 pub mod app;
-pub mod forms;
+pub mod form;
+pub mod modules;
+pub mod picker;
+pub mod records;
+pub mod screen;
+pub mod style;
 pub mod view;
 
 use std::io::Write;
@@ -44,6 +55,15 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, editor: &str, auto_
                 match app.key(k) {
                     Effect::None => {}
                     Effect::Quit => return Ok(()),
+                    Effect::Copy(text) => {
+                        let r = crate::secure::copy(&text);
+                        app.copied(r);
+                    }
+                    Effect::SaveDialog(name) => {
+                        let r = crate::secure::save_dialog(&name);
+                        terminal.clear()?;
+                        app.dialog_done(r);
+                    }
                     Effect::Editor { name, text } => {
                         ratatui::restore();
                         let edited = edit_in_editor(editor, &name, &text);

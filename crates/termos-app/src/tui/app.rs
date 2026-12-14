@@ -1,27 +1,25 @@
-//! The UI state machine. [`App::key`] turns one key press into state changes and, at most, one
-//! [`Effect`] for the run loop (quit, or suspend for `$EDITOR`). Nothing here touches the
-//! terminal, so the whole flow is testable with a fake clock and a temp database.
+//! The UI state machine. [`App::key`] turns one key press into state changes and, at most,
+//! one [`Effect`] for the run loop (quit, `$EDITOR`, clipboard, Save dialog). Nothing here
+//! touches the terminal, so every flow is testable with a fake clock and a temp database.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::{ExposeSecret, SecretString};
 use termos_core::Id;
-use termos_core::events::{AnyEvent, EventData};
 use termos_core::settings::{Mode, Module};
-use termos_core::tasks::{AnyTask, OpenTaskState, Task, TaskData};
 use termos_core::time::Clock;
-use termos_core::wikis::Wiki;
-use termos_core::{DomainError, DomainResult};
-use termos_store::queries::{EventView, TaskView, TrashItem};
-use termos_store::{StoreError, StoreResult, WriteTx};
-use termos_vault::{DataKey, Vault};
+use termos_vault::{DataKey, TotpEnrollment, Vault};
 
-use super::forms::{EditSession, Plan, domain_lines};
+use super::form::{Field, Form, Kind, Opt, Out, plain};
+use super::modules;
+use super::picker::{Picker, Row};
+use super::records::{self, Op};
+use super::screen::{Act, AppCmd, Ask, Ctx, Item, Key, ModuleDef, View, store_msg};
 use crate::account::Account;
 use crate::data::Db;
-use crate::input::{parse_date, parse_datetime};
 
 /// How long `u` can undo a trash.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
@@ -42,6 +40,19 @@ pub enum Effect {
         /// Initial content.
         text: String,
     },
+    /// Copy text to the clipboard, then call [`App::copied`].
+    Copy(String),
+    /// Show the Save dialog with this file name, then call [`App::dialog_done`].
+    SaveDialog(String),
+}
+
+/// What a secret screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    /// The 24-word recovery key.
+    RecoveryKey,
+    /// One-time recovery codes.
+    RecoveryCodes,
 }
 
 /// Which full screen is showing.
@@ -49,10 +60,17 @@ pub enum Effect {
 pub enum Screen {
     /// First run: create the account.
     Setup,
-    /// The 24-word recovery key, shown once after setup or a key-based reset.
-    RecoveryKey(SecretString),
     /// Locked: log in (or recover).
     Login,
+    /// A secret shown once (recovery key or codes), with copy and save.
+    Secret(SecretKind, SecretString),
+    /// Two-factor enrolment: QR code and the secret in text.
+    Totp {
+        /// QR code rows (half-block characters).
+        qr: Vec<String>,
+        /// The secret in base32, for typing into an authenticator.
+        base32: SecretString,
+    },
     /// The main layout.
     Main,
 }
@@ -64,7 +82,7 @@ pub enum LoginMethod {
     Password,
     /// Forgotten password: 24-word recovery key, then a new password.
     RecoveryKey,
-    /// Forgotten password: one recovery code, then a new password (two-factor accounts).
+    /// Forgotten password: one recovery code, then a new password.
     RecoveryCode,
 }
 
@@ -91,32 +109,48 @@ pub enum Purpose {
     RecoverNew(SecretString),
     /// Recovery: new password again.
     RecoverConfirm(SecretString, SecretString),
-    /// `:passwd`: current password.
+    /// Password change: current password.
     PasswdOld,
-    /// `:passwd`: new password.
+    /// Password change: new password.
     PasswdNew(SecretString),
-    /// `:passwd`: new password again.
+    /// Password change: new password again.
     PasswdConfirm(SecretString, SecretString),
-    /// `:passwd` with two-factor: authenticator code.
+    /// Password change with two-factor: code.
     PasswdCode(SecretString, SecretString),
-    /// Editing the selected field of the edit session.
+    /// Two-factor on: first code from the authenticator.
+    TotpConfirm,
+    /// Two-factor off: password.
+    TotpOffPass,
+    /// Two-factor off: code.
+    TotpOffCode(SecretString),
+    /// New recovery codes: authenticator code.
+    CodesCode,
+    /// New recovery key: password.
+    KeyPass,
+    /// New recovery key: code.
+    KeyCode(SecretString),
+    /// Where to save a secret (when there is no Save dialog).
+    SavePath,
+    /// Editing the selected field of the form.
     Field,
-    /// Reason for `W` (wait).
-    WaitReason(Id),
-    /// Next review date for `R` (blank = none).
-    NextReview(Id),
-    /// Due date of the task created by `O` (reopen as new).
-    ReopenDue(Id),
+    /// A view's question (`tag`, the row it was asked about).
+    Ask(&'static str, Option<Id>),
     /// Typed confirmation for purge.
     Purge(&'static str, Id, String),
     /// `y`/`n` before discarding unsaved changes; `true` = then quit.
     Discard(bool),
+    /// `o`: sort column.
+    Sort,
+    /// `f`: status filter.
+    Filter,
+    /// `m`: mode switcher.
+    Mode,
 }
 
 /// The command line while it collects input.
 #[derive(Debug)]
 pub struct Prompt {
-    /// Prompt label (`due date`).
+    /// Label (`due date`).
     pub label: String,
     /// What has been typed.
     pub buf: String,
@@ -124,86 +158,10 @@ pub struct Prompt {
     pub masked: bool,
     /// What happens on `Enter`.
     pub purpose: Purpose,
-}
-
-/// List rows of the current module and sub-view.
-#[derive(Debug, Clone)]
-pub enum Rows {
-    /// Tasks.
-    Tasks(Vec<TaskData>),
-    /// Events.
-    Events(Vec<EventData>),
-    /// Wiki pages.
-    Wikis(Vec<Wiki>),
-    /// Account → Profile (label, value).
-    Profile(Vec<(String, String)>),
-    /// Account → Modes.
-    Modes(Vec<Mode>),
-    /// Account → Trash.
-    Trash(Vec<TrashItem>),
-    /// A module that isn't in v0 yet.
-    NotYet,
-}
-
-impl Rows {
-    /// Number of rows.
-    pub fn len(&self) -> usize {
-        match self {
-            Rows::Tasks(v) => v.len(),
-            Rows::Events(v) => v.len(),
-            Rows::Wikis(v) => v.len(),
-            Rows::Profile(v) => v.len(),
-            Rows::Modes(v) => v.len(),
-            Rows::Trash(v) => v.len(),
-            Rows::NotYet => 0,
-        }
-    }
-    /// True if there are no rows.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// Title of row `i`, for search and yank.
-    pub fn title(&self, i: usize) -> String {
-        match self {
-            Rows::Tasks(v) => v[i].title.as_str().into(),
-            Rows::Events(v) => v[i].title.as_str().into(),
-            Rows::Wikis(v) => v[i].title.as_str().into(),
-            Rows::Profile(v) => format!("{} {}", v[i].0, v[i].1),
-            Rows::Modes(v) => v[i].name.as_str().into(),
-            Rows::Trash(v) => v[i].title.clone(),
-            Rows::NotYet => String::new(),
-        }
-    }
-}
-
-/// Every module in rail order, with its key, label and fallback icon (`01-ui.md` §4.1).
-pub const RAIL: [(Module, char, &str, &str); 11] = [
-    (Module::Tasks, 't', "TSK", "✓"),
-    (Module::Events, 'e', "EVT", "◷"),
-    (Module::Finance, 'f', "FIN", "$"),
-    (Module::Career, 'j', "JOB", "◆"),
-    (Module::College, 'c', "EDU", "Δ"),
-    (Module::Nutrition, 'n', "FOD", "◉"),
-    (Module::Wikis, 'w', "WIK", "§"),
-    (Module::Checklists, 'k', "CHK", "≡"),
-    (Module::Inventory, 'i', "INV", "■"),
-    (Module::Feeds, 'F', "FED", "≈"),
-    (Module::Account, 'a', "ACC", "⚙"),
-];
-
-/// Sub-view names of a module.
-pub fn sub_views(m: Module) -> &'static [&'static str] {
-    match m {
-        Module::Tasks => &["Open", "Done", "Cancelled", "All"],
-        Module::Events => &["Upcoming", "Past", "Cancelled"],
-        Module::Account => &["Profile", "Modes", "Trash"],
-        _ => &[""],
-    }
-}
-
-/// Upper-case display name of a module.
-pub fn module_name(m: Module) -> String {
-    format!("{m:?}").to_uppercase()
+    /// The picker (calendar or list), if the value type has one.
+    pub picker: Option<Picker>,
+    /// Syntax hint.
+    pub hint: &'static str,
 }
 
 /// Line-number style (`:set nu|rnu|nonu`).
@@ -217,10 +175,9 @@ pub enum LineNumbers {
     Off,
 }
 
-/// A trash that `u` can still undo.
 #[derive(Debug, Clone)]
 struct Undo {
-    record_type: &'static str,
+    record: &'static str,
     id: Id,
     title: String,
     at: Instant,
@@ -231,34 +188,45 @@ pub struct App {
     db: Db,
     clock: Arc<dyn Clock>,
     vault: Vault,
+    key: Option<DataKey>,
+    enrollment: Option<TotpEnrollment>,
     /// Current screen.
     pub screen: Screen,
     /// Login method on the Login screen.
     pub login_method: LoginMethod,
-    /// Lines shown in the auth box under the prompt (errors, hints).
+    /// Message under the auth prompt (errors, hints).
     pub auth_message: Option<String>,
     /// Two-factor is enabled for the account.
     pub needs_code: bool,
     /// Username, once known.
     pub username: String,
-    key: Option<DataKey>,
     /// The command line, when collecting input.
     pub prompt: Option<Prompt>,
-    /// Current module.
-    pub module: Module,
-    /// Current sub-view index.
-    pub sub: usize,
-    /// Rows of the current list (after the search filter).
-    pub rows: Rows,
+    /// Every module in rail order.
+    pub modules: Vec<ModuleDef>,
+    /// Index of the current module.
+    pub cur: usize,
+    subs: Vec<usize>,
+    all_rows: Vec<Item>,
+    /// Rows after search, status filter and sort.
+    pub rows: Vec<Item>,
     /// Selected row.
     pub cursor: usize,
     /// Right pane shows Details.
     pub details: bool,
-    /// The open edit session.
-    pub edit: Option<EditSession>,
-    /// Live search filter.
-    pub filter: String,
-    /// Modes (rail order) and the active one.
+    /// Recent change-log actions of the selected record: `(action, µs)`.
+    pub history: Vec<(String, i64)>,
+    /// The open edit form.
+    pub form: Option<Form>,
+    /// Live search text.
+    pub search: String,
+    /// Status filter (`f`).
+    pub status_filter: Option<String>,
+    /// Sort column and direction (`o`); `None` = the view's own order.
+    pub sort: Option<(usize, bool)>,
+    /// Show archived records (`zA`).
+    pub show_archived: bool,
+    /// Modes in rail order.
     pub modes: Vec<Mode>,
     /// The active mode.
     pub active_mode: Option<Mode>,
@@ -270,48 +238,55 @@ pub struct App {
     pub help: bool,
     /// Line-number style.
     pub line_numbers: LineNumbers,
-    /// Recent history of the selected record (action, µs) for the Details pane.
-    pub history: Vec<(String, i64)>,
-    pending_g: bool,
+    pending: Option<char>,
     count: Option<usize>,
     undo: Option<Undo>,
+    secret_to_save: Option<(SecretKind, SecretString)>,
 }
 
 impl App {
     /// Opens the app on `db`: Setup on first run, otherwise Login.
     pub fn new(db: Db, vault: Vault, line_numbers: LineNumbers) -> anyhow::Result<Self> {
-        let clock: Arc<dyn Clock> = db.store().clock_arc();
+        let clock = db.store().clock_arc();
+        let modules = modules::all();
+        let subs = vec![0; modules.len()];
         let mut app = Self {
             db,
             clock,
             vault,
+            key: None,
+            enrollment: None,
             screen: Screen::Login,
             login_method: LoginMethod::Password,
             auth_message: None,
             needs_code: false,
             username: String::new(),
-            key: None,
             prompt: None,
-            module: Module::Tasks,
-            sub: 0,
-            rows: Rows::NotYet,
+            modules,
+            cur: 0,
+            subs,
+            all_rows: vec![],
+            rows: vec![],
             cursor: 0,
             details: false,
-            edit: None,
-            filter: String::new(),
+            history: vec![],
+            form: None,
+            search: String::new(),
+            status_filter: None,
+            sort: None,
+            show_archived: false,
             modes: vec![],
             active_mode: None,
             toast: None,
             messages: vec![],
             help: false,
             line_numbers,
-            history: vec![],
-            pending_g: false,
+            pending: None,
             count: None,
             undo: None,
+            secret_to_save: None,
         };
-        let auth = app.db.block_on(app.account().load())?;
-        match auth {
+        match app.db.block_on(app.account().load())? {
             None => {
                 app.screen = Screen::Setup;
                 app.ask("username", false, Purpose::SetupUser);
@@ -329,7 +304,11 @@ impl App {
         Account::new(self.db.store(), self.vault)
     }
 
-    /// The database (tests inspect it).
+    fn cx(&self) -> Ctx<'_> {
+        Ctx { db: &self.db, clock: &*self.clock }
+    }
+
+    /// The database.
     pub fn db(&self) -> &Db {
         &self.db
     }
@@ -344,12 +323,38 @@ impl App {
         self.key.is_some()
     }
 
-    fn ask(&mut self, label: &str, masked: bool, purpose: Purpose) {
-        self.prompt = Some(Prompt { label: label.into(), buf: String::new(), masked, purpose });
+    /// The current module.
+    pub fn module(&self) -> &ModuleDef {
+        &self.modules[self.cur]
     }
 
-    fn ask_with(&mut self, label: &str, buf: String, purpose: Purpose) {
-        self.prompt = Some(Prompt { label: label.into(), buf, masked: false, purpose });
+    /// The current sub-view index.
+    pub fn sub(&self) -> usize {
+        self.subs[self.cur]
+    }
+
+    /// The current sub-view.
+    pub fn view(&self) -> &dyn View {
+        &*self.modules[self.cur].views[self.subs[self.cur]]
+    }
+
+    /// The selected row.
+    pub fn selected(&self) -> Option<&Item> {
+        self.rows.get(self.cursor)
+    }
+
+    fn ask(&mut self, label: &str, masked: bool, purpose: Purpose) {
+        self.prompt = Some(Prompt { label: label.into(), buf: String::new(), masked, purpose, picker: None, hint: "" });
+    }
+
+    fn ask_typed(&mut self, label: &str, prefill: String, purpose: Purpose, kind: Kind, opts: Vec<Opt>) {
+        let mut f = Field::new("", kind).opts(opts);
+        if !prefill.is_empty() {
+            f = f.saved(Some(prefill.clone()));
+        }
+        let picker = Picker::for_field(&f, self.clock.now_civil());
+        let buf = if matches!(picker, Some(Picker::List(_))) { String::new() } else { prefill };
+        self.prompt = Some(Prompt { label: label.into(), buf, masked: false, purpose, picker, hint: kind.hint() });
     }
 
     /// Shows a toast (and records it in `:messages`).
@@ -359,21 +364,13 @@ impl App {
         self.toast = Some((m, error, Instant::now()));
     }
 
-    fn fail(&mut self, e: &StoreError) {
-        let msg = match e {
-            StoreError::Domain(d) => domain_lines(d).join("; "),
-            other => other.to_string(),
-        };
-        self.toast(msg, true);
-    }
-
-    /// Locks the app: forgets the data key and shows the login box. An open edit session is
-    /// kept and is still there after unlocking (`01-ui.md` §9).
+    /// Locks the app: forgets the data key and shows the login screen. An open form is kept.
     pub fn lock(&mut self) {
         if self.key.is_none() {
             return;
         }
         self.key = None;
+        self.enrollment = None;
         self.help = false;
         self.show_login();
     }
@@ -389,9 +386,9 @@ impl App {
         self.screen = Screen::Main;
         self.auth_message = None;
         self.prompt = None;
-        // Series instances due by now (G-rules); errors are shown but don't block the UI.
-        if let Err(e) = self.db.write(async |tx: &mut WriteTx<'_>| tx.generate_all().await) {
-            self.fail(&e);
+        // Series instances due by now (G2); errors are shown but don't block the UI.
+        if let Err(e) = self.db.write(async |tx| tx.generate_all().await) {
+            self.toast(store_msg(&e), true);
         }
         self.reload_modes();
         self.reload();
@@ -403,127 +400,123 @@ impl App {
                 self.modes = m;
                 self.active_mode = a;
             }
-            Err(e) => self.fail(&e),
+            Err(e) => self.toast(store_msg(&e), true),
         }
     }
 
-    /// True if `m` is enabled by the active mode (**MD4**).
+    /// True if module `m` is enabled by the active mode (**MD4**).
     pub fn enabled(&self, m: Module) -> bool {
         m == Module::Account || self.active_mode.as_ref().is_none_or(|a| a.modules.contains(&m))
     }
 
-    /// Reloads the current list, keeping the cursor in range.
+    /// Reloads the current list, keeping the selection on the same record when possible.
     pub fn reload(&mut self) {
-        let rows = match self.load_rows() {
-            Ok(r) => r,
+        let keep = self.selected().map(|i| i.id);
+        let r = self.view().load(&self.cx(), self.show_archived);
+        self.all_rows = match r {
+            Ok(v) => v,
             Err(e) => {
-                self.fail(&e);
-                Rows::NotYet
+                self.toast(store_msg(&e), true);
+                vec![]
             }
         };
-        self.rows = self.apply_filter(rows);
+        self.refilter();
+        if let Some(id) = keep {
+            self.select(id);
+        }
+    }
+
+    /// Re-applies search, status filter and sort to the loaded rows.
+    fn refilter(&mut self) {
+        let q = self.search.to_lowercase();
+        let mut rows: Vec<Item> = self
+            .all_rows
+            .iter()
+            .filter(|i| {
+                q.is_empty()
+                    || i.title.to_lowercase().contains(&q)
+                    || i.cells.iter().any(|c| c.text.to_lowercase().contains(&q))
+            })
+            .filter(|i| self.status_filter.as_ref().is_none_or(|s| &i.status == s))
+            .cloned()
+            .collect();
+        if let Some((col, asc)) = self.sort {
+            rows.sort_by(|a, b| {
+                let none = Key::None;
+                let x = a.cells.get(col).map_or(&none, |c| &c.key);
+                let y = b.cells.get(col).map_or(&none, |c| &c.key);
+                match (x, y) {
+                    (Key::None, Key::None) => std::cmp::Ordering::Equal,
+                    (Key::None, _) => std::cmp::Ordering::Greater,
+                    (_, Key::None) => std::cmp::Ordering::Less,
+                    _ => {
+                        let o = x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal);
+                        if asc { o } else { o.reverse() }
+                    }
+                }
+            });
+        }
+        self.rows = rows;
         if self.cursor >= self.rows.len() {
             self.cursor = self.rows.len().saturating_sub(1);
         }
         self.load_history();
     }
 
-    fn load_rows(&self) -> StoreResult<Rows> {
-        Ok(match self.module {
-            Module::Tasks => Rows::Tasks(
-                self.db.tasks([TaskView::Open, TaskView::Done, TaskView::Cancelled, TaskView::All][self.sub])?,
-            ),
-            Module::Events => {
-                Rows::Events(self.db.events([EventView::Upcoming, EventView::Past, EventView::Cancelled][self.sub])?)
-            }
-            Module::Wikis => Rows::Wikis(self.db.wikis()?),
-            Module::Account => match self.sub {
-                0 => Rows::Profile(self.profile()?),
-                1 => Rows::Modes(self.db.modes()?.0),
-                _ => Rows::Trash(self.db.trash()?),
-            },
-            _ => Rows::NotYet,
-        })
-    }
-
-    fn profile(&self) -> StoreResult<Vec<(String, String)>> {
-        let stats = self.db.block_on(async {
-            let mut c = self.db.store().read().await?;
-            termos_store::queries::stats(&mut c).await
-        })?;
-        let mut v = vec![
-            ("Username".to_string(), self.username.clone()),
-            (
-                "Two-factor".to_string(),
-                if self.needs_code { "on".into() } else { "off (not configurable in v0)".into() },
-            ),
-            ("Time zone".to_string(), self.clock.tz().iana_name().unwrap_or("fixed offset").to_string()),
-            ("Mode".to_string(), self.active_mode.as_ref().map(|m| m.name.as_str().to_string()).unwrap_or_default()),
-        ];
-        for (k, n) in stats {
-            v.push((format!("{} ", k[..1].to_uppercase()) + &k[1..], n.to_string()));
+    fn select(&mut self, id: Id) {
+        if let Some(i) = self.rows.iter().position(|r| r.id == id) {
+            self.cursor = i;
+            self.load_history();
         }
-        v.push(("Password".into(), ":passwd to change".into()));
-        Ok(v)
-    }
-
-    fn apply_filter(&self, rows: Rows) -> Rows {
-        if self.filter.is_empty() {
-            return rows;
-        }
-        let f = self.filter.to_lowercase();
-        let keep = |t: &str| t.to_lowercase().contains(&f);
-        match rows {
-            Rows::Tasks(v) => Rows::Tasks(v.into_iter().filter(|r| keep(r.title.as_str())).collect()),
-            Rows::Events(v) => Rows::Events(v.into_iter().filter(|r| keep(r.title.as_str())).collect()),
-            Rows::Wikis(v) => Rows::Wikis(v.into_iter().filter(|r| keep(r.title.as_str())).collect()),
-            Rows::Trash(v) => Rows::Trash(v.into_iter().filter(|r| keep(&r.title)).collect()),
-            Rows::Modes(v) => Rows::Modes(v.into_iter().filter(|r| keep(r.name.as_str())).collect()),
-            other => other,
-        }
-    }
-
-    fn selected_id(&self) -> Option<(&'static str, Id)> {
-        if self.rows.is_empty() {
-            return None;
-        }
-        let i = self.cursor;
-        Some(match &self.rows {
-            Rows::Tasks(v) => ("Task", v[i].meta.id),
-            Rows::Events(v) => ("Event", v[i].meta.id),
-            Rows::Wikis(v) => ("Wiki", v[i].meta.id),
-            Rows::Modes(v) => ("Mode", v[i].meta.id),
-            Rows::Trash(v) => (v[i].record_type, v[i].id),
-            _ => return None,
-        })
     }
 
     fn load_history(&mut self) {
-        self.history = match self.selected_id() {
-            Some(("Task", id)) => self.db.history::<TaskData>(id, 6).unwrap_or_default(),
-            Some(("Event", id)) => self.db.history::<EventData>(id, 6).unwrap_or_default(),
-            Some(("Wiki", id)) => self.db.history::<Wiki>(id, 6).unwrap_or_default(),
+        self.history = match self.selected() {
+            Some(it) if !it.record.is_empty() => {
+                let (rec, id) = (it.record, it.id);
+                self.db.read(async |c| records::history(c, rec, id, 6).await).unwrap_or_default()
+            }
             _ => vec![],
         };
     }
 
-    /// Switches module (refused with a toast when the mode disables it, **MD4**).
-    pub fn goto(&mut self, m: Module) {
+    /// Switches module (refused when the active mode disables it, **MD4**).
+    pub fn goto(&mut self, idx: usize) {
+        let m = self.modules[idx].module;
         if !self.enabled(m) {
             let mode = self.active_mode.as_ref().map(|a| a.name.as_str().to_uppercase()).unwrap_or_default();
-            self.toast(format!("{} is off in {mode} mode (:mode <name>)", module_name(m).to_lowercase()), true);
+            self.toast(format!("{} is off in {mode} mode: [m] switch mode", self.modules[idx].name), true);
             return;
         }
-        if self.edit.is_some() {
-            self.toast("finish the edit first (w save, q discard)", true);
+        if self.form.is_some() {
+            self.toast("finish the form first: [w] save, [q] discard", true);
             return;
         }
-        self.module = m;
-        self.sub = 0;
+        self.cur = idx;
+        self.reset_list();
+    }
+
+    /// Goes to the module with window key `k` (`1`…`9`, `0`, `a`).
+    pub fn goto_key(&mut self, k: char) {
+        if let Some(i) = self.modules.iter().position(|m| m.key == k) {
+            self.goto(i);
+        }
+    }
+
+    fn reset_list(&mut self) {
         self.cursor = 0;
         self.details = false;
-        self.filter.clear();
+        self.search.clear();
+        self.status_filter = None;
+        self.sort = None;
         self.reload();
+    }
+
+    /// Shows sub-view `s` of the current module.
+    pub fn set_sub(&mut self, s: usize) {
+        let n = self.modules[self.cur].views.len();
+        self.subs[self.cur] = s.min(n - 1);
+        self.reset_list();
     }
 
     fn move_cursor(&mut self, delta: isize) {
@@ -531,11 +524,11 @@ impl App {
         if n == 0 {
             return;
         }
-        self.cursor = (self.cursor as isize + delta).clamp(0, n as isize - 1) as usize;
+        self.cursor = (self.cursor as isize).saturating_add(delta).clamp(0, n as isize - 1) as usize;
         self.load_history();
     }
 
-    /// Called after a periodic tick: expires the toast.
+    /// Expires the toast (called on idle ticks).
     pub fn tick(&mut self) {
         if self.toast.as_ref().is_some_and(|t| t.2.elapsed() > TOAST_FOR) {
             self.toast = None;
@@ -546,31 +539,51 @@ impl App {
 
     /// Handles one key press.
     pub fn key(&mut self, k: KeyEvent) -> Effect {
-        if k.code == KeyCode::Char('c')
-            && k.modifiers.contains(KeyModifiers::CONTROL)
-            && !matches!(self.screen, Screen::Main)
-        {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') && matches!(self.screen, Screen::Setup | Screen::Login) {
             return Effect::Quit;
         }
         if self.prompt.is_some() {
             return self.prompt_key(k);
         }
-        match self.screen {
-            Screen::RecoveryKey(_) => {
-                if k.code == KeyCode::Enter {
-                    self.screen = Screen::Main;
-                    self.reload_modes();
-                    self.reload();
+        match &self.screen {
+            Screen::Secret(kind, s) => {
+                let (kind, text) = (*kind, s.expose_secret().to_string());
+                match k.code {
+                    KeyCode::Char('y') => return Effect::Copy(text),
+                    KeyCode::Char('s') => {
+                        self.secret_to_save = Some((kind, SecretString::from(text)));
+                        let name = match kind {
+                            SecretKind::RecoveryKey => "termos-recovery-key.txt",
+                            SecretKind::RecoveryCodes => "termos-recovery-codes.txt",
+                        };
+                        return Effect::SaveDialog(name.into());
+                    }
+                    KeyCode::Enter => {
+                        self.secret_to_save = None;
+                        self.screen = Screen::Main;
+                        self.reload_modes();
+                        self.reload();
+                    }
+                    _ => {}
                 }
                 Effect::None
             }
-            Screen::Setup | Screen::Login => {
-                // Only reachable if the prompt was dismissed; bring it back.
-                if matches!(self.screen, Screen::Login) {
-                    self.show_login();
+            Screen::Totp { .. } => {
+                if k.code == KeyCode::Esc {
+                    self.enrollment = None;
+                    self.screen = Screen::Main;
                 } else {
-                    self.ask("username", false, Purpose::SetupUser);
+                    self.ask("6-digit code from the app", false, Purpose::TotpConfirm);
                 }
+                Effect::None
+            }
+            Screen::Setup => {
+                self.ask("username", false, Purpose::SetupUser);
+                Effect::None
+            }
+            Screen::Login => {
+                self.show_login();
                 Effect::None
             }
             Screen::Main => {
@@ -578,21 +591,30 @@ impl App {
                     self.help = false;
                     return Effect::None;
                 }
-                if self.edit.is_some() { self.edit_key(k) } else { self.normal_key(k) }
+                if self.form.is_some() { self.form_key(k) } else { self.normal_key(k) }
             }
         }
     }
 
     fn normal_key(&mut self, k: KeyEvent) -> Effect {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        if self.pending_g {
-            self.pending_g = false;
+        if let Some(p) = self.pending.take() {
             if let KeyCode::Char(c) = k.code {
-                if c == 'g' {
-                    self.cursor = 0;
-                    self.load_history();
-                } else if let Some(m) = RAIL.iter().find(|r| r.1 == c) {
-                    self.goto(m.0);
+                match (p, c) {
+                    ('g', 'g') => {
+                        self.cursor = 0;
+                        self.load_history();
+                    }
+                    ('g', c) => self.goto_key(c),
+                    ('z', 'A') => {
+                        self.show_archived = !self.show_archived;
+                        self.toast(
+                            if self.show_archived { "showing archived records" } else { "hiding archived records" },
+                            false,
+                        );
+                        self.reload();
+                    }
+                    _ => {}
                 }
             }
             return Effect::None;
@@ -604,320 +626,249 @@ impl App {
             return Effect::None;
         }
         let n = self.count.take().unwrap_or(1) as isize;
-        let half = 10;
         match k.code {
-            KeyCode::Char('d') if ctrl => self.move_cursor(half),
-            KeyCode::Char('u') if ctrl => self.move_cursor(-half),
+            KeyCode::Char('d') if ctrl => self.move_cursor(10),
+            KeyCode::Char('u') if ctrl => self.move_cursor(-10),
             KeyCode::Char('l') if ctrl => {}
             KeyCode::Char('c') if ctrl => self.toast("type :q to quit", false),
             KeyCode::Char('j') | KeyCode::Down => self.move_cursor(n),
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-n),
-            KeyCode::Char('g') => self.pending_g = true,
-            KeyCode::Char('G') | KeyCode::End => {
-                self.cursor = self.rows.len().saturating_sub(1);
-                self.load_history();
+            KeyCode::Char('g') => self.pending = Some('g'),
+            KeyCode::Char('z') => self.pending = Some('z'),
+            KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
+            KeyCode::Home => self.move_cursor(isize::MIN),
+            KeyCode::Char(']') => self.set_sub((self.sub() + 1) % self.module().views.len()),
+            KeyCode::Char('[') => {
+                let n = self.module().views.len();
+                self.set_sub((self.sub() + n - 1) % n)
             }
-            KeyCode::Home => {
-                self.cursor = 0;
-                self.load_history();
-            }
-            KeyCode::Char(']') => self.cycle_sub(1),
-            KeyCode::Char('[') => self.cycle_sub(-1),
             KeyCode::Char(':') => self.ask(":", false, Purpose::Command),
             KeyCode::Char('/') => {
-                let f = self.filter.clone();
-                self.ask_with("/", f, Purpose::Search)
+                let s = self.search.clone();
+                self.prompt = Some(Prompt {
+                    label: "/".into(),
+                    buf: s,
+                    masked: false,
+                    purpose: Purpose::Search,
+                    picker: None,
+                    hint: "",
+                });
             }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('L') => self.lock(),
-            KeyCode::Char('m') => self.goto_sub(Module::Account, 1),
-            KeyCode::Enter => self.enter(),
-            KeyCode::Esc => {
-                self.details = false;
-                if !self.filter.is_empty() {
-                    self.filter.clear();
-                    self.reload();
+            KeyCode::Char('m') => {
+                let opts: Vec<Opt> =
+                    self.modes.iter().map(|m| Opt::new(m.meta.id.to_string(), m.name.as_str())).collect();
+                self.ask_typed("mode", String::new(), Purpose::Mode, Kind::Choice, opts);
+            }
+            KeyCode::Char('o') => {
+                if let Some((col, asc)) = self.sort {
+                    self.sort = Some((col, !asc));
+                    self.refilter();
+                    return Effect::None;
+                }
+                let opts: Vec<Opt> = self
+                    .view()
+                    .columns()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !c.name.is_empty())
+                    .map(|(i, c)| Opt::new(i.to_string(), c.name.to_lowercase()))
+                    .collect();
+                self.ask_typed("sort by", String::new(), Purpose::Sort, Kind::Choice, opts);
+            }
+            KeyCode::Char('O') if self.sort.is_some() => {
+                self.sort = None;
+                self.reload();
+            }
+            KeyCode::Char('f') => {
+                let mut st: Vec<String> =
+                    self.all_rows.iter().map(|i| i.status.clone()).filter(|s| !s.is_empty()).collect();
+                st.sort();
+                st.dedup();
+                let mut opts = vec![Opt::new("", "(everything)")];
+                opts.extend(st.into_iter().map(|s| Opt::new(s.clone(), s)));
+                self.ask_typed("show", String::new(), Purpose::Filter, Kind::Choice, opts);
+            }
+            KeyCode::Enter => {
+                if let Some(it) = self.selected().cloned() {
+                    match self.view().enter(&self.cx(), &it) {
+                        Act::Unhandled => self.details = true,
+                        a => return self.apply(a, Some(it.id)),
+                    }
                 }
             }
-            KeyCode::Char('e') => self.open_edit(false),
-            KeyCode::Char('n') => self.open_edit(true),
-            KeyCode::Char('d') => self.trash(),
+            KeyCode::Esc => {
+                self.details = false;
+                if !self.search.is_empty() || self.status_filter.is_some() {
+                    self.search.clear();
+                    self.status_filter = None;
+                    self.refilter();
+                }
+            }
+            KeyCode::Char('e') => self.open_edit(),
+            KeyCode::Char('n') => self.open_new(),
+            KeyCode::Char('d') if self.view().lifecycle() => self.lifecycle(Op::Trash),
             KeyCode::Char('u') => self.undo_trash(),
-            KeyCode::Char(c) => self.action(c),
+            KeyCode::Char('y') => {
+                if let Some(t) = self.selected().map(|i| i.title.clone()) {
+                    return Effect::Copy(t);
+                }
+            }
+            KeyCode::Char(c) => {
+                let it = self.selected().cloned();
+                let a = self.view().act(&self.cx(), c, it.as_ref());
+                return self.apply(a, it.map(|i| i.id));
+            }
             _ => {}
         }
         Effect::None
     }
 
-    fn cycle_sub(&mut self, d: isize) {
-        let n = sub_views(self.module).len() as isize;
-        if n <= 1 {
-            return;
-        }
-        self.sub = (self.sub as isize + d).rem_euclid(n) as usize;
-        self.cursor = 0;
-        self.reload();
-    }
-
-    fn goto_sub(&mut self, m: Module, sub: usize) {
-        self.goto(m);
-        if self.module == m {
-            self.sub = sub;
-            self.reload();
-        }
-    }
-
-    fn enter(&mut self) {
-        if let Rows::Modes(v) = &self.rows
-            && let Some(m) = v.get(self.cursor)
-        {
-            let id = m.meta.id;
-            let name = m.name.as_str().to_string();
-            match self.db.write(async |tx: &mut WriteTx<'_>| tx.activate_mode(id).await) {
-                Ok(_) => {
-                    self.toast(format!("mode: {name}"), false);
-                    self.reload_modes();
-                    self.reload();
-                }
-                Err(e) => self.fail(&e),
-            }
-            return;
-        }
-        if !self.rows.is_empty() {
-            self.details = true;
-        }
-    }
-
-    fn open_edit(&mut self, new: bool) {
-        let c = &*self.clock;
-        let s = match (self.module, new) {
-            (Module::Tasks, true) => EditSession::task(None, c),
-            (Module::Events, true) => EditSession::event(None, c),
-            (Module::Wikis, true) => EditSession::wiki(None, c),
-            (_, true) => return self.toast("nothing to create here in v0", true),
-            (_, false) => {
-                let r = match self.selected_id() {
-                    Some(("Task", id)) => self
-                        .db
-                        .block_on(async {
-                            let mut tx = self.db.store().write().await?;
-                            tx.load_task(id).await
-                        })
-                        .map(|t| EditSession::task(Some(t), c)),
-                    Some(("Event", id)) if self.module == Module::Events => self
-                        .db
-                        .block_on(async {
-                            let mut tx = self.db.store().write().await?;
-                            tx.load_event(id).await
-                        })
-                        .map(|e| EditSession::event(Some(e), c)),
-                    Some(("Wiki", id)) if self.module == Module::Wikis => match self.db.get::<Wiki>(id) {
-                        Ok(Some(w)) => Ok(EditSession::wiki(Some(w), c)),
-                        Ok(None) => return,
-                        Err(e) => Err(e),
-                    },
-                    _ => return,
-                };
-                match r {
-                    Ok(s) => s,
-                    Err(e) => return self.fail(&e),
-                }
-            }
-        };
-        self.edit = Some(s);
-        self.details = false;
-    }
-
-    // ───────────────────────── list actions ─────────────────────────
-
-    fn action(&mut self, c: char) {
-        match (self.module, c) {
-            (Module::Tasks, 's') => self.task_do("start", |_, _| unreachable!()),
-            (Module::Tasks, 'c') => self.task_do("complete", |t, c| match t {
-                AnyTask::InProgress(t) => Ok(t.try_complete(c)?.into_data()),
-                AnyTask::Waiting(t) => Ok(t.try_complete(c)?.into_data()),
-                other => Err(DomainError::wrong_state(other.status(), "complete")),
-            }),
-            (Module::Tasks, 'r') => {
-                self.task_do("resume", |t, c| Ok(t.into_waiting("resume")?.try_resume(c)?.into_data()))
-            }
-            (Module::Tasks, 'C') => self.task_do("cancel", |t, c| match t {
-                AnyTask::Todo(t) => cancel(t, c),
-                AnyTask::InProgress(t) => cancel(t, c),
-                AnyTask::Waiting(t) => cancel(t, c),
-                other => Err(DomainError::wrong_state(other.status(), "cancel")),
-            }),
-            (Module::Tasks, 'W') => {
-                if let Some(("Task", id)) = self.selected_id() {
-                    self.ask("waiting on", false, Purpose::WaitReason(id));
-                }
-            }
-            (Module::Tasks, 'R') => {
-                if let Some(("Task", id)) = self.selected_id() {
-                    self.ask("next review date (blank = none)", false, Purpose::NextReview(id));
-                }
-            }
-            (Module::Tasks, 'O') => {
-                if let Some(("Task", id)) = self.selected_id() {
-                    self.ask("due date of the reopened task", false, Purpose::ReopenDue(id));
-                }
-            }
-            (Module::Events, 'a') => self.event_do("mark_attended", |e, c| {
-                Ok(e.into_planned("mark attended")?.try_mark_attended(c)?.into_data())
-            }),
-            (Module::Events, 'A') => self.event_do("unmark_attended", |e, c| {
-                Ok(e.into_planned("unmark attended")?.try_unmark_attended(c)?.into_data())
-            }),
-            (Module::Events, 'C') => {
-                self.event_do("cancel", |e, c| Ok(e.into_planned("cancel")?.try_cancel(c)?.into_data()))
-            }
-            (Module::Events, 'r') => {
-                self.event_do("reinstate", |e, c| Ok(e.into_cancelled("reinstate")?.try_reinstate(c)?.into_data()))
-            }
-            (Module::Account, 'r') if self.sub == 2 => self.restore(),
-            (Module::Account, 'D') if self.sub == 2 => {
-                if let Rows::Trash(v) = &self.rows
-                    && let Some(t) = v.get(self.cursor)
-                {
-                    let p = Purpose::Purge(t.record_type, t.id, t.title.clone());
-                    let label = format!("purge \"{}\" forever? type its title", t.title);
-                    self.ask(&label, false, p);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Loads the selected task, runs `f` and saves the result with `action`.
-    fn task_do(&mut self, action: &'static str, f: impl FnOnce(AnyTask, &dyn Clock) -> DomainResult<TaskData>) {
-        let Some(("Task", id)) = self.selected_id() else { return };
-        let clock = self.clock.clone();
-        let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-            if action == "start" {
-                return tx.start_task(id).await.map(|_| ());
-            }
-            let t = tx.load_task(id).await?;
-            let before = t.data().clone();
-            let after = f(t, &*clock)?;
-            tx.save_task(action, &before, &after).await
-        });
-        self.after_action(action, r);
-    }
-
-    fn event_do(&mut self, action: &'static str, f: impl FnOnce(AnyEvent, &dyn Clock) -> DomainResult<EventData>) {
-        let Some(("Event", id)) = self.selected_id() else { return };
-        let clock = self.clock.clone();
-        let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-            let e = tx.load_event(id).await?;
-            let before = e.data().clone();
-            let after = f(e, &*clock)?;
-            tx.save_event(action, &before, &after).await
-        });
-        self.after_action(action, r);
-    }
-
-    fn after_action(&mut self, action: &str, r: StoreResult<()>) {
-        match r {
-            Ok(()) => {
-                self.toast(format!("✓ {}", action.replace('_', " ")), false);
+    /// Carries out what a view returned.
+    fn apply(&mut self, a: Act, item: Option<Id>) -> Effect {
+        match a {
+            Act::Unhandled => {}
+            Act::Ok(m) => {
+                self.toast(format!("✓ {m}"), false);
                 self.reload();
             }
-            Err(e) => self.fail(&e),
+            Act::Err(m) => self.toast(m, true),
+            Act::Form(f) => {
+                self.form = Some(*f);
+                self.details = false;
+            }
+            Act::Ask(q) => self.raise(q, item),
+            Act::Sub(s) => self.set_sub(s),
+            Act::App(cmd) => self.app_cmd(cmd),
+        }
+        Effect::None
+    }
+
+    fn raise(&mut self, q: Ask, item: Option<Id>) {
+        self.ask_typed(&q.label, q.prefill, Purpose::Ask(q.tag, item), q.kind, q.opts);
+    }
+
+    fn open_edit(&mut self) {
+        let Some(it) = self.selected().cloned() else { return };
+        match self.view().edit_form(&self.cx(), &it) {
+            Ok(Some(f)) => {
+                self.form = Some(f);
+                self.details = false;
+            }
+            Ok(None) => {}
+            Err(e) => self.toast(store_msg(&e), true),
         }
     }
 
-    fn trash(&mut self) {
-        let Some((rt, id)) = self.selected_id() else { return };
-        if !matches!(rt, "Task" | "Event" | "Wiki") || self.module == Module::Account {
+    fn open_new(&mut self) {
+        match self.view().new_form(&self.cx()) {
+            Ok(Some(f)) => {
+                self.form = Some(f);
+                self.details = false;
+            }
+            Ok(None) => {
+                let it = self.selected().cloned();
+                let a = self.view().act(&self.cx(), 'n', it.as_ref());
+                if matches!(a, Act::Unhandled) {
+                    self.toast("nothing to create here", true);
+                } else {
+                    self.apply(a, it.map(|i| i.id));
+                }
+            }
+            Err(e) => self.toast(store_msg(&e), true),
+        }
+    }
+
+    fn lifecycle(&mut self, op: Op) {
+        let Some(it) = self.selected().cloned() else { return };
+        if it.record.is_empty() {
             return;
         }
-        let title = self.rows.title(self.cursor);
-        let r = self.db.write(async |tx: &mut WriteTx<'_>| match rt {
-            "Task" => tx.trash::<TaskData>(id).await.map(|_| ()),
-            "Event" => tx.trash::<EventData>(id).await.map(|_| ()),
-            _ => tx.trash::<Wiki>(id).await.map(|_| ()),
-        });
-        match r {
-            Ok(()) => {
-                self.toast(format!("trashed \"{title}\" · u undo"), false);
-                self.undo = Some(Undo { record_type: rt, id, title, at: Instant::now() });
+        let r = self.db.write(async |tx| records::apply(tx, op, it.record, it.id).await);
+        match (r, op) {
+            (Ok(()), Op::Trash) => {
+                self.toast(format!("trashed \"{}\" · [u] undo", it.title), false);
+                self.undo = Some(Undo { record: it.record, id: it.id, title: it.title, at: Instant::now() });
                 self.details = false;
                 self.reload();
             }
-            Err(e) => self.fail(&e),
+            (Ok(()), op) => {
+                self.toast(format!("✓ {} \"{}\"", format!("{op:?}d").to_lowercase(), it.title), false);
+                self.reload();
+            }
+            (Err(e), _) => self.toast(store_msg(&e), true),
         }
-    }
-
-    fn restore_one(&mut self, rt: &'static str, id: Id) -> StoreResult<()> {
-        self.db.write(async |tx: &mut WriteTx<'_>| match rt {
-            "Task" => tx.restore::<TaskData>(id).await.map(|_| ()),
-            "Event" => tx.restore::<EventData>(id).await.map(|_| ()),
-            _ => tx.restore::<Wiki>(id).await.map(|_| ()),
-        })
     }
 
     fn undo_trash(&mut self) {
         match self.undo.take() {
-            Some(u) if u.at.elapsed() <= UNDO_WINDOW => match self.restore_one(u.record_type, u.id) {
-                Ok(()) => {
-                    self.toast(format!("restored \"{}\"", u.title), false);
-                    self.reload();
+            Some(u) if u.at.elapsed() <= UNDO_WINDOW => {
+                match self.db.write(async |tx| records::apply(tx, Op::Restore, u.record, u.id).await) {
+                    Ok(()) => {
+                        self.toast(format!("restored \"{}\"", u.title), false);
+                        self.reload();
+                        self.select(u.id);
+                    }
+                    Err(e) => self.toast(store_msg(&e), true),
                 }
-                Err(e) => self.fail(&e),
-            },
-            Some(_) => self.toast("too late to undo: restore it from Account → Trash", true),
+            }
+            Some(_) => self.toast("too late to undo: restore it from Me → Trash", true),
             None => self.toast("nothing to undo", false),
         }
     }
 
-    fn restore(&mut self) {
-        let Some((rt, id)) = self.selected_id() else { return };
-        let title = self.rows.title(self.cursor);
-        match self.restore_one(rt, id) {
-            Ok(()) => {
-                self.toast(format!("restored \"{title}\""), false);
-                self.reload();
-            }
-            Err(e) => self.fail(&e),
-        }
-    }
+    // ─────────────────────────── forms ───────────────────────────
 
-    // ─────────────────────────── edit session ───────────────────────────
-
-    fn edit_key(&mut self, k: KeyEvent) -> Effect {
+    fn form_key(&mut self, k: KeyEvent) -> Effect {
         let clock = self.clock.clone();
-        let Some(s) = self.edit.as_mut() else { return Effect::None };
+        let Some(f) = self.form.as_mut() else { return Effect::None };
         match k.code {
-            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => s.sel = (s.sel + 1).min(s.fields.len() - 1),
-            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => s.sel = s.sel.saturating_sub(1),
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => f.move_sel(1),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => f.move_sel(-1),
             KeyCode::Enter | KeyCode::Char('i') => {
-                let f = &s.fields[s.sel];
-                if f.ty.multiline() && f.value().is_some_and(|v| v.contains('\n')) {
+                let fl = &f.fields[f.sel];
+                if fl.read_only {
+                    return Effect::None;
+                }
+                if fl.kind.multiline() && fl.value().is_some_and(|v| v.contains('\n')) {
                     return self.editor_for_field();
                 }
-                let label = f.label.to_lowercase();
-                let buf = f.value().unwrap_or_default().to_string();
-                self.ask_with(&label, buf, Purpose::Field);
+                let picker = Picker::for_field(fl, clock.now_civil());
+                let buf = if matches!(picker, Some(Picker::List(_))) {
+                    String::new()
+                } else {
+                    fl.value().unwrap_or_default().to_string()
+                };
+                self.prompt = Some(Prompt {
+                    label: fl.label.to_lowercase(),
+                    buf,
+                    masked: false,
+                    purpose: Purpose::Field,
+                    picker,
+                    hint: fl.kind.hint(),
+                });
             }
             KeyCode::Char('E') => {
-                if s.fields[s.sel].ty.multiline() {
+                if f.fields[f.sel].kind.multiline() {
                     return self.editor_for_field();
                 }
-                self.toast("E edits multi-line fields only", true);
+                self.toast("[E] edits long text only", true);
             }
             KeyCode::Char('x') => {
-                if s.fields[s.sel].ty.optional() {
-                    s.stage("", &*clock);
-                } else {
+                if f.fields[f.sel].required {
                     self.toast("this field is required", true);
+                } else {
+                    f.stage("", &*clock);
                 }
             }
-            KeyCode::Char('u') => s.undo_field(&*clock),
-            KeyCode::Char('U') => s.undo_all(&*clock),
+            KeyCode::Char('u') => f.undo_field(&*clock),
+            KeyCode::Char('U') => f.undo_all(&*clock),
             KeyCode::Char('w') => {
                 self.save();
             }
-            KeyCode::Char('q') => self.quit_edit(false),
+            KeyCode::Char('q') => self.quit_form(false),
+            KeyCode::Esc if !f.dirty() => self.form = None,
             KeyCode::Char(':') => self.ask(":", false, Purpose::Command),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('L') => self.lock(),
@@ -927,120 +878,69 @@ impl App {
     }
 
     fn editor_for_field(&mut self) -> Effect {
-        let Some(s) = &self.edit else { return Effect::None };
-        let f = &s.fields[s.sel];
-        let kind = match s.target {
-            super::forms::Target::Task(_) => "task",
-            super::forms::Target::Event(_) => "event",
-            super::forms::Target::Wiki(_) => "wiki",
-        };
+        let Some(f) = &self.form else { return Effect::None };
+        let fl = &f.fields[f.sel];
         Effect::Editor {
-            name: format!("{kind}-{}", f.label.to_lowercase().replace(' ', "-")),
-            text: f.value().unwrap_or_default().to_string(),
+            name: format!("{}-{}", f.record, fl.label.to_lowercase().replace(' ', "-")),
+            text: fl.value().unwrap_or_default().to_string(),
         }
     }
 
     /// Result of `$EDITOR`: `Some(text)` stages it if it changed; `None` (editor failed) does nothing.
     pub fn editor_done(&mut self, text: Option<String>) {
         let clock = self.clock.clone();
-        match (text, self.edit.as_mut()) {
-            (Some(t), Some(s)) => {
-                if Some(t.trim_end()) != s.fields[s.sel].value().map(str::trim_end) {
-                    s.stage(t.trim_end(), &*clock);
+        match (text, self.form.as_mut()) {
+            (Some(t), Some(f)) => {
+                if Some(t.trim_end()) != f.fields[f.sel].value().map(str::trim_end) {
+                    f.stage(t.trim_end(), &*clock);
                 }
             }
-            (None, _) => self.toast("editor exited with an error: nothing changed", true),
+            (None, _) => self.toast("the editor exited with an error: nothing changed", true),
             _ => {}
         }
     }
 
-    fn quit_edit(&mut self, then_quit: bool) {
-        if self.edit.as_ref().is_some_and(EditSession::dirty) {
+    fn quit_form(&mut self, then_quit: bool) {
+        if self.form.as_ref().is_some_and(Form::dirty) {
             self.ask("discard unsaved changes? (y/n)", false, Purpose::Discard(then_quit));
         } else {
-            self.edit = None;
+            self.form = None;
         }
     }
 
     /// `w`: runs the plan again with the current time and writes it in one transaction.
     pub fn save(&mut self) -> bool {
-        let Some(s) = &self.edit else { return false };
-        let plan = match s.plan(&*self.clock) {
-            Ok((p, _)) => p,
-            Err(lines) => {
-                self.toast(format!("not saved: {}", lines.join("; ")), true);
+        let Some(f) = &self.form else { return false };
+        let (out, problems, _) = f.run(&*self.clock);
+        let save = match out {
+            Some(Out::Save(s)) => s,
+            Some(Out::NoChange) => {
+                self.form = None;
+                self.toast("no changes", false);
+                return true;
+            }
+            None => {
+                let first = problems.first().map(|p| match p.field {
+                    Some(i) => format!("{}: {}", f.fields[i].label, p.message),
+                    None => p.message.clone(),
+                });
+                self.toast(format!("not saved — {}", first.unwrap_or_default()), true);
                 return false;
             }
         };
-        if plan.is_empty() {
-            self.edit = None;
-            self.toast("no changes", false);
-            return true;
-        }
-        let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-            match &plan {
-                Plan::NewTask(t) => tx.create_task(t).await?,
-                Plan::NewEvent(e) => tx.create_event(e).await?,
-                Plan::NewWiki(w) => tx.create_wiki(w).await?,
-                Plan::Task(b, steps) => {
-                    let mut prev = b;
-                    for (a, d) in steps {
-                        tx.save_task(a, prev, d).await?;
-                        prev = d;
-                    }
-                }
-                Plan::Event(b, steps) => {
-                    let mut prev = b;
-                    for (a, d) in steps {
-                        tx.save_event(a, prev, d).await?;
-                        prev = d;
-                    }
-                }
-                Plan::Wiki(b, steps) => {
-                    let mut prev = b;
-                    for (a, d) in steps {
-                        tx.save_wiki(a, prev, d).await?;
-                        prev = d;
-                    }
-                }
-            }
-            Ok(())
-        });
-        match r {
-            Ok(()) => {
-                let new_id = match &plan {
-                    Plan::NewTask(t) => Some(t.id()),
-                    Plan::NewEvent(e) => Some(e.meta.id),
-                    Plan::NewWiki(w) => Some(w.meta.id),
-                    _ => None,
-                };
-                self.edit = None;
+        match self.db.write(async |tx| save(tx).await) {
+            Ok(id) => {
+                self.form = None;
                 self.toast("✓ saved", false);
                 self.reload();
-                if let Some(id) = new_id {
+                if let Some(id) = id {
                     self.select(id);
                 }
                 true
             }
             Err(e) => {
-                self.fail(&e);
+                self.toast(store_msg(&e), true);
                 false
-            }
-        }
-    }
-
-    fn select(&mut self, id: Id) {
-        for i in 0..self.rows.len() {
-            let rid = match &self.rows {
-                Rows::Tasks(v) => v[i].meta.id,
-                Rows::Events(v) => v[i].meta.id,
-                Rows::Wikis(v) => v[i].meta.id,
-                _ => return,
-            };
-            if rid == id {
-                self.cursor = i;
-                self.load_history();
-                return;
             }
         }
     }
@@ -1049,14 +949,76 @@ impl App {
 
     fn prompt_key(&mut self, k: KeyEvent) -> Effect {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let today = self.clock.now_civil().date();
         let p = self.prompt.as_mut().expect("prompt");
+        if let Some(pk) = p.picker.as_mut() {
+            let handled = match (pk, k.code) {
+                (Picker::Calendar(c), KeyCode::Left) if shift => {
+                    c.shift_minutes(-60);
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::Right) if shift => {
+                    c.shift_minutes(60);
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::Up) if shift => {
+                    c.shift_minutes(15);
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::Down) if shift => {
+                    c.shift_minutes(-15);
+                    true
+                }
+                (Picker::Calendar(c), code @ (KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down)) => {
+                    c.shift_days(match code {
+                        KeyCode::Left => -1,
+                        KeyCode::Right => 1,
+                        KeyCode::Up => -7,
+                        _ => 7,
+                    });
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::PageUp) => {
+                    c.shift_months(-1);
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::PageDown) => {
+                    c.shift_months(1);
+                    true
+                }
+                (Picker::Calendar(c), KeyCode::Home) => {
+                    c.cursor = today;
+                    true
+                }
+                (Picker::List(l), KeyCode::Up) => {
+                    l.move_cursor(-1);
+                    return Effect::None;
+                }
+                (Picker::List(l), KeyCode::Down) => {
+                    l.move_cursor(1);
+                    return Effect::None;
+                }
+                (Picker::List(l), KeyCode::Char(' ')) if l.multi => {
+                    l.toggle();
+                    return Effect::None;
+                }
+                _ => false,
+            };
+            if handled {
+                if let Some(Picker::Calendar(c)) = &p.picker {
+                    p.buf = c.text();
+                }
+                return Effect::None;
+            }
+        }
         match k.code {
             KeyCode::Esc => {
                 let p = self.prompt.take().expect("prompt");
                 match p.purpose {
                     Purpose::Search => {
-                        self.filter.clear();
-                        self.reload();
+                        self.search.clear();
+                        self.refilter();
                     }
                     Purpose::LoginPass
                     | Purpose::LoginCode(_)
@@ -1101,13 +1063,14 @@ impl App {
                 self.prompt_changed();
             }
             KeyCode::Char('r') if ctrl && matches!(p.purpose, Purpose::Field) => {
-                if let Some(s) = &self.edit {
-                    p.buf = s.fields[s.sel].saved.clone().unwrap_or_default();
+                if let Some(f) = &self.form {
+                    p.buf = f.fields[f.sel].saved.clone().unwrap_or_default();
                 }
+                self.prompt_changed();
             }
             KeyCode::Char('c') if ctrl => {
                 self.prompt = None;
-                if !matches!(self.screen, Screen::Main) {
+                if matches!(self.screen, Screen::Setup | Screen::Login) {
                     return Effect::Quit;
                 }
             }
@@ -1121,21 +1084,55 @@ impl App {
     }
 
     fn prompt_changed(&mut self) {
-        if let Some(Prompt { purpose: Purpose::Search, buf, .. }) = &self.prompt {
-            self.filter = buf.clone();
+        let now = self.clock.now_civil();
+        let Some(p) = self.prompt.as_mut() else { return };
+        if let Some(pk) = p.picker.as_mut() {
+            pk.sync_from_text(&p.buf, now);
+        }
+        if matches!(p.purpose, Purpose::Search) {
+            self.search = p.buf.clone();
             self.cursor = 0;
-            self.reload();
+            self.refilter();
+        }
+    }
+
+    /// What a prompt submits: for list pickers the chosen key(s), else the text.
+    /// `Err(Some(text))` = the "+ create" row; `Err(None)` = nothing matches.
+    fn prompt_value(p: &Prompt) -> Result<String, Option<String>> {
+        match &p.picker {
+            Some(Picker::List(l)) if l.multi => match l.current() {
+                Some(Row::Create(t)) => Err(Some(t)),
+                _ => Ok(l.selected.join(",")),
+            },
+            Some(Picker::List(l)) => match l.current() {
+                Some(Row::Opt(i)) => Ok(l.opts[i].key.clone()),
+                Some(Row::Create(t)) => Err(Some(t)),
+                None if p.buf.trim().is_empty() => Ok(String::new()),
+                None => Err(None),
+            },
+            _ => Ok(p.buf.clone()),
         }
     }
 
     fn submit(&mut self, p: Prompt) -> Effect {
-        let text = p.buf;
+        let text = match Self::prompt_value(&p) {
+            Ok(v) => v,
+            Err(Some(t)) => {
+                self.create_from_picker(p, &t);
+                return Effect::None;
+            }
+            Err(None) => {
+                self.toast(format!("nothing matches \"{}\"", p.buf.trim()), true);
+                self.prompt = Some(p);
+                return Effect::None;
+            }
+        };
         let secret = || SecretString::from(text.clone());
         match p.purpose {
             Purpose::Command => return self.command(text.trim()),
             Purpose::Search => {
-                self.filter = text;
-                self.reload();
+                self.search = text;
+                self.refilter();
             }
             Purpose::SetupUser => {
                 if text.trim().is_empty() {
@@ -1166,7 +1163,7 @@ impl App {
                             self.username = user;
                             self.key = Some(key);
                             self.auth_message = None;
-                            self.screen = Screen::RecoveryKey(phrase);
+                            self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase);
                         }
                         Err(e) => {
                             self.auth_message = Some(format!("{e:#}"));
@@ -1209,7 +1206,7 @@ impl App {
                             self.toast("password reset ✓", false);
                         }
                         Ok(Err(e)) => {
-                            self.auth_message = Some(domain_lines(&e).join("; "));
+                            self.auth_message = Some(plain(&e));
                             self.show_login();
                         }
                         Err(e) => {
@@ -1234,93 +1231,136 @@ impl App {
                 }
             }
             Purpose::PasswdCode(old, new) => self.change_password(old, new, Some(text)),
-            Purpose::Field => {
-                let clock = self.clock.clone();
-                if let Some(s) = self.edit.as_mut() {
-                    s.stage(&text, &*clock);
-                    if let Some(fail) = s.checks.iter().find_map(|c| match c {
-                        super::forms::Check::Fail(m) => Some(m.clone()),
-                        _ => None,
-                    }) {
-                        self.toast(fail, true);
-                    }
+            Purpose::TotpConfirm => self.totp_confirm(&text),
+            Purpose::TotpOffPass => self.ask("authenticator code", true, Purpose::TotpOffCode(secret())),
+            Purpose::TotpOffCode(pass) => match self.db.block_on(self.account().disable_totp(&pass, text.trim())) {
+                Ok(Ok(())) => {
+                    self.needs_code = false;
+                    self.toast("two-factor is off", false);
+                    self.reload();
+                }
+                Ok(Err(e)) => self.toast(plain(&e), true),
+                Err(e) => self.toast(format!("{e:#}"), true),
+            },
+            Purpose::CodesCode => {
+                let r = match &self.key {
+                    Some(key) => self.db.block_on(self.account().new_recovery_codes(key, text.trim())),
+                    None => return Effect::None,
+                };
+                match r {
+                    Ok(Ok(codes)) => self.show_codes(codes),
+                    Ok(Err(e)) => self.toast(plain(&e), true),
+                    Err(e) => self.toast(format!("{e:#}"), true),
                 }
             }
-            Purpose::WaitReason(id) => {
-                let clock = self.clock.clone();
-                let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-                    let t = tx.load_task(id).await?;
-                    let before = t.data().clone();
-                    let reason = termos_core::types::NonEmptyString::parse(text.trim())?;
-                    let after = t.into_in_progress("wait")?.try_wait(&*clock, reason)?;
-                    tx.save_task("wait", &before, after.data()).await
-                });
-                self.after_action("wait", r);
-            }
-            Purpose::NextReview(id) => {
-                let next = if text.trim().is_empty() {
-                    None
+            Purpose::KeyPass => {
+                if self.needs_code {
+                    self.ask("authenticator code", true, Purpose::KeyCode(secret()));
                 } else {
-                    match parse_date(&text, self.clock.now_civil()) {
-                        Ok(d) => Some(d),
-                        Err(e) => {
-                            self.toast(e.to_string(), true);
-                            return Effect::None;
-                        }
-                    }
-                };
-                self.task_mark_reviewed(id, next);
+                    self.new_recovery_key(secret(), None);
+                }
             }
-            Purpose::ReopenDue(id) => {
-                let due =
-                    match parse_datetime(&text, self.clock.now_civil(), termos_core::time::Time::constant(17, 0, 0, 0))
-                    {
-                        Ok(d) => d,
-                        Err(e) => {
-                            self.toast(e.to_string(), true);
-                            return Effect::None;
-                        }
-                    };
+            Purpose::KeyCode(pass) => self.new_recovery_key(pass, Some(text)),
+            Purpose::SavePath => self.save_secret_to(crate::secure::expand_home(text.trim())),
+            Purpose::Field => {
                 let clock = self.clock.clone();
-                let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-                    let new = match tx.load_task(id).await? {
-                        AnyTask::Done(t) => t.reopen_as_new(&*clock, due, None)?,
-                        AnyTask::Cancelled(t) => t.reopen_as_new(&*clock, due, None)?,
-                        other => return Err(DomainError::wrong_state(other.status(), "reopen").into()),
-                    };
-                    tx.create_task(&new).await
+                let problem = self.form.as_mut().and_then(|f| {
+                    f.stage(&text, &*clock);
+                    let m = f.field_problems(f.sel).next().map(String::from)?;
+                    Some(format!("{}: {m}", f.fields[f.sel].label))
                 });
-                self.after_action("reopen", r);
+                if let Some(m) = problem {
+                    self.toast(m, true);
+                }
             }
-            Purpose::Purge(rt, id, title) => {
+            Purpose::Ask(tag, id) => {
+                let it = id.and_then(|id| self.rows.iter().find(|r| r.id == id).cloned());
+                let a = self.view().answer(&self.cx(), tag, it.as_ref(), &text);
+                return self.apply(a, id);
+            }
+            Purpose::Purge(rec, id, title) => {
                 if text.trim() != title {
-                    self.toast("title didn't match: nothing purged", true);
+                    self.toast("the title didn't match: nothing deleted", true);
                 } else {
-                    let r = self.db.write(async |tx: &mut WriteTx<'_>| match rt {
-                        "Task" => tx.purge::<TaskData>(id).await,
-                        "Event" => tx.purge::<EventData>(id).await,
-                        _ => tx.purge::<Wiki>(id).await,
-                    });
-                    self.after_action("purge", r);
+                    match self.db.write(async |tx| records::apply(tx, Op::Purge, rec, id).await) {
+                        Ok(()) => {
+                            self.toast(format!("deleted \"{title}\" forever"), false);
+                            self.reload();
+                        }
+                        Err(e) => self.toast(store_msg(&e), true),
+                    }
                 }
             }
             Purpose::Discard(then_quit) => {
                 if text.trim().eq_ignore_ascii_case("y") {
-                    self.edit = None;
+                    self.form = None;
                     if then_quit {
                         return Effect::Quit;
                     }
+                }
+            }
+            Purpose::Sort => {
+                if let Ok(i) = text.parse::<usize>() {
+                    self.sort = Some((i, true));
+                    self.refilter();
+                }
+            }
+            Purpose::Filter => {
+                self.status_filter = (!text.is_empty()).then_some(text);
+                self.cursor = 0;
+                self.refilter();
+            }
+            Purpose::Mode => {
+                if let Ok(u) = text.parse::<uuid::Uuid>() {
+                    self.activate_mode(Id(u));
                 }
             }
         }
         Effect::None
     }
 
+    /// The "+ create" row of a picker: makes the record, adds it to the options and selects it.
+    fn create_from_picker(&mut self, mut p: Prompt, text: &str) {
+        let Some(kind) = self.form.as_ref().and_then(|f| f.fields[f.sel].creates) else {
+            self.prompt = Some(p);
+            return;
+        };
+        match modules::account::quick_create(&self.cx(), kind, text) {
+            Ok(opt) => {
+                let key = opt.key.clone();
+                if let Some(f) = self.form.as_mut() {
+                    f.fields[f.sel].opts.push(opt.clone());
+                }
+                if let Some(Picker::List(l)) = p.picker.as_mut() {
+                    l.opts.push(opt);
+                    if l.multi {
+                        l.selected.push(key);
+                        l.filter.clear();
+                        l.cursor = 0;
+                        p.buf.clear();
+                        self.prompt = Some(p);
+                        self.toast(format!("created \"{text}\": [Enter] to finish"), false);
+                        return;
+                    }
+                }
+                let clock = self.clock.clone();
+                if let Some(f) = self.form.as_mut() {
+                    f.stage(&key, &*clock);
+                }
+                self.toast(format!("created \"{text}\""), false);
+            }
+            Err(e) => {
+                self.toast(e, true);
+                self.prompt = Some(p);
+            }
+        }
+    }
+
     fn try_unlock(&mut self, pass: SecretString, code: Option<String>) {
         match self.db.block_on(self.account().unlock(&pass, code.as_deref())) {
             Ok(Ok(key)) => self.unlocked_with(key),
             Ok(Err(e)) => {
-                self.auth_message = Some(domain_lines(&e).join("; "));
+                self.auth_message = Some(plain(&e));
                 self.show_login();
             }
             Err(e) => {
@@ -1332,26 +1372,159 @@ impl App {
 
     fn change_password(&mut self, old: SecretString, new: SecretString, code: Option<String>) {
         match self.db.block_on(self.account().change_password(&old, &new, code.as_deref())) {
-            Ok(Ok(())) => self.toast("password changed ✓", false),
-            Ok(Err(e)) => self.toast(domain_lines(&e).join("; "), true),
+            Ok(Ok(())) => {
+                self.toast("password changed ✓", false);
+                self.reload();
+            }
+            Ok(Err(e)) => self.toast(plain(&e), true),
             Err(e) => self.toast(format!("{e:#}"), true),
         }
     }
 
-    fn task_mark_reviewed(&mut self, id: Id, next: Option<termos_core::time::Date>) {
-        let clock = self.clock.clone();
-        let r = self.db.write(async |tx: &mut WriteTx<'_>| {
-            let t = tx.load_task(id).await?;
-            let before = t.data().clone();
-            let after = match t {
-                AnyTask::Todo(t) => t.try_mark_reviewed(&*clock, next)?.into_data(),
-                AnyTask::InProgress(t) => t.try_mark_reviewed(&*clock, next)?.into_data(),
-                AnyTask::Waiting(t) => t.try_mark_reviewed(&*clock, next)?.into_data(),
-                other => return Err(DomainError::wrong_state(other.status(), "mark reviewed").into()),
-            };
-            tx.save_task("mark_reviewed", &before, &after).await
-        });
-        self.after_action("mark_reviewed", r);
+    fn new_recovery_key(&mut self, pass: SecretString, code: Option<String>) {
+        match self.db.block_on(self.account().new_recovery_key(&pass, code.as_deref())) {
+            Ok(Ok(phrase)) => self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase),
+            Ok(Err(e)) => self.toast(plain(&e), true),
+            Err(e) => self.toast(format!("{e:#}"), true),
+        }
+    }
+
+    fn show_codes(&mut self, codes: Vec<SecretString>) {
+        let text = codes.iter().map(|c| c.expose_secret().to_string()).collect::<Vec<_>>().join("\n");
+        self.screen = Screen::Secret(SecretKind::RecoveryCodes, SecretString::from(text));
+    }
+
+    fn totp_confirm(&mut self, code: &str) {
+        let Some(en) = self.enrollment.take() else { return };
+        let r = match &self.key {
+            Some(key) => self.db.block_on(self.account().confirm_totp(key, en, code.trim())),
+            None => return,
+        };
+        match r {
+            Ok(Ok(codes)) => {
+                self.needs_code = true;
+                self.show_codes(codes);
+                self.toast("two-factor is on ✓", false);
+            }
+            Ok(Err(e)) => {
+                self.toast(format!("{}: start again with [t]", plain(&e)), true);
+                self.screen = Screen::Main;
+            }
+            Err(e) => {
+                self.toast(format!("{e:#}"), true);
+                self.screen = Screen::Main;
+            }
+        }
+    }
+
+    fn app_cmd(&mut self, cmd: AppCmd) {
+        match cmd {
+            AppCmd::Passwd => self.ask("current password", true, Purpose::PasswdOld),
+            AppCmd::EnableTotp => {
+                let r = match &self.key {
+                    Some(key) => self.db.block_on(self.account().begin_totp(key)),
+                    None => return,
+                };
+                match r {
+                    Ok(Ok(en)) => {
+                        let qr = qr_rows(en.uri.expose_secret());
+                        let base32 = SecretString::from(en.base32.expose_secret().to_string());
+                        self.enrollment = Some(en);
+                        self.screen = Screen::Totp { qr, base32 };
+                        self.ask("6-digit code from the app", false, Purpose::TotpConfirm);
+                    }
+                    Ok(Err(_)) => self.toast("two-factor is already on", true),
+                    Err(e) => self.toast(format!("{e:#}"), true),
+                }
+            }
+            AppCmd::DisableTotp => {
+                if self.needs_code {
+                    self.ask("password", true, Purpose::TotpOffPass);
+                } else {
+                    self.toast("two-factor is already off", true);
+                }
+            }
+            AppCmd::RecoveryCodes => {
+                if self.needs_code {
+                    self.ask("authenticator code", true, Purpose::CodesCode);
+                } else {
+                    self.toast("recovery codes come with two-factor: turn it on with [t]", true);
+                }
+            }
+            AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
+            AppCmd::ActivateMode(id) => self.activate_mode(id),
+            AppCmd::Purge(rec, id, title) => {
+                let label = format!("delete \"{title}\" forever? type its title");
+                self.ask(&label, false, Purpose::Purge(rec, id, title));
+            }
+        }
+    }
+
+    fn activate_mode(&mut self, id: Id) {
+        match self.db.write(async |tx| tx.activate_mode(id).await) {
+            Ok(m) => {
+                self.toast(format!("mode: {}", m.name.as_str()), false);
+                self.reload_modes();
+                if !self.enabled(self.module().module) {
+                    self.cur = self.modules.iter().position(|m| m.module == Module::Account).unwrap_or(0);
+                    self.subs[self.cur] = 0;
+                }
+                self.reload();
+            }
+            Err(e) => self.toast(store_msg(&e), true),
+        }
+    }
+
+    /// Result of a clipboard copy.
+    pub fn copied(&mut self, r: Result<&'static str, String>) {
+        match r {
+            Ok(m) => {
+                let warn = if matches!(self.screen, Screen::Secret(..)) { " — clear it after pasting" } else { "" };
+                self.toast(format!("{m}{warn}"), false)
+            }
+            Err(e) => self.toast(e, true),
+        }
+    }
+
+    /// Result of the Save dialog: a path, cancelled (`Ok(None)`), or no dialog available
+    /// (`Err`), in which case the path is asked on the command line.
+    pub fn dialog_done(&mut self, r: Result<Option<PathBuf>, String>) {
+        match r {
+            Ok(Some(p)) => self.save_secret_to(p),
+            Ok(None) => self.toast("not saved", false),
+            Err(why) => {
+                self.toast(format!("{why}: type where to save it"), false);
+                let mut suggested =
+                    directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()).unwrap_or_default();
+                suggested.push(match self.secret_to_save.as_ref().map(|s| s.0) {
+                    Some(SecretKind::RecoveryCodes) => "termos-recovery-codes.txt",
+                    _ => "termos-recovery-key.txt",
+                });
+                self.prompt = Some(Prompt {
+                    label: "save to".into(),
+                    buf: suggested.display().to_string(),
+                    masked: false,
+                    purpose: Purpose::SavePath,
+                    picker: None,
+                    hint: "a file path that doesn't exist yet",
+                });
+            }
+        }
+    }
+
+    fn save_secret_to(&mut self, path: PathBuf) {
+        let Some((kind, s)) = &self.secret_to_save else { return };
+        let header = match kind {
+            SecretKind::RecoveryKey => {
+                "TermOS recovery key. Keep it offline: anyone with these words can reset your password."
+            }
+            SecretKind::RecoveryCodes => "TermOS recovery codes. Each works once. Keep them offline.",
+        };
+        let body = format!("{header}\nAccount: {}\n\n{}", self.username, s.expose_secret());
+        match crate::secure::write_secret(&path, &body) {
+            Ok(()) => self.toast(format!("saved to {}", path.display()), false),
+            Err(e) => self.toast(format!("could not save to {}: {e}", path.display()), true),
+        }
     }
 
     // ──────────────────────────── commands ────────────────────────────
@@ -1361,22 +1534,22 @@ impl App {
         match name {
             "" => {}
             "q" | "quit" => {
-                if self.edit.as_ref().is_some_and(EditSession::dirty) {
-                    self.quit_edit(true);
+                if self.form.as_ref().is_some_and(Form::dirty) {
+                    self.quit_form(true);
                 } else {
                     return Effect::Quit;
                 }
             }
             "q!" | "qa!" => return Effect::Quit,
             "w" | "write" => {
-                if self.edit.is_some() {
+                if self.form.is_some() {
                     self.save();
                 } else {
                     self.toast("nothing to save", false);
                 }
             }
             "wq" | "x" => {
-                if self.edit.is_none() || self.save() {
+                if self.form.is_none() || self.save() {
                     return Effect::Quit;
                 }
             }
@@ -1387,25 +1560,34 @@ impl App {
                 let text = if last.is_empty() { "no messages".to_string() } else { last.join(" · ") };
                 self.toast = Some((text, false, Instant::now()));
             }
-            "mode" => self.set_mode(arg),
+            "mode" => match self.modes.iter().find(|m| m.name.as_str().eq_ignore_ascii_case(arg)) {
+                Some(m) => self.activate_mode(m.meta.id),
+                None => {
+                    let names: Vec<_> = self.modes.iter().map(|m| m.name.as_str().to_lowercase()).collect();
+                    self.toast(format!("modes: {}", names.join(", ")), true);
+                }
+            },
             "new" => {
-                if let Some(m) = RAIL.iter().find(|r| {
-                    module_name(r.0).eq_ignore_ascii_case(arg)
-                        || module_name(r.0).to_lowercase().starts_with(&arg.to_lowercase()) && !arg.is_empty()
-                }) {
-                    self.goto(m.0);
+                if let Some(i) = self
+                    .modules
+                    .iter()
+                    .position(|m| !arg.is_empty() && m.name.to_lowercase().starts_with(&arg.to_lowercase()))
+                {
+                    self.goto(i);
                 }
-                self.open_edit(true);
+                self.open_new();
             }
-            "trash" => {
-                if self.module == Module::Account && self.sub == 2 {
-                    self.toast("already in the trash", false)
-                } else {
-                    self.trash()
+            "trash" | "archive" | "unarchive" if !self.view().lifecycle() => self.toast("not available here", true),
+            "trash" => self.lifecycle(Op::Trash),
+            "archive" => self.lifecycle(Op::Archive),
+            "unarchive" => self.lifecycle(Op::Unarchive),
+            "restore" => {
+                if let Some(i) = self.modules.iter().position(|m| m.module == Module::Account) {
+                    self.goto(i);
+                    self.set_sub(self.module().views.len() - 1);
                 }
             }
-            "restore" => self.goto_sub(Module::Account, 2),
-            "passwd" | "password" => self.ask("current password", true, Purpose::PasswdOld),
+            "passwd" | "password" => self.app_cmd(AppCmd::Passwd),
             "set" => match arg {
                 "nu" | "number" => self.line_numbers = LineNumbers::Absolute,
                 "rnu" | "relativenumber" => self.line_numbers = LineNumbers::Relative,
@@ -1417,60 +1599,79 @@ impl App {
         Effect::None
     }
 
-    fn set_mode(&mut self, name: &str) {
-        let Some(m) = self.modes.iter().find(|m| m.name.as_str().eq_ignore_ascii_case(name)) else {
-            let names: Vec<_> = self.modes.iter().map(|m| m.name.as_str().to_lowercase()).collect();
-            return self.toast(format!("modes: {}", names.join(", ")), true);
-        };
-        let id = m.meta.id;
-        match self.db.write(async |tx: &mut WriteTx<'_>| tx.activate_mode(id).await) {
-            Ok(m) => {
-                self.toast(format!("mode: {}", m.name.as_str()), false);
-                self.reload_modes();
-                if !self.enabled(self.module) {
-                    self.module = Module::Account;
-                    self.sub = 0;
-                }
-                self.reload();
-            }
-            Err(e) => self.fail(&e),
-        }
-    }
-
-    /// Context hints for the status line.
-    pub fn hints(&self) -> &'static str {
+    /// Key hints for the status line: `(key, action)`.
+    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
         if let Some(p) = &self.prompt {
-            return match p.purpose {
-                Purpose::Field => "Enter set · Esc cancel · Ctrl-r saved value",
-                Purpose::Search => "type to filter · Enter keep · Esc clear",
-                Purpose::LoginPass | Purpose::RecoverSecret => "Enter · Tab: forgot password",
-                _ => "Enter · Esc cancel",
+            let mut v = match &p.picker {
+                Some(Picker::Calendar(c)) if c.time.is_some() => {
+                    vec![("←→↑↓", "day/week"), ("PgUp/PgDn", "month"), ("Shift+arrows", "time"), ("Home", "today")]
+                }
+                Some(Picker::Calendar(_)) => vec![("←→↑↓", "day/week"), ("PgUp/PgDn", "month"), ("Home", "today")],
+                Some(Picker::List(l)) if l.multi => vec![("↑↓", "move"), ("Space", "toggle")],
+                Some(Picker::List(_)) => vec![("↑↓", "move")],
+                None => vec![],
             };
+            v.extend(match p.purpose {
+                Purpose::Search => vec![("Enter", "keep"), ("Esc", "clear")],
+                Purpose::LoginPass | Purpose::RecoverSecret => vec![("Enter", "unlock"), ("Tab", "forgot password")],
+                Purpose::Field => vec![("Enter", "set"), ("Esc", "cancel"), ("Ctrl-r", "saved value")],
+                _ => vec![("Enter", "ok"), ("Esc", "cancel")],
+            });
+            return v;
         }
-        if self.edit.is_some() {
-            return "j/k field · Enter edit · E $EDITOR · x clear · u/U undo · w save · q discard";
+        if self.form.is_some() {
+            return vec![
+                ("j/k", "field"),
+                ("Enter", "edit"),
+                ("E", "$EDITOR"),
+                ("x", "clear"),
+                ("u/U", "undo"),
+                ("w", "save"),
+                ("q", "discard"),
+            ];
         }
-        match self.module {
-            Module::Tasks => {
-                "n new · e edit · s start · c complete · W wait · r resume · C cancel · R reviewed · O reopen · d trash"
-            }
-            Module::Events => "n new · e edit · a attended · A unmark · C cancel · r reinstate · d trash",
-            Module::Wikis => "n new · e edit · Enter read · d trash",
-            Module::Account => match self.sub {
-                1 => "Enter activate mode · ]/[ sub-view",
-                2 => "r restore · D purge · ]/[ sub-view",
-                _ => ":passwd · ]/[ sub-view",
-            },
-            _ => "g+letter: go to module · ? help",
+        let mut v = vec![("n", "new")];
+        if !self.rows.is_empty() {
+            v.push(("e", "edit"));
         }
+        v.extend(self.view().keys());
+        if self.view().lifecycle() && !self.rows.is_empty() {
+            v.push(("d", "trash"));
+        }
+        v.push(("?", "help"));
+        v
     }
 }
 
-fn cancel<S: OpenTaskState>(t: Task<S>, c: &dyn Clock) -> DomainResult<TaskData> {
-    Ok(t.try_cancel(c)?.into_data())
+/// The QR code of `data` as rows of half-block characters (two modules per row), with a
+/// quiet zone. Light modules are drawn as blocks so the code scans on dark terminals.
+pub fn qr_rows(data: &str) -> Vec<String> {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
+        return vec!["(QR code unavailable: type the text secret instead)".into()];
+    };
+    let w = code.width() as isize;
+    let colors = code.to_colors();
+    let dark =
+        |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < w && colors[(y * w + x) as usize] == qrcode::Color::Dark;
+    let q = 2;
+    let mut rows = vec![];
+    let mut y = -q;
+    while y < w + q {
+        let s: String = (-q..w + q)
+            .map(|x| match (!dark(x, y), !dark(x, y + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            })
+            .collect();
+        rows.push(s);
+        y += 2;
+    }
+    rows
 }
 
-/// Minimal password rule for new passwords (the core only requires non-empty).
+/// Minimal rule for new passwords (the core only requires non-empty).
 pub fn password_problem(p: &str) -> Option<&'static str> {
     (p.chars().count() < 8).then_some("use at least 8 characters")
 }

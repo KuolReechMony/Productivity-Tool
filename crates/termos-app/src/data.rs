@@ -55,6 +55,23 @@ impl Db {
         })
     }
 
+    /// Runs `f` on a read connection.
+    pub fn read<T>(&self, f: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> StoreResult<T>) -> StoreResult<T> {
+        self.rt.block_on(async {
+            let mut c = self.store.read().await?;
+            f(&mut c).await
+        })
+    }
+
+    /// Runs `f` in a write transaction that is always rolled back (for the store's `load_*`
+    /// helpers, which live on [`WriteTx`]).
+    pub fn peek<T>(&self, f: impl AsyncFnOnce(&mut WriteTx<'_>) -> StoreResult<T>) -> StoreResult<T> {
+        self.rt.block_on(async {
+            let mut tx = self.store.write().await?;
+            f(&mut tx).await
+        })
+    }
+
     /// Loads ids with `ids`, then each record.
     fn load_all<T: Repo>(&self, ids: Vec<Id>) -> StoreResult<Vec<T>> {
         self.rt.block_on(async {
