@@ -404,7 +404,7 @@ impl<'s> WriteTx<'s> {
     }
 
     /// Checks a new series against its parent and fills target defaults:
-    /// **SE5**, **SE6**; ChecklistRun: the checklist exists and the title defaults to "Run <name>";
+    /// **SE5**, **SE6**; ChecklistRun: the checklist exists and the title defaults to "Run `<name>`";
     /// Assignment: **AG5** for every instance the series will create.
     async fn prepare_series(&mut self, s: &mut Series) -> StoreResult<()> {
         if s.target == SeriesTarget::ChecklistRun {

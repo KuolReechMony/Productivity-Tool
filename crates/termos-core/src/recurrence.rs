@@ -896,7 +896,7 @@ impl Series {
         Ok(b)
     }
 
-    /// A Todo task "Run <checklist>" (title from the template), linked through the series'
+    /// A Todo task "Run `<checklist>`" (title from the template), linked through the series'
     /// `parent_id` to the checklist.
     pub fn build_checklist_task(&self, clock: &dyn Clock, d: Date) -> DomainResult<Task<Todo>> {
         self.ensure(SeriesTarget::ChecklistRun)?;
