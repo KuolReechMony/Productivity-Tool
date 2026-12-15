@@ -264,6 +264,20 @@ job is archived and replaced by `f1.calendar` on the F1 integration (a job's int
 change, and job names stay unique even when archived).
 *Why.* Owner: each key only works for one sport.
 
+## D28. Weather as a day graph; Nerd Font glyphs, never emoji (owner request)
+**Decision.** Feeds → Weather shows one day at a time as a graph drawn cell by cell
+(`tui/weather_chart.rs`): a braille temperature line with max/min markers, precipitation bars
+with a rain/snow/thunder glyph, and night/day background shading from sunrise and sunset. Days
+are rows of a *paged* view (`View::paged`, `View::canvas`), so `h`/`l` and `←`/`→` move between
+them and the Details pane stays open. Hourly weather now stores the WMO weather code as `Sky`,
+plus feels-like, humidity and wind (migration 0018, nullable). Weather glyphs come from Nerd
+Font when `ui.nerd_font` is on (`auto`: on except `TERM=linux`), else one-cell Unicode.
+°C/°F is a display toggle for the session.
+*Why.* A graph reads faster than a 48-row table. Emoji are two cells wide (and some terminals
+draw them one cell), which breaks a graph's columns; Nerd Font glyphs and the fallbacks are one
+cell. The terminal can't tell whether a Nerd Font is installed, so `auto` assumes it except on
+the text console, and `nerd_font = "false"` turns it off.
+
 ---
 
 ## Answered questions and where the code applies them

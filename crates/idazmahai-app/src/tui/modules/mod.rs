@@ -14,6 +14,7 @@ pub mod integrations;
 pub mod inventory;
 pub mod nutrition;
 pub mod tasks;
+pub mod weather;
 pub mod wikis;
 
 use super::screen::ModuleDef;

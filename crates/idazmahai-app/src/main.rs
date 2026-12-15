@@ -99,6 +99,7 @@ fn real_main() -> Result<()> {
             };
             let mut app = App::new(db, Vault::new(), ln)?;
             app.set_background_sync(true);
+            app.set_nerd_font(config.nerd_font(std::env::var("TERM").ok().as_deref()));
             tui::run(app, &config.editor(), config.auto_lock())
         }
     }

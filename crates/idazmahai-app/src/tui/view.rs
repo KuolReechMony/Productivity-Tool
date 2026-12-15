@@ -351,6 +351,10 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
         f.render_widget(Paragraph::new(vec![Line::from(""), line]).alignment(Alignment::Center), inner);
         return;
     }
+    if let Some(canvas) = app.selected().and_then(|it| view.canvas(it)) {
+        canvas.draw(inner, f.buffer_mut());
+        return;
+    }
     let cols: Vec<(usize, super::screen::Col)> =
         view.columns().into_iter().enumerate().filter(|(_, c)| inner.width >= c.min_list_width).collect();
     let mut widths =
@@ -423,7 +427,7 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
     let Some(it) = app.selected() else {
         return;
     };
-    if !app.details || it.details.is_empty() {
+    if (!app.details && !app.view().paged()) || it.details.is_empty() {
         let mut lines = vec![Line::from("")];
         if !it.details.is_empty() {
             lines.push(Line::from(keys(&[("Enter", "open"), ("e", "edit")], DIM)));
@@ -442,6 +446,25 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
             Detail::Text(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
             Detail::Markdown(m) => lines.extend(markdown(m)),
             Detail::Gap => lines.push(Line::from("")),
+            Detail::Big(big, side, t) => {
+                let style = fg(tone(*t)).add_modifier(Modifier::BOLD);
+                match big_digits(big) {
+                    Some(rows) => {
+                        for (i, row) in rows.into_iter().enumerate() {
+                            let mut spans = vec![Span::styled(row, style), Span::raw("  ")];
+                            if let Some(s) = side.get(i) {
+                                spans.push(Span::styled(s.clone(), if i == 0 { style } else { fg(FG) }));
+                            }
+                            lines.push(Line::from(spans));
+                        }
+                    }
+                    None => {
+                        let mut spans = vec![Span::styled(big.clone(), style)];
+                        spans.extend(side.iter().map(|s| Span::raw(format!("  {s}"))));
+                        lines.push(Line::from(spans));
+                    }
+                }
+            }
         }
     }
     if !app.history.is_empty() {
@@ -455,9 +478,40 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
             ]));
         }
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(keys(&[("e", "edit"), ("Esc", "close")], DIM)));
+    if !app.view().paged() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(keys(&[("e", "edit"), ("Esc", "close")], DIM)));
+    }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// `s` in 3-row block digits (`0-9`, `-`, `.`), or None if it has other characters.
+fn big_digits(s: &str) -> Option<[String; 3]> {
+    let mut rows = [String::new(), String::new(), String::new()];
+    for ch in s.chars() {
+        let g: [&str; 3] = match ch {
+            '0' => ["█▀█", "█ █", "▀▀▀"],
+            '1' => ["▀█ ", " █ ", "▀▀▀"],
+            '2' => ["▀▀█", "█▀▀", "▀▀▀"],
+            '3' => ["▀▀█", " ▀█", "▀▀▀"],
+            '4' => ["█ █", "▀▀█", "  ▀"],
+            '5' => ["█▀▀", "▀▀█", "▀▀▀"],
+            '6' => ["█▀▀", "█▀█", "▀▀▀"],
+            '7' => ["▀▀█", "  █", "  ▀"],
+            '8' => ["█▀█", "█▀█", "▀▀▀"],
+            '9' => ["█▀█", "▀▀█", "▀▀▀"],
+            '-' => ["   ", "▀▀▀", "   "],
+            '.' => [" ", " ", "▀"],
+            _ => return None,
+        };
+        for (r, part) in rows.iter_mut().zip(g) {
+            if !r.is_empty() {
+                r.push(' ');
+            }
+            r.push_str(part);
+        }
+    }
+    Some(rows)
 }
 
 /// Light Markdown styling (`01-ui.md` §10.7).

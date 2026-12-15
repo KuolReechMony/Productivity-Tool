@@ -297,6 +297,10 @@ fn hourly(loc: Id, hour: Timestamp, issued: Timestamp, temp: i64) -> HourlyWeath
         temperature_c: Decimal::from(temp),
         precipitation_probability: Percent::new(Decimal::from(10)).unwrap(),
         precipitation_mm: Decimal::ZERO,
+        sky: None,
+        apparent_c: None,
+        humidity: None,
+        wind_kmh: None,
         issued_at: issued,
         api_call_id: loc,
     }
@@ -353,4 +357,27 @@ fn rule_w3_spell_detection_merges_short_gaps() {
     overlapping[1].starts_at = at(3);
     assert!(check_spells(&overlapping).unwrap_err().has_rule("W3"));
     let _ = 1.hour();
+}
+
+#[test]
+fn weather_codes_map_to_sky_and_what_falls() {
+    assert_eq!(Sky::from_wmo(0), Some(Sky::Clear));
+    assert_eq!(Sky::from_wmo(2), Some(Sky::PartlyCloudy));
+    assert_eq!(Sky::from_wmo(48), Some(Sky::Fog));
+    assert_eq!(Sky::from_wmo(63), Some(Sky::Rain));
+    assert_eq!(Sky::from_wmo(81), Some(Sky::Rain), "showers");
+    assert_eq!(Sky::from_wmo(67), Some(Sky::Sleet));
+    assert_eq!(Sky::from_wmo(86), Some(Sky::Snow));
+    assert_eq!(Sky::from_wmo(99), Some(Sky::Thunderstorm));
+    assert_eq!(Sky::from_wmo(42), None);
+    assert_eq!(Sky::Thunderstorm.precipitation(), Some(PrecipKind::Thunder));
+    assert_eq!(Sky::Sleet.precipitation(), Some(PrecipKind::Rain));
+    assert_eq!(Sky::Cloudy.precipitation(), None);
+    // Rows without a sky still show rain when there is precipitation.
+    let mut h = hourly(Id(uuid::Uuid::nil()), Timestamp::UNIX_EPOCH, Timestamp::UNIX_EPOCH, 3);
+    assert_eq!(h.precipitation(), None);
+    h.precipitation_mm = Decimal::ONE;
+    assert_eq!(h.precipitation(), Some(PrecipKind::Rain));
+    h.sky = Some(Sky::Snow);
+    assert_eq!(h.precipitation(), Some(PrecipKind::Snow));
 }

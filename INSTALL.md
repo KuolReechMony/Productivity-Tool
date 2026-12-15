@@ -148,7 +148,7 @@ Then:
 - **Soccer** (needs the BigBallsData Soccer key): Feeds → `]` *Following*: `n` adds a team (pick the list, type a name, choose),
   `D` adds the default competitions, `r` syncs. Matches appear under *Soccer*.
 - **F1:** the season calendar syncs daily once the BigBallsData F1 key is set.
-- **Weather:** Me → *Places*: add a place with *Coordinates* (e.g. `52.52, 13.405`), then press
+- **Weather** (one day per page: `h`/`l` change day, `t` switches °C/°F): Me → *Places*: add a place with *Coordinates* (e.g. `52.52, 13.405`), then press
   `W` on it. The forecast syncs every hour.
 - **Films:** *Watchlist* → `n`: an IMDb id or imdb.com link always works; a title needs the
   OMDb key.

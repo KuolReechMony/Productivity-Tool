@@ -8,7 +8,7 @@ use idazmahai_core::feeds::*;
 use idazmahai_core::integrations::SourceRef;
 use idazmahai_core::primitives::{Location, Tag};
 use idazmahai_core::rules::DomainError;
-use idazmahai_core::time::{Timestamp, from_micros, to_micros};
+use idazmahai_core::time::{Date, Timestamp, from_micros, to_micros};
 use idazmahai_core::types::{Markdown, NonEmptyString, Percent};
 use idazmahai_core::{Id, Record, Ref};
 use rust_decimal::Decimal;
@@ -611,7 +611,8 @@ pub async fn get_hourly(conn: &mut SqliteConnection, loc: Id, hour: Timestamp) -
     const T: &str = "weather_hourly";
     let h = to_micros(hour);
     let Some(r) = sqlx::query!(
-        r#"SELECT temperature_c, precipitation_probability, precipitation_mm, issued_at, source_api_call_id as "call: uuid::Uuid"
+        r#"SELECT temperature_c, precipitation_probability, precipitation_mm, issued_at, source_api_call_id as "call: uuid::Uuid",
+             sky, apparent_c, humidity, wind_kmh
            FROM weather_hourly WHERE weather_location_id = ? AND hour = ?"#,
         loc.0,
         h
@@ -627,9 +628,36 @@ pub async fn get_hourly(conn: &mut SqliteConnection, loc: Id, hour: Timestamp) -
         temperature_c: dec(T, &r.temperature_c)?,
         precipitation_probability: parse(T, Percent::parse(&r.precipitation_probability))?,
         precipitation_mm: dec(T, &r.precipitation_mm)?,
+        sky: r.sky.as_deref().map(|x| parse(T, Sky::parse(x))).transpose()?,
+        apparent_c: r.apparent_c.as_deref().map(|x| dec(T, x)).transpose()?,
+        humidity: r.humidity.as_deref().map(|x| parse(T, Percent::parse(x))).transpose()?,
+        wind_kmh: r.wind_kmh.as_deref().map(|x| dec(T, x)).transpose()?,
         issued_at: from_micros(r.issued_at),
         api_call_id: Id(r.call),
     }))
+}
+
+/// Sunrise and sunset of a location for the dates `from..=to` (ISO dates), by date.
+pub async fn sun_times(conn: &mut SqliteConnection, loc: Id, from: Date, to: Date) -> StoreResult<Vec<SunTimes>> {
+    const T: &str = "weather_sun";
+    let (a, b) = (from.to_string(), to.to_string());
+    sqlx::query!(
+        "SELECT date, sunrise, sunset FROM weather_sun WHERE weather_location_id = ? AND date >= ? AND date <= ? ORDER BY date",
+        loc.0,
+        a,
+        b
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| {
+        Ok(SunTimes {
+            date: r.date.parse().map_err(|_| DomainError::invalid(T, r.date.clone()))?,
+            sunrise: from_micros(r.sunrise),
+            sunset: from_micros(r.sunset),
+        })
+    })
+    .collect()
 }
 
 /// Stored precipitation spells of a location, by start.
@@ -766,13 +794,20 @@ impl<'s> WriteTx<'s> {
                 to_micros(new.issued_at),
                 new.api_call_id.0,
             );
+            let (sky, feels, hum, wind) = (
+                new.sky.map(Sky::as_str),
+                new.apparent_c.map(|d| d.to_string()),
+                new.humidity.map(|x| x.value().to_string()),
+                new.wind_kmh.map(|d| d.to_string()),
+            );
             sqlx::query!(
                 "INSERT INTO weather_hourly (weather_location_id, hour, temperature_c, precipitation_probability, precipitation_mm, issued_at,
-                   source_api_call_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+                   source_api_call_id, sky, apparent_c, humidity, wind_kmh) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (weather_location_id, hour) DO UPDATE SET temperature_c = excluded.temperature_c,
                    precipitation_probability = excluded.precipitation_probability, precipitation_mm = excluded.precipitation_mm,
-                   issued_at = excluded.issued_at, source_api_call_id = excluded.source_api_call_id",
-                loc, h, t, p, mm, issued, call
+                   issued_at = excluded.issued_at, source_api_call_id = excluded.source_api_call_id, sky = excluded.sky,
+                   apparent_c = excluded.apparent_c, humidity = excluded.humidity, wind_kmh = excluded.wind_kmh",
+                loc, h, t, p, mm, issued, call, sky, feels, hum, wind
             )
             .execute(self.conn())
             .await?;

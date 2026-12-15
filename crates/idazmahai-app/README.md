@@ -28,7 +28,8 @@ cargo run --release -p idazmahai-app -- backup             # VACUUM INTO backups
 | [`tui::form`](src/tui/form.rs) | The form engine: typed fields, the dry-run `plan`, per-field problems in plain words, `save_steps!` |
 | [`tui::picker`](src/tui/picker.rs) | Calendar (ratatui `Monthly`) and list / multi-select pickers |
 | [`tui::records`](src/tui/records.rs) | Trash / restore / purge / archive by record-type name; typed store methods where a module needs them |
-| [`tui::modules`](src/tui/modules/) | One file per window: `tasks`, `events`, `finance` (Money), `career`, `college` (School), `nutrition` (Food), `wikis`, `checklists` (Lists), `inventory` (Items), `feeds` (+ `following`), `account` (Me, + `integrations`) |
+| [`tui::modules`](src/tui/modules/) | One file per window: `tasks`, `events`, `finance` (Money), `career`, `college` (School), `nutrition` (Food), `wikis`, `checklists` (Lists), `inventory` (Items), `feeds` (+ `following`, `weather`), `account` (Me, + `integrations`) |
+| [`tui::weather_chart`](src/tui/weather_chart.rs), [`tui::icons`](src/tui/icons.rs) | The weather day graph (a `Canvas` drawn straight into the buffer) and the weather glyphs (Nerd Font or one-cell Unicode) |
 | [`tui::view`](src/tui/view.rs), [`tui::style`](src/tui/style.rs) | Rendering with ratatui (layout and colours from `design/01-ui.md`; keys as green `[key]`) |
 | [`tui`](src/tui/mod.rs) | The run loop: raw mode, `$EDITOR` suspension, clipboard and Save dialog, auto-lock |
 

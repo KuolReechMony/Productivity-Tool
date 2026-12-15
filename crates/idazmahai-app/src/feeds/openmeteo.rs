@@ -1,10 +1,11 @@
 //! Open-Meteo (`api.open-meteo.com`, no key). One forecast call per job:
-//! `GET /v1/forecast?latitude&longitude&hourly=temperature_2m,precipitation_probability,precipitation
+//! `GET /v1/forecast?latitude&longitude&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,
+//! apparent_temperature,relative_humidity_2m,wind_speed_10m
 //! &daily=sunrise,sunset&minutely_15=precipitation&past_days=1&forecast_days=7&timezone=UTC&timeformat=unixtime`.
 //! Arrays are parallel: `hourly.time[i]` goes with `hourly.temperature_2m[i]`, and so on.
 
 use idazmahai_core::Id;
-use idazmahai_core::feeds::{HourlyWeather, SunTimes};
+use idazmahai_core::feeds::{HourlyWeather, Sky, SunTimes};
 use idazmahai_core::time::Timestamp;
 use idazmahai_core::types::Percent;
 use rust_decimal::Decimal;
@@ -15,7 +16,11 @@ pub fn query(lat: Decimal, lon: Decimal) -> Vec<(&'static str, String)> {
     vec![
         ("latitude", lat.normalize().to_string()),
         ("longitude", lon.normalize().to_string()),
-        ("hourly", "temperature_2m,precipitation_probability,precipitation".into()),
+        (
+            "hourly",
+            "temperature_2m,precipitation_probability,precipitation,weather_code,apparent_temperature,relative_humidity_2m,wind_speed_10m"
+                .into(),
+        ),
         ("daily", "sunrise,sunset".into()),
         ("minutely_15", "precipitation".into()),
         ("past_days", "1".into()),
@@ -43,6 +48,11 @@ pub fn hourly(v: &Value, loc: Id, issued_at: Timestamp, call: Id) -> Vec<HourlyW
     let temp = arr(v, "hourly", "temperature_2m");
     let prob = arr(v, "hourly", "precipitation_probability");
     let mm = arr(v, "hourly", "precipitation");
+    let code = arr(v, "hourly", "weather_code");
+    let feels = arr(v, "hourly", "apparent_temperature");
+    let hum = arr(v, "hourly", "relative_humidity_2m");
+    let wind = arr(v, "hourly", "wind_speed_10m");
+    let pct = |d: Decimal| Percent::parse(&d.round().clamp(Decimal::ZERO, Decimal::ONE_HUNDRED).to_string()).ok();
     (0..t.len())
         .filter_map(|i| {
             Some(HourlyWeather {
@@ -54,6 +64,10 @@ pub fn hourly(v: &Value, loc: Id, issued_at: Timestamp, call: Id) -> Vec<HourlyW
                 )
                 .ok()?,
                 precipitation_mm: num(mm.get(i)?)?.max(Decimal::ZERO),
+                sky: code.get(i).and_then(|c| c.as_i64()).and_then(Sky::from_wmo),
+                apparent_c: feels.get(i).and_then(|x| num(x)),
+                humidity: hum.get(i).and_then(|x| num(x)).and_then(pct),
+                wind_kmh: wind.get(i).and_then(|x| num(x)).map(|w| w.max(Decimal::ZERO)),
                 issued_at,
                 api_call_id: call,
             })
@@ -94,7 +108,8 @@ mod tests {
     fn reads_parallel_arrays() {
         let v = json!({
             "hourly": {"time": [1797278400, 1797282000], "temperature_2m": [7.4, 6.9],
-                       "precipitation_probability": [20, 65], "precipitation": [0.0, 1.2]},
+                       "precipitation_probability": [20, 65], "precipitation": [0.0, 1.2],
+                       "weather_code": [3, 95], "relative_humidity_2m": [80, 91]},
             "daily": {"time": [1797206400], "sunrise": [1797236000], "sunset": [1797265000]},
             "minutely_15": {"time": [1797278400, 1797279300], "precipitation": [0.0, null]}
         });
@@ -103,6 +118,9 @@ mod tests {
         let h = hourly(&v, id, now, id);
         assert_eq!(h.len(), 2);
         assert_eq!(h[1].precipitation_mm.to_string(), "1.2");
+        assert_eq!(h[1].sky, Some(Sky::Thunderstorm));
+        assert_eq!(h[0].humidity.map(|p| p.value().to_string()).as_deref(), Some("80"));
+        assert_eq!(h[0].apparent_c, None, "missing arrays are left empty, the row is kept");
         assert_eq!(sun(&v).len(), 1);
         assert_eq!(steps(&v).len(), 1, "null steps are skipped");
     }

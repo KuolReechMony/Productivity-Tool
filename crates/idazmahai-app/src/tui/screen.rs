@@ -17,6 +17,15 @@ pub struct Ctx<'a> {
     pub clock: &'a dyn Clock,
     /// Network access for provider searches (`None` while locked).
     pub net: Option<&'a crate::feeds::call::Net>,
+    /// Use Nerd Font glyphs (`ui.nerd_font`); plain Unicode otherwise.
+    pub nerd_font: bool,
+}
+
+/// A drawing that replaces the table in the main pane (the weather graph). It gets the inner
+/// area of the list block and draws straight into the buffer.
+pub trait Canvas {
+    /// Draws into `area`.
+    fn draw(&self, area: ratatui::layout::Rect, buf: &mut ratatui::buffer::Buffer);
 }
 
 /// Semantic colour (`design/01-ui.md` §11).
@@ -118,6 +127,10 @@ pub enum Detail {
     Markdown(String),
     /// Blank line.
     Gap,
+    /// A headline number in 3-row block digits (the current temperature) with up to three short
+    /// lines beside it (unit, condition, feels-like). Characters other than digits, `-` and `.`
+    /// fall back to bold text.
+    Big(String, Vec<String>, Tone),
 }
 
 /// Shorthand for a [`Detail::Kv`] with normal colour.
@@ -281,6 +294,15 @@ pub trait View {
     /// Rows can be trashed (`d`) and archived (`a`/`A` when not used by the module).
     fn lifecycle(&self) -> bool {
         true
+    }
+    /// Rows are pages shown one at a time through [`View::canvas`] (weather days): `h` / `l`
+    /// and `←` / `→` move between them, and the Details pane is always open.
+    fn paged(&self) -> bool {
+        false
+    }
+    /// The drawing for the selected row, shown instead of the table.
+    fn canvas(&self, _it: &Item) -> Option<std::rc::Rc<dyn Canvas>> {
+        None
     }
 }
 

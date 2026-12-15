@@ -100,7 +100,7 @@ writer: a single-connection sqlx pool; write commands are serialised through it
 ```toml
 [ui]
 theme = "default-dark"
-nerd_font = "auto"          # auto | true | false
+nerd_font = "auto"          # auto (on except TERM=linux) | true | false
 line_numbers = "relative"   # relative | absolute | none
 editor = ""                 # empty = $VISUAL / $EDITOR / nvim / vi
 

@@ -863,6 +863,96 @@ impl WeatherLocation {
     }
 }
 
+str_enum! {
+    /// The sky in one hour, from the WMO weather code the forecast gives (Open-Meteo `weather_code`).
+    pub enum Sky {
+        /// Code 0.
+        Clear,
+        /// Codes 1–2.
+        PartlyCloudy,
+        /// Code 3.
+        Cloudy,
+        /// Codes 45, 48.
+        Fog,
+        /// Codes 51–55.
+        Drizzle,
+        /// Codes 61–65 and 80–82 (showers).
+        Rain,
+        /// Freezing drizzle or rain: codes 56, 57, 66, 67.
+        Sleet,
+        /// Codes 71–77, 85, 86.
+        Snow,
+        /// Codes 95–99 (with or without hail).
+        Thunderstorm,
+    }
+}
+
+str_enum! {
+    /// What falls, for the rain bars.
+    pub enum PrecipKind {
+        /// Rain, drizzle or sleet.
+        Rain,
+        /// Snow.
+        Snow,
+        /// Rain with thunder.
+        Thunder,
+    }
+}
+
+impl Sky {
+    /// The sky for a WMO weather code; `None` for codes outside the table.
+    pub fn from_wmo(code: i64) -> Option<Sky> {
+        Some(match code {
+            0 => Sky::Clear,
+            1 | 2 => Sky::PartlyCloudy,
+            3 => Sky::Cloudy,
+            45 | 48 => Sky::Fog,
+            51..=55 => Sky::Drizzle,
+            56 | 57 | 66 | 67 => Sky::Sleet,
+            61..=65 | 80..=82 => Sky::Rain,
+            71..=77 | 85 | 86 => Sky::Snow,
+            95..=99 => Sky::Thunderstorm,
+            _ => return None,
+        })
+    }
+
+    /// What falls, if anything.
+    pub fn precipitation(self) -> Option<PrecipKind> {
+        match self {
+            Sky::Drizzle | Sky::Rain | Sky::Sleet => Some(PrecipKind::Rain),
+            Sky::Snow => Some(PrecipKind::Snow),
+            Sky::Thunderstorm => Some(PrecipKind::Thunder),
+            _ => None,
+        }
+    }
+
+    /// Plain words for the UI ("partly cloudy").
+    pub fn words(self) -> &'static str {
+        match self {
+            Sky::Clear => "clear",
+            Sky::PartlyCloudy => "partly cloudy",
+            Sky::Cloudy => "cloudy",
+            Sky::Fog => "fog",
+            Sky::Drizzle => "drizzle",
+            Sky::Rain => "rain",
+            Sky::Sleet => "sleet",
+            Sky::Snow => "snow",
+            Sky::Thunderstorm => "thunderstorm",
+        }
+    }
+}
+
+impl HourlyWeather {
+    /// What falls this hour: from the sky when known; otherwise rain if any precipitation is
+    /// forecast (older rows have no sky).
+    pub fn precipitation(&self) -> Option<PrecipKind> {
+        match self.sky {
+            Some(s) => s.precipitation().or_else(|| (!self.precipitation_mm.is_zero()).then_some(PrecipKind::Rain)),
+            None => (!self.precipitation_mm.is_zero()).then_some(PrecipKind::Rain),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// Weather for one hour at one location (fetched cache).
 pub struct HourlyWeather {
@@ -876,6 +966,14 @@ pub struct HourlyWeather {
     pub precipitation_probability: Percent,
     /// Precipitation in mm.
     pub precipitation_mm: Decimal,
+    /// The sky (None in rows fetched before it was stored).
+    pub sky: Option<Sky>,
+    /// Feels-like temperature in °C.
+    pub apparent_c: Option<Decimal>,
+    /// Relative humidity.
+    pub humidity: Option<Percent>,
+    /// Wind speed at 10 m in km/h.
+    pub wind_kmh: Option<Decimal>,
     /// When the forecast was issued (**W1**).
     pub issued_at: Timestamp,
     /// The fetch that supplied it.

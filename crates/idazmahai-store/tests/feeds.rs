@@ -282,6 +282,10 @@ async fn rule_w1_store_hourly_freezes_past_hours() {
         temperature_c: Decimal::from(temp),
         precipitation_probability: Percent::new(Decimal::from(20)).unwrap(),
         precipitation_mm: Decimal::ZERO,
+        sky: None,
+        apparent_c: None,
+        humidity: None,
+        wind_kmh: None,
         issued_at: issued,
         api_call_id: c.new_id(),
     };

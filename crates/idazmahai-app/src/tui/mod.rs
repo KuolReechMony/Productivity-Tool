@@ -10,12 +10,14 @@
 
 pub mod app;
 pub mod form;
+pub mod icons;
 pub mod modules;
 pub mod picker;
 pub mod records;
 pub mod screen;
 pub mod style;
 pub mod view;
+pub mod weather_chart;
 
 use std::io::Write;
 use std::path::PathBuf;

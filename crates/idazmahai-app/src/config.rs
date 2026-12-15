@@ -24,7 +24,8 @@ pub struct Config {
 pub struct Ui {
     /// Theme name (only `default-dark` in v0).
     pub theme: String,
-    /// `auto`, `true` or `false` (v0 always uses the Unicode fallback glyphs).
+    /// `auto`, `true` or `false`: Nerd Font glyphs (weather icons) or plain Unicode. `auto` uses
+    /// them everywhere except the Linux text console (`TERM=linux`), which can't draw them.
     pub nerd_font: String,
     /// `relative`, `absolute` or `none`.
     pub line_numbers: String,
@@ -107,6 +108,15 @@ impl Config {
         })
     }
 
+    /// Whether to draw Nerd Font glyphs; `term` is `$TERM`.
+    pub fn nerd_font(&self, term: Option<&str>) -> bool {
+        match self.ui.nerd_font.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "on" => true,
+            "false" | "no" | "off" => false,
+            _ => term != Some("linux"),
+        }
+    }
+
     /// The editor command for long text.
     pub fn editor(&self) -> String {
         if !self.ui.editor.trim().is_empty() {
@@ -133,4 +143,19 @@ fn which(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|d| d.join(cmd).is_file() || d.join(format!("{cmd}.exe")).is_file())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nerd_font_auto_is_off_only_on_the_linux_console() {
+        let auto = Config::parse("").unwrap();
+        assert!(auto.nerd_font(Some("xterm-256color")));
+        assert!(auto.nerd_font(None));
+        assert!(!auto.nerd_font(Some("linux")));
+        assert!(!Config::parse("[ui]\nnerd_font = \"false\"").unwrap().nerd_font(Some("xterm")));
+        assert!(Config::parse("[ui]\nnerd_font = \"true\"").unwrap().nerd_font(Some("linux")));
+    }
 }

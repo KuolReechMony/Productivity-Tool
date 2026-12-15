@@ -1,7 +1,7 @@
-//! Feeds (`design/01-ui.md` §10.10): Soccer · F1 · Watchlist · Watched · Weather.
+//! Feeds (`design/01-ui.md` §10.10): Soccer · F1 · Watchlist · Watched (Following and Weather
+//! are in their own files).
 //!
-//! Soccer, F1 and weather data are fetched caches; this version has no provider clients yet,
-//! so those views show whatever is stored and say where the data would come from. The film
+//! Soccer and F1 are fetched caches (keys in Me → Integrations, `r` syncs). The film
 //! lists are your own records and work offline: `n` adds a film by IMDb id, `l` logs a viewing,
 //! `-` removes the last one, `e` sets rating, notes and tags.
 
@@ -11,13 +11,11 @@ use std::collections::HashMap;
 use idazmahai_core::feeds::{
     AnyFilmEntry, F1WeekendStatus, FilmEntry, FilmEntryData, FilmEntryStatus, Match, MatchStatus, Watched,
 };
-use idazmahai_core::time::{Clock, Date, Timestamp};
+use idazmahai_core::time::{Clock, Date};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainError, DomainResult, Id};
 use idazmahai_store::StoreResult;
-use idazmahai_store::queries::{
-    competition_names, f1_weekend_ids, film_titles, match_ids, primary_weather_location, team_names, weather_hours,
-};
+use idazmahai_store::queries::{competition_names, f1_weekend_ids, film_titles, match_ids, team_names};
 
 use super::common::*;
 use crate::save_steps;
@@ -30,7 +28,6 @@ enum Which {
     F1,
     Watchlist,
     Watched,
-    Weather,
 }
 
 /// One Feeds sub-view.
@@ -51,7 +48,7 @@ pub fn views() -> Vec<Box<dyn View>> {
         v(Which::F1),
         v(Which::Watchlist),
         v(Which::Watched),
-        v(Which::Weather),
+        Box::new(super::weather::Weather::default()),
     ]
 }
 
@@ -182,7 +179,6 @@ impl View for Feeds {
             Which::F1 => "F1",
             Which::Watchlist => "Watchlist",
             Which::Watched => "Watched",
-            Which::Weather => "Weather",
         }
     }
     fn columns(&self) -> Vec<Col> {
@@ -207,13 +203,6 @@ impl View for Feeds {
                 col("TIME", W::Fixed(5), 70),
                 col("MINE", W::Fixed(5), 0),
                 col(if self.which == Which::Watched { "WATCHED" } else { "ADDED" }, W::Fixed(10), 60),
-            ],
-            Which::Weather => vec![
-                col("HOUR", W::Fixed(11), 0),
-                col("TEMP", W::Fixed(7), 0),
-                col("RAIN %", W::Fixed(6), 0),
-                col("MM", W::Fixed(6), 0),
-                col("", W::Flex(4), 60),
             ],
         }
     }
@@ -319,74 +308,6 @@ impl View for Feeds {
                 }
                 Ok(v.iter().map(|e| film_item(e, &titles, &n, c)).collect())
             }
-            Which::Weather => {
-                let now = c.now().as_microsecond();
-                let hour = 3600 * 1_000_000;
-                let start = now - now.rem_euclid(hour);
-                let rows = cx.db.read(async |conn| {
-                    let Some((loc, name)) = primary_weather_location(conn).await? else { return Ok(None) };
-                    let mut rows = vec![];
-                    for h in weather_hours(conn, loc, start, start + 48 * hour).await? {
-                        let t =
-                            Timestamp::from_microsecond(h).map_err(|e| DomainError::invalid("hour", e.to_string()))?;
-                        rows.extend(idazmahai_store::feeds::get_hourly(conn, loc, t).await?);
-                    }
-                    let spells = idazmahai_store::feeds::spells(conn, loc).await?;
-                    Ok(Some((name, rows, spells)))
-                })?;
-                let Some((name, rows, spells)) = rows else { return Ok(vec![]) };
-                let spell_text: Vec<String> = spells
-                    .iter()
-                    .map(|s| {
-                        format!(
-                            "{} {}–{}",
-                            format!("{:?}", s.peak_intensity).to_lowercase(),
-                            ts(c, s.starts_at),
-                            s.ends_at.map(|e| ts(c, e)[11..].to_string()).unwrap_or_else(|| "…".into())
-                        )
-                    })
-                    .collect();
-                Ok(rows
-                    .iter()
-                    .map(|h| {
-                        let wet = !h.precipitation_mm.is_zero();
-                        let mut d = vec![Detail::Heading(format!("{name} — {}", ts(c, h.hour))), Detail::Gap];
-                        d.push(kv("Temperature", format!("{} °C", h.temperature_c.round_dp(1))));
-                        d.push(kv("Chance of rain", format!("{}%", h.precipitation_probability)));
-                        d.push(kv("Rain", format!("{} mm", h.precipitation_mm.round_dp(1))));
-                        d.push(kv("Issued", ts(c, h.issued_at)));
-                        if !spell_text.is_empty() {
-                            d.push(Detail::Gap);
-                            d.push(Detail::Heading("Rain spells".into()));
-                            d.push(Detail::Text(spell_text.join("\n")));
-                        }
-                        let bar = "▇".repeat(
-                            ((h.precipitation_mm.to_string().parse::<f64>().unwrap_or(0.0)) * 2.0).ceil().min(20.0)
-                                as usize,
-                        );
-                        Item {
-                            id: Id(uuid::Uuid::from_u64_pair(0, h.hour.as_second() as u64)),
-                            record: "",
-                            glyph: (if wet { "☂" } else { "·" }, if wet { Tone::Accent } else { Tone::Dim }),
-                            cells: vec![
-                                Cell::keyed(ts(c, h.hour)[5..].to_string(), Key::Num(h.hour.as_second() as f64)),
-                                Cell::text(format!("{}°", h.temperature_c.round_dp(1))),
-                                Cell::text(format!("{}%", h.precipitation_probability)).dim(),
-                                Cell::text(h.precipitation_mm.round_dp(1).to_string()).tone(if wet {
-                                    Tone::Accent
-                                } else {
-                                    Tone::Dim
-                                }),
-                                Cell::text(bar).tone(Tone::Accent),
-                            ],
-                            status: if wet { "Rain".into() } else { "Dry".into() },
-                            title: ts(c, h.hour),
-                            details: d,
-                            archived: false,
-                        }
-                    })
-                    .collect())
-            }
         }
     }
     fn keys(&self) -> Vec<(&'static str, &'static str)> {
@@ -402,7 +323,6 @@ impl View for Feeds {
         match self.which {
             Which::Watchlist => "watchlist empty: [n] add a film by title (OMDb key) or IMDb id",
             Which::Watched => "nothing watched yet: [l] on a watchlist film, or [n]",
-            Which::Weather => "no forecast: in Me → Places give a place coordinates and press [W], then [r] sync",
             Which::F1 => "no F1 calendar yet: set the BigBallsData F1 key in Me → Integrations, then [r] sync",
             _ => NO_PROVIDER,
         }

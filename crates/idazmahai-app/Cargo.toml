@@ -35,5 +35,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 sqlx.workspace = true
 
 [dev-dependencies]
+unicode-width = "0.2"
 tempfile = "3"
 totp-rs = "5"

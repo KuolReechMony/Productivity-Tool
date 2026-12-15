@@ -216,6 +216,8 @@ pub struct App {
     worker: Option<crate::feeds::worker::Worker>,
     /// Start the background worker on unlock (the binary turns this on; tests don't).
     background_sync: bool,
+    /// Draw Nerd Font glyphs (weather icons); plain Unicode when off.
+    nerd_font: bool,
     enrollment: Option<TotpEnrollment>,
     /// Current screen.
     pub screen: Screen,
@@ -288,6 +290,7 @@ impl App {
             http: std::sync::Arc::new(crate::feeds::http::Ureq::new()),
             worker: None,
             background_sync: false,
+            nerd_font: false,
             enrollment: None,
             screen: Screen::Login,
             login_method: LoginMethod::Password,
@@ -339,7 +342,7 @@ impl App {
     }
 
     fn cx(&self) -> Ctx<'_> {
-        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref() }
+        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref(), nerd_font: self.nerd_font }
     }
 
     /// The database.
@@ -583,6 +586,11 @@ impl App {
         }
     }
 
+    /// Uses Nerd Font glyphs (from `ui.nerd_font`; off by default, which draws plain Unicode).
+    pub fn set_nerd_font(&mut self, on: bool) {
+        self.nerd_font = on;
+    }
+
     /// Runs syncs in a background thread while unlocked (the binary turns this on).
     pub fn set_background_sync(&mut self, on: bool) {
         self.background_sync = on;
@@ -748,6 +756,8 @@ impl App {
             KeyCode::Char('u') if ctrl => self.move_cursor(-10),
             KeyCode::Char('l') if ctrl => {}
             KeyCode::Char('c') if ctrl => self.toast("type :q to quit", false),
+            KeyCode::Char('h') | KeyCode::Left if self.view().paged() => self.move_cursor(-n),
+            KeyCode::Char('l') | KeyCode::Right if self.view().paged() => self.move_cursor(n),
             KeyCode::Char('j') | KeyCode::Down => self.move_cursor(n),
             KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-n),
             KeyCode::Char('g') => self.pending = Some('g'),
@@ -1789,9 +1799,12 @@ impl App {
                 ("q", "discard"),
             ];
         }
-        let mut v = vec![("n", "new")];
-        if !self.rows.is_empty() {
-            v.push(("e", "edit"));
+        let mut v = vec![];
+        if !self.view().paged() {
+            v.push(("n", "new"));
+            if !self.rows.is_empty() {
+                v.push(("e", "edit"));
+            }
         }
         v.extend(self.view().keys());
         if self.view().lifecycle() && !self.rows.is_empty() {

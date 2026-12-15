@@ -1620,8 +1620,16 @@ struct HourlyWeather {                // fetched
     temperature_c: Decimal,
     precipitation_probability: Percent,
     precipitation_mm: Decimal,
+    sky: Option<Sky>,                 // from the WMO weather code; None in rows from before it was stored
+    apparent_c: Option<Decimal>,      // feels-like
+    humidity: Option<Percent>,
+    wind_kmh: Option<Decimal>,        // at 10 m
     issued_at: Timestamp,             // the fetch this value came from
 }
+// WMO code → Sky: 0 Clear · 1–2 PartlyCloudy · 3 Cloudy · 45/48 Fog · 51–55 Drizzle · 56/57/66/67 Sleet
+// · 61–65, 80–82 Rain · 71–77, 85/86 Snow · 95–99 Thunderstorm. What falls (PrecipKind: Rain, Snow, Thunder)
+// follows from the sky; a row without a sky but with precipitation counts as Rain.
+enum Sky { Clear, PartlyCloudy, Cloudy, Fog, Drizzle, Rain, Sleet, Snow, Thunderstorm }
 struct SunTimes { source: SourceRef, weather_location_id: ID, date: Date, sunrise: Timestamp, sunset: Timestamp }
 
 enum Intensity { Light, Moderate, Heavy, Violent }   // < 2.5, 2.5–7.6, 7.6–50, > 50 mm/h
@@ -1639,7 +1647,7 @@ struct PrecipitationSpell {           // derived from 15-minute data
 - **W3** spells don't overlap per location; `starts_at < ends_at`
 - **Spell detection:** a spell starts at the first 15-minute step with precipitation above **0.1 mm** and ends at the first step back at or below it. Gaps of 30 minutes or less are merged into one spell. Intensity comes from the peak rate (the 15-minute amount × 4).
 - **Jobs**
-  - `weather.hourly`: every hour. `hourly=temperature_2m,precipitation_probability,precipitation`, `daily=sunrise,sunset`, 7 forecast days, plus 1 past day to fill gaps.
+  - `weather.hourly`: every hour. `hourly=temperature_2m,precipitation_probability,precipitation,weather_code,apparent_temperature,relative_humidity_2m,wind_speed_10m`, `daily=sunrise,sunset`, 7 forecast days, plus 1 past day to fill gaps.
   - `weather.nowcast`: every 15 min. `minutely_15=precipitation` for the next 24 h, then spells are recalculated.
 - Real 15-minute data exists only for **North America and Central Europe**; elsewhere Open-Meteo interpolates it from hourly data, so start and stop times are rougher. The UI shows which applies.
 - Open-Meteo is free without a key for non-commercial use (`AuthScheme::None`); if you later buy their commercial plan, add an `ApiKey` credential.

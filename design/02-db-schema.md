@@ -626,6 +626,8 @@ CREATE UNIQUE INDEX weather_locations_primary ON weather_locations (is_primary) 
 CREATE TABLE weather_hourly (weather_location_id BLOB NOT NULL REFERENCES weather_locations(id) ON DELETE CASCADE,
   hour INTEGER NOT NULL, temperature_c TEXT NOT NULL, precipitation_probability TEXT NOT NULL, precipitation_mm TEXT NOT NULL,
   issued_at INTEGER NOT NULL, source_api_call_id BLOB NOT NULL,
+  sky TEXT CHECK (sky IN ('Clear','PartlyCloudy','Cloudy','Fog','Drizzle','Rain','Sleet','Snow','Thunderstorm')),
+  apparent_c TEXT, humidity TEXT, wind_kmh TEXT,                                            -- nullable (migration 0018)
   PRIMARY KEY (weather_location_id, hour)) STRICT;                                          -- W1 (freeze past hours: Rust)
 CREATE TABLE weather_sun (weather_location_id BLOB NOT NULL REFERENCES weather_locations(id) ON DELETE CASCADE,
   date TEXT NOT NULL, sunrise INTEGER NOT NULL, sunset INTEGER NOT NULL, PRIMARY KEY (weather_location_id, date)) STRICT;

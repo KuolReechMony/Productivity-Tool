@@ -44,16 +44,41 @@ const F1: &str = r#"{"data": [
   {"id": "s3", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "race", "kickoff_utc": "2026-12-06T13:00:00Z", "round": 24}
 ]}"#;
 
+/// Two whole days from midnight UTC on 2026-12-14 (the clock is at 10:00): today has rain
+/// with a thunderstorm at 13:00 and 14:00, tomorrow snow in the evening.
 fn forecast() -> String {
-    // 10:00 UTC on 2026-12-14 and the next hours.
-    let base = 1_797_242_400i64;
-    let hours: Vec<i64> = (0..6).map(|h| base + h * 3600).collect();
+    let base = 1_797_206_400i64;
+    let n = 48;
+    let hours: Vec<i64> = (0..n).map(|h| base + h * 3600).collect();
+    let temp: Vec<f64> = (0..n).map(|h| 2.0 + 3.0 * (((h % 24) as f64 - 14.0) / 4.0).cos().max(-1.0)).collect();
+    let prob: Vec<i64> = (0..n).map(|h| if [12, 13, 14, 15, 42].contains(&h) { 85 } else { 5 }).collect();
+    let mm: Vec<f64> = (0..n)
+        .map(|h| match h {
+            12 => 0.6,
+            13 => 2.4,
+            14 => 1.6,
+            15 => 0.2,
+            42 => 1.0,
+            _ => 0.0,
+        })
+        .collect();
+    let code: Vec<i64> = (0..n)
+        .map(|h| match h {
+            12 | 15 => 61,
+            13 | 14 => 95,
+            42 => 73,
+            _ => 3,
+        })
+        .collect();
+    let feels: Vec<f64> = temp.iter().map(|t| t - 2.5).collect();
+    let hum: Vec<i64> = vec![88; n as usize];
+    let wind: Vec<f64> = vec![14.2; n as usize];
     format!(
-        r#"{{"hourly": {{"time": {:?}, "temperature_2m": [4.1, 4.5, 5.0, 5.2, 4.8, 4.0], "precipitation_probability": [10, 20, 80, 90, 40, 5],
-            "precipitation": [0.0, 0.0, 1.6, 2.4, 0.2, 0.0]}},
-            "daily": {{"time": [1797206400], "sunrise": [1797236000], "sunset": [1797265000]}},
-            "minutely_15": {{"time": [1797249600, 1797250500, 1797251400], "precipitation": [0.4, 0.6, 0.0]}}}}"#,
-        hours
+        r#"{{"hourly": {{"time": {hours:?}, "temperature_2m": {temp:?}, "precipitation_probability": {prob:?},
+            "precipitation": {mm:?}, "weather_code": {code:?}, "apparent_temperature": {feels:?},
+            "relative_humidity_2m": {hum:?}, "wind_speed_10m": {wind:?}}},
+            "daily": {{"time": [1797206400, 1797292800], "sunrise": [1797236000, 1797322450], "sunset": [1797265000, 1797351380]}},
+            "minutely_15": {{"time": [1797249600, 1797250500, 1797251400], "precipitation": [0.4, 0.6, 0.0]}}}}"#
     )
 }
 
@@ -92,6 +117,13 @@ fn fresh_with(prep: impl FnOnce(&Db)) -> T {
     key(&mut t, KeyCode::Char(':'));
     line(&mut t, "mode personal");
     t
+}
+
+fn render(t: &T, w: u16, h: u16) -> String {
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    term.draw(|f| idazmahai_app::tui::view::draw(f, &t.app)).unwrap();
+    let buf = term.backend().buffer();
+    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
 }
 
 fn key(t: &mut T, code: KeyCode) {
@@ -215,8 +247,27 @@ fn weather_for_a_place_with_coordinates() {
     go(&mut t, '0');
     key(&mut t, KeyCode::Char('r'));
     sub(&mut t, "Weather");
-    assert!(t.app.rows.len() >= 5, "{:?}", t.app.messages);
-    assert!(t.app.rows.iter().any(|r| r.status == "Rain"));
+    // One page per day: today and tomorrow.
+    let days: Vec<(&str, &str)> = t.app.rows.iter().map(|r| (r.title.as_str(), r.status.as_str())).collect();
+    assert_eq!(days, [("Mon 14 Dec", "Thunder"), ("Tue 15 Dec", "Snow")], "{:?}", t.app.messages);
+    let screen = render(&t, 160, 44);
+    assert!(!screen.contains("[e] edit"), "nothing to edit on the weather pages");
+    assert!(screen.contains("temp °C") && screen.contains('●'), "the graph, not a table:\n{screen}");
+    assert!(screen.contains('ϟ'), "thunder in the bars");
+    // Details: current conditions, always open.
+    for want in ["Now · Home", "Cloudy", "feels like", "88%", "14 km/h", "Next rain", "Updated", "just now"] {
+        assert!(screen.contains(want), "details show {want}:\n{screen}");
+    }
+    key(&mut t, KeyCode::Char('t'));
+    let screen = render(&t, 160, 44);
+    assert!(screen.contains("temp °F"), "t switches units for the view");
+    key(&mut t, KeyCode::Char('l'));
+    assert_eq!(t.app.cursor, 1, "l: next day");
+    let screen = render(&t, 160, 44);
+    assert!(screen.contains("Tue 15 Dec · Home") && screen.contains("Snow"), "{screen}");
+    key(&mut t, KeyCode::Left);
+    assert_eq!(t.app.cursor, 0, "←: previous day");
+    key(&mut t, KeyCode::Char('t'));
     let q = t.http.seen.lock().unwrap().iter().find(|(u, _)| u.contains("/v1/forecast")).cloned().unwrap().0;
     assert!(q.contains("latitude=52.52") && q.contains("longitude=13.41"));
 }
