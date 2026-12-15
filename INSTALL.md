@@ -1,9 +1,10 @@
-# Installing and uninstalling TermOS
+# Installing and uninstalling Idazmahai
 
 > **Status (2026-12-15):** every module has screens: Tasks, Events, Money, Career, School,
 > Food, Wikis, Lists, Items, Feeds and Me (account, security, modes, library, trash), plus
-> `termos doctor` and `termos backup`. Feeds can't fetch soccer, F1 or weather data yet (no
-> provider clients); its film lists work offline. There are no release packages yet, so you
+> `idazmahai doctor` and `idazmahai backup`. Feeds sync soccer and F1 (BigBallsData), weather
+> (Open-Meteo) and film details (OMDb); see "Data providers" below. The app was called TermOS
+> up to v0.2: if you installed that, see "Upgrading from TermOS". There are no release packages yet, so you
 > install from source (part 1 builds it, part 2 installs and runs it).
 
 ## Part 1 — Building from source (works today)
@@ -26,11 +27,11 @@ sudo dnf install git gcc rustup
 rustup-init -y                      # installs rustup + stable Rust into ~/.cargo and ~/.rustup
 source "$HOME/.cargo/env"           # or open a new terminal
 
-git clone https://github.com/KuolReechMony/Tool.git termos
-cd termos
+git clone https://github.com/KuolReechMony/Tool.git idazmahai
+cd idazmahai
 cargo build --workspace
 cargo test --workspace              # unit, integration and doc tests (a few minutes the first time)
-cargo run --release -p termos-app   # try the app without installing it
+cargo run --release -p idazmahai-app   # try the app without installing it
 ```
 
 The repository is private: cloning needs a GitHub account with access, signed in through
@@ -45,11 +46,11 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --
 winget install --id Git.Git
 # open a new terminal so PATH picks up cargo and git
 
-git clone https://github.com/KuolReechMony/Tool.git termos
-cd termos
+git clone https://github.com/KuolReechMony/Tool.git idazmahai
+cd idazmahai
 cargo build --workspace
 cargo test --workspace
-cargo run --release -p termos-app
+cargo run --release -p idazmahai-app
 ```
 
 ### Checking the build
@@ -71,17 +72,17 @@ Everything stays inside the clone and your Rust installation:
 - Tests create their databases in the system temp folder and delete them when they finish.
 
 The build and tests write nothing to the app's data or config folders, and no keychain
-entries are made. (`cargo run -p termos-app` *does* use the real data folder; add
-`-- --data-dir /tmp/termos-try` to keep a trial run separate.)
+entries are made. (`cargo run -p idazmahai-app` *does* use the real data folder; add
+`-- --data-dir /tmp/idazmahai-try` to keep a trial run separate.)
 
 ### Uninstalling the source build
 
 ```sh
-cd termos && cargo clean        # removes target/ (the bulk of the space)
-cd .. && rm -rf termos          # removes the clone
+cd idazmahai && cargo clean        # removes target/ (the bulk of the space)
+cd .. && rm -rf idazmahai          # removes the clone
 ```
 
-Windows: `cargo clean`, then delete the `termos` folder.
+Windows: `cargo clean`, then delete the `idazmahai` folder.
 
 If Rust was installed only for this project:
 
@@ -99,17 +100,17 @@ in **Settings → Apps** if nothing else needs them.
 
 | Method | Command |
 |---|---|
-| From source (works today) | `cargo install --path crates/termos-app --locked` (puts `termos` in `~/.cargo/bin`, Windows `%USERPROFILE%\.cargo\bin`) |
-| Fedora package | planned: `sudo dnf install ./termos-<version>.x86_64.rpm` |
-| Linux tarball / Windows zip | planned: put `termos` / `termos.exe` on your `PATH` |
+| From source (works today) | `cargo install --path crates/idazmahai-app --locked` (puts `idazmahai` in `~/.cargo/bin`, Windows `%USERPROFILE%\.cargo\bin`) |
+| Fedora package | planned: `sudo dnf install ./idazmahai-<version>.x86_64.rpm` |
+| Linux tarball / Windows zip | planned: put `idazmahai` / `idazmahai.exe` on your `PATH` |
 
 ### First run
 
 ```sh
-termos                 # creates your account, then opens the app
-termos doctor          # where files live, database integrity, record counts
-termos backup          # snapshot of the database into the backups folder
-termos --help
+idazmahai                 # creates your account, then opens the app
+idazmahai doctor          # where files live, database integrity, record counts
+idazmahai backup          # snapshot of the database into the backups folder
+idazmahai --help
 ```
 
 1. Choose a username and a password (8+ characters).
@@ -126,7 +127,42 @@ edit, `Enter` details, `]`/`[` sub-views, `/` search, `d` trash (`u` undoes for 
 are shown as green `[key]` hints at the bottom. In an edit form: `j`/`k` choose a field,
 `Enter` type a value (dates like `tomorrow 9`, `fri 17:00`, `+2h`, `2026-12-22 17:00`, or pick
 in the calendar with the arrow keys), `E` opens `$EDITOR` for long text, `w` saves, `q`
-discards. Each field shows ✓ or ✗ with what is wrong.
+discards (with pending changes, press `q` again to confirm; `Esc` keeps editing). Each field
+shows ✓ or ✗ with what is wrong. Purging from the trash works the same way: `D`, then `D` again.
+
+### Data providers (Feeds)
+
+Feeds are in the Personal mode (`m`, then Personal; `g0`). Keys go in **Me → Integrations**
+(`ga`, then `]` to *Integrations*): select the provider and press `K`. You type the key
+masked; it is encrypted with your data key, tested at once, and never shown, logged or
+written to the change log again (only a fingerprint like `••••a1b2`).
+
+| Provider | For | Key | Where to get it |
+|---|---|---|---|
+| BigBallsData | soccer, F1 | yes (`bbs_…`) | sign up at bigballsdata.com, copy the key from your dashboard |
+| OMDb | film details, title search | yes (free) | omdbapi.com → *API Key* (sent by e-mail, activate it from the link) |
+| Open-Meteo | weather | no | on by default |
+
+Then:
+- **Soccer:** Feeds → `]` *Following*: `n` adds a team (pick the list, type a name, choose),
+  `D` adds the default competitions, `r` syncs. Matches appear under *Soccer*.
+- **F1:** the season calendar syncs daily once the BigBallsData key is set.
+- **Weather:** Me → *Places*: add a place with *Coordinates* (e.g. `52.52, 13.405`), then press
+  `W` on it. The forecast syncs every hour.
+- **Films:** *Watchlist* → `n`: an IMDb id or imdb.com link always works; a title needs the
+  OMDb key.
+
+While the app is unlocked in Personal mode it syncs in the background; `r` (or `:sync`) syncs
+now. `:messages` shows what each job did. If something looks wrong or empty, run
+`:feeds check`: it saves the raw provider replies (never your key) to `feeds-check/` in the
+data folder; sending those files makes parsing problems easy to fix.
+
+### Upgrading from TermOS
+
+The first start of `idazmahai` moves `~/.local/share/termos` and `~/.config/termos` (Windows:
+`%APPDATA%\termos\…`) to the new folders and renames `termos.db`, if the new folders don't
+exist yet. Then remove the old program with `cargo uninstall termos-app`. Your authenticator
+entry still works (it may keep showing the old name).
 
 Recommended on Linux: keep your home folder on an encrypted disk (LUKS). The app encrypts
 API keys, tokens and passwords itself, but task titles and other records in the database are
@@ -146,38 +182,38 @@ auto_lock_after = "15m"     # "0" = never
 
 [data]
 dir = ""                    # move the data folder
-backups_keep = 14           # termos backup keeps this many snapshots
+backups_keep = 14           # idazmahai backup keeps this many snapshots
 ```
 
-The data folder is chosen in this order: `--data-dir DIR`, then `TERMOS_DATA_DIR`, then
+The data folder is chosen in this order: `--data-dir DIR`, then `IDAZMAHAI_DATA_DIR`, then
 `[data] dir`, then the default below.
 
 ### Where the app keeps its files
 
 | What | Linux | Windows |
 |---|---|---|
-| Database (`termos.db`) and `backups/` | `~/.local/share/termos/` (`$XDG_DATA_HOME/termos`) | `%APPDATA%\termos\data\` |
-| Config (`config.toml`) | `~/.config/termos/` (`$XDG_CONFIG_HOME/termos`) | `%APPDATA%\termos\config\` |
-| `$EDITOR` scratch files (deleted after use) | `$XDG_RUNTIME_DIR/termos/` | `%TEMP%\termos\` |
+| Database (`idazmahai.db`) and `backups/` | `~/.local/share/idazmahai/` (`$XDG_DATA_HOME/idazmahai`) | `%APPDATA%\idazmahai\data\` |
+| Config (`config.toml`) | `~/.config/idazmahai/` (`$XDG_CONFIG_HOME/idazmahai`) | `%APPDATA%\idazmahai\config\` |
+| `$EDITOR` scratch files (deleted after use) | `$XDG_RUNTIME_DIR/idazmahai/` | `%TEMP%\idazmahai\` |
 
-`termos doctor` prints the exact paths on your machine.
+`idazmahai doctor` prints the exact paths on your machine.
 
 ### Uninstall
 
-1. **Keep a copy if you might want the data later:** `termos backup`, then copy the newest
+1. **Keep a copy if you might want the data later:** `idazmahai backup`, then copy the newest
    file from the backups folder somewhere outside the data folder.
-2. **Remove the program:** `cargo uninstall termos-app` (or delete the binary you put on
+2. **Remove the program:** `cargo uninstall idazmahai-app` (or delete the binary you put on
    your `PATH`).
 3. **Remove your data** (permanent; stored secrets cannot be recovered afterwards):
 
    ```sh
-   rm -rf ~/.local/share/termos ~/.config/termos
+   rm -rf ~/.local/share/idazmahai ~/.config/idazmahai
    ```
 
    Windows (PowerShell):
 
    ```powershell
-   Remove-Item -Recurse -Force "$env:APPDATA\termos"
+   Remove-Item -Recurse -Force "$env:APPDATA\idazmahai"
    ```
 
 4. **Keychain:** not used in v0 (`use_keychain` is reserved for later).

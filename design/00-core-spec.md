@@ -1248,12 +1248,17 @@ The shared layer for every external service. Today it serves the Feed module (Bi
 #### 11.1 `Integration`
 ```rust
 enum Provider {
-    BigBallsData, OpenMeteo, ImdbUnofficial,              // used now
+    BigBallsData, OpenMeteo, ImdbUnofficial,              // used now (ImdbUnofficial = OMDb, omdbapi.com)
     GitHub, X, Cloudflare, Email, Gmail,
     GoogleCalendar, MicrosoftCalendar, CalDav,            // planned
     Custom,
 }
-enum AuthScheme { None, ApiKeyHeader { header: NonEmptyString }, Bearer, Basic, OAuth2, AwsSigV4 }
+enum AuthScheme {
+    None,
+    ApiKeyHeader { header: NonEmptyString },   // BigBallsData: x-api-key
+    ApiKeyQuery { param: NonEmptyString },     // OMDb: ?apikey=
+    Bearer, Basic, OAuth2, AwsSigV4,
+}
 
 struct Integration {
     meta: Meta,
@@ -1314,7 +1319,7 @@ struct EncryptedSecret {                   // stored as BLOB columns
 
 **Constraints**
 - **CD1** `[ALWAYS]` `revoked_at.is_some() ⇔ Revoked`
-- **CD2** `[ALWAYS]` `kind` is compatible with the integration's `auth` (e.g. `AwsKeys` only with `AwsSigV4`)
+- **CD2** `[ALWAYS]` `kind` is compatible with the integration's `auth` (e.g. `AwsKeys` only with `AwsSigV4`; `ApiKey` with `ApiKeyHeader` or `ApiKeyQuery`)
 - **CD3** `[ALWAYS]` at most one **Active** credential per integration is the default; the others are kept for rotation. Revoking the default promotes the newest other Active one; with none left, an integration that needs auth is disabled (IG2).
 - **CD4** `[ALWAYS]` the change log records credential actions (create, rotate, revoke, test) with the **fingerprint only**, never the secret
 - **CD5** purging a credential overwrites its ciphertext before deleting the row (`secure_delete` pragma on the credentials table)

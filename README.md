@@ -1,17 +1,17 @@
-# TermOS
+# Idazmahai
 
 A keyboard-driven terminal productivity app for Linux and Windows, written in Rust: tasks,
 events, finance, career, college, checklists, inventory, recipes, wikis and feeds, with an
 append-only history of every change for analytics.
 
 **Status: v0.2.** The domain model, the SQLite store and the security layer are complete
-and tested for every module, and the `termos` app has screens for all of them (windows
+and tested for every module, and the `idazmahai` app has screens for all of them (windows
 `g1`…`g0`, `ga`). Not built yet: the provider clients that fetch soccer, F1, weather and film
 details, the series (recurrence) editor, and analytics export. See
 [`docs/architecture.md`](docs/architecture.md) §1 for exactly what exists.
 
 ```sh
-cargo run --release -p termos-app      # or: cargo install --path crates/termos-app --locked
+cargo run --release -p idazmahai-app      # or: cargo install --path crates/idazmahai-app --locked
 ```
 
 Branches: `main` is stable, `experimental` is for trying things. See [`BRANCHES.md`](BRANCHES.md).
@@ -20,10 +20,10 @@ Branches: `main` is stable, `experimental` is for trying things. See [`BRANCHES.
 
 ```text
 crates/
-  termos-core/     domain model: records, verified types, typestates, rules (no I/O)
-  termos-store/    SQLite: migrations, repositories, cross-record rules, change log, lifecycle, recurrence
-  termos-vault/    login, 2FA, recovery, key hierarchy, secret encryption
-  termos-app/      the `termos` binary: config, account service, doctor/backup, terminal UI
+  idazmahai-core/     domain model: records, verified types, typestates, rules (no I/O)
+  idazmahai-store/    SQLite: migrations, repositories, cross-record rules, change log, lifecycle, recurrence
+  idazmahai-vault/    login, 2FA, recovery, key hierarchy, secret encryption
+  idazmahai-app/      the `idazmahai` binary: config, account service, doctor/backup, terminal UI
 xtask/             developer tasks (cargo xtask rule-coverage)
 design/            the specification (what the app must do); source of truth for rules
 docs/              how the code is built and why
@@ -36,10 +36,10 @@ docs/              how the code is built and why
 | [`docs/architecture.md`](docs/architecture.md) | System architecture as built: layers, write path, rule enforcement, lifecycle, recurrence, security, database, testing, and how to make common changes |
 | [`INSTALL.md`](INSTALL.md) | Install, first run, configuration, where files live, uninstall |
 | [`docs/decisions.md`](docs/decisions.md) | Design decisions with their reasons and costs, open questions, sharp edges |
-| [`crates/termos-core/README.md`](crates/termos-core/README.md) | Domain crate: module map, how a record is built, conventions |
-| [`crates/termos-store/README.md`](crates/termos-store/README.md) | Store crate: usage, module map, migrations, adding a repository |
-| [`crates/termos-vault/README.md`](crates/termos-vault/README.md) | Vault crate: key hierarchy, auth API, caller obligations |
-| [`crates/termos-app/README.md`](crates/termos-app/README.md) | App crate: module map, how an edit is saved, tests |
+| [`crates/idazmahai-core/README.md`](crates/idazmahai-core/README.md) | Domain crate: module map, how a record is built, conventions |
+| [`crates/idazmahai-store/README.md`](crates/idazmahai-store/README.md) | Store crate: usage, module map, migrations, adding a repository |
+| [`crates/idazmahai-vault/README.md`](crates/idazmahai-vault/README.md) | Vault crate: key hierarchy, auth API, caller obligations |
+| [`crates/idazmahai-app/README.md`](crates/idazmahai-app/README.md) | App crate: module map, how an edit is saved, tests |
 | [`BRANCHES.md`](BRANCHES.md) | How to use `main` and `experimental` |
 | [`xtask/README.md`](xtask/README.md) | The rule-coverage tool |
 | [`design/README.md`](design/README.md) | The specification: core spec, UI, DB schema, planned architecture, testing |
@@ -48,7 +48,7 @@ docs/              how the code is built and why
 ## Installing and uninstalling
 
 See [`INSTALL.md`](INSTALL.md): building from source on Fedora and Windows, installing and
-running `termos`, where it keeps its files, and how to remove the build, the app and its data.
+running `idazmahai`, where it keeps its files, and how to remove the build, the app and its data.
 
 ## Building and testing
 
@@ -69,7 +69,7 @@ cargo doc --workspace --no-deps --open          # API docs
 ## Contributing
 
 Read [`CLAUDE.md`](CLAUDE.md) (the same rules apply to people): every rule ID needs a test
-named `rule_<id>_…`, `termos-core` never does I/O or reads the clock, all writes go through
+named `rule_<id>_…`, `idazmahai-core` never does I/O or reads the clock, all writes go through
 `Store::write`, secrets never reach logs or the change log, and design changes update
 `design/` in the same commit.
 

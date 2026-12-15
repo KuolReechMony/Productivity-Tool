@@ -1,0 +1,826 @@
+//! Feeds storage (design/02-db-schema.md §4.13).
+//!
+//! Fetched records (F1, soccer, films, weather values) are caches: upserted by source, never in
+//! the change log (their history is the API usage log). Tracking lists, film entries and
+//! weather locations are normal records.
+
+use idazmahai_core::feeds::*;
+use idazmahai_core::integrations::SourceRef;
+use idazmahai_core::primitives::{Location, Tag};
+use idazmahai_core::rules::DomainError;
+use idazmahai_core::time::{Timestamp, from_micros, to_micros};
+use idazmahai_core::types::{Markdown, NonEmptyString, Percent};
+use idazmahai_core::{Id, Record, Ref};
+use rust_decimal::Decimal;
+use sqlx::SqliteConnection;
+
+use crate::error::{StoreError, StoreResult};
+use crate::repo::{MetaRow, Repo, meta_cols, parse};
+use crate::store::WriteTx;
+
+join_table!(
+    ins_film_tags,
+    del_film_tags,
+    sel_film_tags,
+    "INSERT INTO film_entry_tags (owner_id, target_id, position) VALUES (?, ?, ?)",
+    "DELETE FROM film_entry_tags WHERE owner_id = ?",
+    r#"SELECT target_id as "t: uuid::Uuid" FROM film_entry_tags WHERE owner_id = ? ORDER BY position"#
+);
+
+fn meta(id: uuid::Uuid, c: i64, u: i64, a: Option<i64>, t: Option<i64>) -> idazmahai_core::Meta {
+    MetaRow { id, created_at: c, updated_at: u, archived_at: a, trashed_at: t }.into_meta()
+}
+fn not_found<T: Record>(id: Id) -> StoreError {
+    StoreError::NotFound { record_type: T::RECORD_TYPE, id }
+}
+fn nes(t: &'static str, s: String) -> StoreResult<NonEmptyString> {
+    parse(t, NonEmptyString::parse(s))
+}
+fn dec(t: &'static str, s: &str) -> StoreResult<Decimal> {
+    parse(t, s.parse::<Decimal>().map_err(|e| DomainError::invalid("decimal", e.to_string())))
+}
+fn source(t: &'static str, integ: uuid::Uuid, ext: String, call: uuid::Uuid, at: i64) -> StoreResult<SourceRef> {
+    Ok(SourceRef {
+        integration_id: Ref::new(Id(integ)),
+        external_id: nes(t, ext)?,
+        api_call_id: Id(call),
+        fetched_at: from_micros(at),
+    })
+}
+
+// ───────────── fetched: F1 ─────────────
+
+/// Insert or refresh a weekend by its source (**F1-1**).
+pub async fn upsert_f1_weekend(conn: &mut SqliteConnection, w: &F1Weekend) -> StoreResult<Id> {
+    w.validate()?;
+    let s = &w.source;
+    let (integ, ext, call, at) =
+        (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
+    let (season, round, status) = (i64::from(w.season), i64::from(w.round), w.status.as_str());
+    let (name, circuit, country) = (w.name.as_str(), w.circuit.as_str(), w.country.as_str());
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO f1_weekends (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, season, round,
+             name, circuit, country, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (source_integration_id, source_external_id) DO UPDATE SET source_api_call_id = excluded.source_api_call_id,
+             source_fetched_at = excluded.source_fetched_at, season = excluded.season, round = excluded.round, name = excluded.name,
+             circuit = excluded.circuit, country = excluded.country, status = excluded.status
+           RETURNING id as "id: uuid::Uuid""#,
+        w.id.0, integ, ext, call, at, season, round, name, circuit, country, status
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query!("DELETE FROM f1_sessions WHERE weekend_id = ?", id).execute(&mut *conn).await?;
+    for x in &w.sessions {
+        let (kind, start, end) = (x.kind.as_str(), to_micros(x.start), x.end.map(to_micros));
+        sqlx::query!(
+            r#"INSERT INTO f1_sessions (weekend_id, kind, start, "end") VALUES (?, ?, ?, ?)"#,
+            id,
+            kind,
+            start,
+            end
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(Id(id))
+}
+
+/// A stored F1 weekend with its sessions.
+pub async fn get_f1_weekend(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<F1Weekend>> {
+    const T: &str = "f1_weekends";
+    let Some(r) = sqlx::query!(
+        r#"SELECT id as "id: uuid::Uuid", source_integration_id as "si: uuid::Uuid", source_external_id, source_api_call_id as "sc: uuid::Uuid",
+             source_fetched_at, season, round, name, circuit, country, status FROM f1_weekends WHERE id = ?"#,
+        id.0
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let sessions =
+        sqlx::query!(r#"SELECT kind, start, "end" as end_ FROM f1_sessions WHERE weekend_id = ? ORDER BY start"#, id.0)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|x| {
+                Ok(F1Session {
+                    kind: parse(T, F1SessionKind::parse(&x.kind))?,
+                    start: from_micros(x.start),
+                    end: x.end_.map(from_micros),
+                })
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+    Ok(Some(F1Weekend {
+        id: Id(r.id),
+        source: source(T, r.si, r.source_external_id, r.sc, r.source_fetched_at)?,
+        season: u16::try_from(r.season).unwrap_or_default(),
+        round: u8::try_from(r.round).unwrap_or_default(),
+        name: nes(T, r.name)?,
+        circuit: nes(T, r.circuit)?,
+        country: nes(T, r.country)?,
+        sessions,
+        status: parse(T, F1WeekendStatus::parse(&r.status))?,
+    }))
+}
+
+// ───────────── fetched: soccer ─────────────
+
+/// Inserts or refreshes a team by its source; returns its local id.
+pub async fn upsert_team(conn: &mut SqliteConnection, t: &Team) -> StoreResult<Id> {
+    let s = &t.source;
+    let (integ, ext, call, at) =
+        (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
+    let (name, short, country, kind) =
+        (t.name.as_str(), t.short_name.as_ref().map(|x| x.as_str()), t.country.as_str(), t.kind.as_str());
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO soccer_teams (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, name, short_name,
+             country, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (source_integration_id, source_external_id) DO UPDATE SET source_api_call_id = excluded.source_api_call_id,
+             source_fetched_at = excluded.source_fetched_at, name = excluded.name, short_name = excluded.short_name,
+             country = excluded.country, kind = excluded.kind
+           RETURNING id as "id: uuid::Uuid""#,
+        t.id.0, integ, ext, call, at, name, short, country, kind
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Id(id))
+}
+
+/// Inserts or refreshes a competition by its source; returns its local id.
+pub async fn upsert_competition(conn: &mut SqliteConnection, c: &Competition) -> StoreResult<Id> {
+    let s = &c.source;
+    let (integ, ext, call, at) =
+        (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
+    let (name, country, kind) = (c.name.as_str(), c.country.as_ref().map(|x| x.as_str()), c.kind.as_str());
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO soccer_competitions (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, name,
+             country, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (source_integration_id, source_external_id) DO UPDATE SET source_api_call_id = excluded.source_api_call_id,
+             source_fetched_at = excluded.source_fetched_at, name = excluded.name, country = excluded.country, kind = excluded.kind
+           RETURNING id as "id: uuid::Uuid""#,
+        c.id.0, integ, ext, call, at, name, country, kind
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Id(id))
+}
+
+/// Insert or refresh a match (**M1**, **M2**, **M4**; the status may only move forward).
+/// Returns the M3 warnings.
+pub async fn upsert_match(conn: &mut SqliteConnection, m: &Match) -> StoreResult<Vec<String>> {
+    let warnings = m.validate()?;
+    let s = &m.source;
+    let (integ, ext, call, at) =
+        (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
+    let existing = sqlx::query_scalar!(
+        r#"SELECT id as "id: uuid::Uuid" FROM soccer_matches WHERE source_integration_id = ? AND source_external_id = ?"#,
+        integ,
+        ext
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(e) = existing
+        && let Some(old) = get_match(conn, Id(e)).await?
+    {
+        old.check_update(m)?;
+    }
+    let (season, stage, fin) = (m.season.as_str(), m.stage.as_ref().map(|x| x.as_str()), m.is_final);
+    let (comp, home, away, kick, venue, status) = (
+        m.competition_id.0,
+        m.home_team_id.0,
+        m.away_team_id.0,
+        to_micros(m.kickoff),
+        m.venue.as_ref().map(|x| x.as_str()),
+        m.status.as_str(),
+    );
+    let (sh, sa) = (m.score.map(|x| i64::from(x.home)), m.score.map(|x| i64::from(x.away)));
+    let (ph, pa) = (
+        m.score.and_then(|x| x.penalties).map(|p| i64::from(p.0)),
+        m.score.and_then(|x| x.penalties).map(|p| i64::from(p.1)),
+    );
+    let (minute, lineups) =
+        (m.minute.map(i64::from), m.lineups.as_ref().map(|l| serde_json::to_string(l).expect("json")));
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO soccer_matches (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, competition_id,
+             season, stage, is_final, home_team_id, away_team_id, kickoff, venue, status, score_home, score_away, pens_home, pens_away,
+             minute, lineups) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (source_integration_id, source_external_id) DO UPDATE SET source_api_call_id = excluded.source_api_call_id,
+             source_fetched_at = excluded.source_fetched_at, competition_id = excluded.competition_id, season = excluded.season,
+             stage = excluded.stage, is_final = excluded.is_final, home_team_id = excluded.home_team_id,
+             away_team_id = excluded.away_team_id, kickoff = excluded.kickoff, venue = excluded.venue, status = excluded.status,
+             score_home = excluded.score_home, score_away = excluded.score_away, pens_home = excluded.pens_home,
+             pens_away = excluded.pens_away, minute = excluded.minute, lineups = coalesce(excluded.lineups, lineups)
+           RETURNING id as "id: uuid::Uuid""#,
+        m.id.0, integ, ext, call, at, comp, season, stage, fin, home, away, kick, venue, status, sh, sa, ph, pa, minute, lineups
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    write_tracked_by(conn, Id(id), &m.tracked_by).await?;
+    Ok(warnings)
+}
+
+async fn write_tracked_by(conn: &mut SqliteConnection, id: Id, kinds: &[TrackingListKind]) -> StoreResult<()> {
+    sqlx::query!("DELETE FROM soccer_match_tracked_by WHERE match_id = ?", id.0).execute(&mut *conn).await?;
+    for k in kinds {
+        let k = k.as_str();
+        sqlx::query!("INSERT INTO soccer_match_tracked_by (match_id, list_kind) VALUES (?, ?)", id.0, k)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A stored match with its `tracked_by` lists.
+pub async fn get_match(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Match>> {
+    const T: &str = "soccer_matches";
+    let Some(r) = sqlx::query!(
+        r#"SELECT id as "id: uuid::Uuid", source_integration_id as "si: uuid::Uuid", source_external_id, source_api_call_id as "sc: uuid::Uuid",
+             source_fetched_at, competition_id as "comp: uuid::Uuid", season, stage, is_final as "is_final: bool",
+             home_team_id as "home: uuid::Uuid", away_team_id as "away: uuid::Uuid", kickoff, venue, status, score_home, score_away,
+             pens_home, pens_away, minute, lineups FROM soccer_matches WHERE id = ?"#,
+        id.0
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let mut tracked = sqlx::query_scalar!("SELECT list_kind FROM soccer_match_tracked_by WHERE match_id = ?", id.0)
+        .fetch_all(&mut *conn)
+        .await?
+        .iter()
+        .map(|k| parse(T, TrackingListKind::parse(k)))
+        .collect::<StoreResult<Vec<_>>>()?;
+    tracked.sort_by_key(|k| k.rank());
+    let u8_ = |v: i64| u8::try_from(v).unwrap_or(u8::MAX);
+    let score = match (r.score_home, r.score_away) {
+        (Some(h), Some(a)) => Some(Score {
+            home: u8_(h),
+            away: u8_(a),
+            penalties: r.pens_home.zip(r.pens_away).map(|(x, y)| (u8_(x), u8_(y))),
+        }),
+        _ => None,
+    };
+    Ok(Some(Match {
+        id: Id(r.id),
+        source: source(T, r.si, r.source_external_id, r.sc, r.source_fetched_at)?,
+        competition_id: Id(r.comp),
+        season: nes(T, r.season)?,
+        stage: r.stage.map(|x| nes(T, x)).transpose()?,
+        is_final: r.is_final,
+        home_team_id: Id(r.home),
+        away_team_id: Id(r.away),
+        kickoff: from_micros(r.kickoff),
+        venue: r.venue.map(|x| nes(T, x)).transpose()?,
+        status: parse(T, MatchStatus::parse(&r.status))?,
+        score,
+        minute: r.minute.map(u8_),
+        tracked_by: tracked,
+        lineups: r
+            .lineups
+            .map(|l| serde_json::from_str(&l).map_err(|e| StoreError::Corrupt { table: T, message: e.to_string() }))
+            .transpose()?,
+    }))
+}
+
+/// **TL5**/**M4**: recomputes `tracked_by` for every stored match from the lists; matches no list
+/// tracks any more are dropped. Returns (kept, dropped).
+pub async fn retrack_matches(conn: &mut SqliteConnection, lists: &[TrackingList]) -> StoreResult<(usize, usize)> {
+    let rows = sqlx::query!(
+        r#"SELECT m.id as "id: uuid::Uuid", c.source_external_id as comp, c.kind as comp_kind, h.source_external_id as home,
+             a.source_external_id as away, m.is_final as "is_final: bool"
+           FROM soccer_matches m JOIN soccer_competitions c ON c.id = m.competition_id
+           JOIN soccer_teams h ON h.id = m.home_team_id JOIN soccer_teams a ON a.id = m.away_team_id"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let (mut kept, mut dropped) = (0, 0);
+    for r in rows {
+        let kind = parse("soccer_competitions", CompetitionKind::parse(&r.comp_kind))?;
+        let v = MatchView {
+            competition: &r.comp,
+            competition_kind: kind,
+            home: &r.home,
+            away: &r.away,
+            is_final: r.is_final,
+        };
+        let kinds = tracked_by(lists, &v);
+        if kinds.is_empty() {
+            sqlx::query!("DELETE FROM soccer_matches WHERE id = ?", r.id).execute(&mut *conn).await?;
+            dropped += 1;
+        } else {
+            write_tracked_by(conn, Id(r.id), &kinds).await?;
+            kept += 1;
+        }
+    }
+    Ok((kept, dropped))
+}
+
+// ───────────── fetched: films ─────────────
+
+/// Inserts or refreshes a film by IMDb id; returns its local id.
+pub async fn upsert_film(conn: &mut SqliteConnection, f: &Film) -> StoreResult<Id> {
+    f.validate()?;
+    let s = &f.source;
+    let (integ, ext, call, at) =
+        (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
+    let (imdb, title, year, runtime) =
+        (f.imdb_id.as_str(), f.title.as_str(), f.year.map(i64::from), f.runtime_mins.map(i64::from));
+    let genres = serde_json::to_string(&f.genres).expect("json");
+    let (poster, rating) = (f.poster.as_ref().map(|u| u.as_str()), f.imdb_rating.map(|r| r.to_string()));
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO films (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, imdb_id, title, year,
+             runtime_mins, genres, poster, imdb_rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (imdb_id) DO UPDATE SET source_integration_id = excluded.source_integration_id,
+             source_external_id = excluded.source_external_id, source_api_call_id = excluded.source_api_call_id,
+             source_fetched_at = excluded.source_fetched_at, title = excluded.title, year = excluded.year,
+             runtime_mins = excluded.runtime_mins, genres = excluded.genres, poster = excluded.poster, imdb_rating = excluded.imdb_rating
+           RETURNING id as "id: uuid::Uuid""#,
+        f.id.0, integ, ext, call, at, imdb, title, year, runtime, genres, poster, rating
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Id(id))
+}
+
+// ───────────── curated: tracking lists ─────────────
+
+impl Repo for TrackingList {
+    const TABLE: &'static str = "tracking_lists";
+    const TYPED_API: Option<&'static str> = Some("create_tracking_list / save_tracking_list");
+    async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, c, u, a, t) = meta_cols(&v.meta);
+        let kind = v.kind.as_str();
+        sqlx::query!(
+            "INSERT INTO tracking_lists (id, created_at, updated_at, archived_at, trashed_at, kind, include_cup_finals) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            id, c, u, a, t, kind, v.include_cup_finals
+        )
+        .execute(tx.conn())
+        .await?;
+        write_list_children(tx.conn(), v).await
+    }
+    async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, _, u, a, t) = meta_cols(&v.meta);
+        sqlx::query!(
+            "UPDATE tracking_lists SET updated_at = ?, archived_at = ?, trashed_at = ?, include_cup_finals = ? WHERE id = ?",
+            u, a, t, v.include_cup_finals, id
+        )
+        .execute(tx.conn())
+        .await?;
+        write_list_children(tx.conn(), v).await
+    }
+    async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
+        const T: &str = "tracking_lists";
+        let Some(r) = sqlx::query!(
+            r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, kind, include_cup_finals as "cf: bool"
+               FROM tracking_lists WHERE id = ?"#,
+            id.0
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let teams = sqlx::query!(
+            "SELECT provider_team_id, name, kind FROM tracking_list_teams WHERE list_id = ? ORDER BY position",
+            id.0
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|x| {
+            Ok(ExternalTeamRef {
+                provider_id: nes(T, x.provider_team_id)?,
+                name: nes(T, x.name)?,
+                kind: parse(T, TeamKind::parse(&x.kind))?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+        let competitions = sqlx::query!(
+            "SELECT provider_competition_id, name, rule FROM tracking_list_competitions WHERE list_id = ? ORDER BY position",
+            id.0
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|x| {
+            Ok(ScopedCompetition {
+                competition: ExternalCompetitionRef { provider_id: nes(T, x.provider_competition_id)?, name: nes(T, x.name)? },
+                rule: parse(T, MatchRule::parse(&x.rule))?,
+            })
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+        Ok(Some(TrackingList {
+            meta: meta(r.id, r.created_at, r.updated_at, r.archived_at, r.trashed_at),
+            kind: parse(T, TrackingListKind::parse(&r.kind))?,
+            teams,
+            competitions,
+            include_cup_finals: r.cf,
+        }))
+    }
+}
+
+async fn write_list_children(conn: &mut SqliteConnection, v: &TrackingList) -> StoreResult<()> {
+    let id = v.meta.id.0;
+    sqlx::query!("DELETE FROM tracking_list_teams WHERE list_id = ?", id).execute(&mut *conn).await?;
+    sqlx::query!("DELETE FROM tracking_list_competitions WHERE list_id = ?", id).execute(&mut *conn).await?;
+    for (i, t) in v.teams.iter().enumerate() {
+        let (pos, pid, name, kind) = (i as i64, t.provider_id.as_str(), t.name.as_str(), t.kind.as_str());
+        sqlx::query!(
+            "INSERT INTO tracking_list_teams (list_id, position, provider_team_id, name, kind) VALUES (?, ?, ?, ?, ?)",
+            id,
+            pos,
+            pid,
+            name,
+            kind
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    for (i, c) in v.competitions.iter().enumerate() {
+        let (pos, pid, name, rule) =
+            (i as i64, c.competition.provider_id.as_str(), c.competition.name.as_str(), c.rule.as_str());
+        sqlx::query!(
+            "INSERT INTO tracking_list_competitions (list_id, position, provider_competition_id, name, rule) VALUES (?, ?, ?, ?, ?)",
+            id, pos, pid, name, rule
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// All Live tracking lists.
+pub async fn tracking_lists(conn: &mut SqliteConnection) -> StoreResult<Vec<TrackingList>> {
+    let ids = sqlx::query_scalar!(r#"SELECT id as "id: uuid::Uuid" FROM tracking_lists WHERE trashed_at IS NULL"#)
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut out = vec![];
+    for id in ids {
+        out.extend(TrackingList::get(conn, Id(id)).await?);
+    }
+    Ok(out)
+}
+
+// ───────────── curated: film entries ─────────────
+
+impl Repo for FilmEntryData {
+    const TABLE: &'static str = "film_entries";
+    const TYPED_API: Option<&'static str> = Some("create_film_entry / save_film_entry");
+    async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, c, u, a, t) = meta_cols(&v.meta);
+        let (imdb, status, added, rating, notes) = (
+            v.imdb_id.as_str(),
+            v.status.as_str(),
+            to_micros(v.added_at),
+            v.my_rating.map(i64::from),
+            v.notes.as_ref().map(|n| n.as_str()),
+        );
+        sqlx::query!(
+            "INSERT INTO film_entries (id, created_at, updated_at, archived_at, trashed_at, imdb_id, status, added_at, my_rating, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            id, c, u, a, t, imdb, status, added, rating, notes
+        )
+        .execute(tx.conn())
+        .await?;
+        write_viewings(tx.conn(), v).await
+    }
+    async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, _, u, a, t) = meta_cols(&v.meta);
+        let (status, rating, notes) =
+            (v.status.as_str(), v.my_rating.map(i64::from), v.notes.as_ref().map(|n| n.as_str()));
+        sqlx::query!(
+            "UPDATE film_entries SET updated_at = ?, archived_at = ?, trashed_at = ?, status = ?, my_rating = ?, notes = ? WHERE id = ?",
+            u, a, t, status, rating, notes, id
+        )
+        .execute(tx.conn())
+        .await?;
+        write_viewings(tx.conn(), v).await
+    }
+    async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
+        const T: &str = "film_entries";
+        let Some(r) = sqlx::query!(
+            r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, imdb_id, status, added_at, my_rating, notes
+               FROM film_entries WHERE id = ?"#,
+            id.0
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        let viewings =
+            sqlx::query!(r#"SELECT "on" as on_, rating FROM film_viewings WHERE entry_id = ? ORDER BY seq"#, id.0)
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .map(|x| {
+                    Ok(Viewing {
+                        on: parse(
+                            T,
+                            x.on_.parse().map_err(|e: jiff::Error| DomainError::invalid("date", e.to_string())),
+                        )?,
+                        rating: x.rating.and_then(|r| u8::try_from(r).ok()),
+                    })
+                })
+                .collect::<StoreResult<Vec<_>>>()?;
+        Ok(Some(FilmEntryData {
+            meta: meta(r.id, r.created_at, r.updated_at, r.archived_at, r.trashed_at),
+            imdb_id: nes(T, r.imdb_id)?,
+            status: parse(T, FilmEntryStatus::parse(&r.status))?,
+            added_at: from_micros(r.added_at),
+            viewings,
+            my_rating: r.my_rating.and_then(|x| u8::try_from(x).ok()),
+            notes: r.notes.map(|n| parse(T, Markdown::parse(n))).transpose()?,
+            tags: sel_film_tags(conn, id).await?.into_iter().map(Ref::new).collect(),
+        }))
+    }
+}
+
+async fn write_viewings(conn: &mut SqliteConnection, v: &FilmEntryData) -> StoreResult<()> {
+    let id = v.meta.id;
+    sqlx::query!("DELETE FROM film_viewings WHERE entry_id = ?", id.0).execute(&mut *conn).await?;
+    for (i, x) in v.viewings.iter().enumerate() {
+        let (seq, on, r) = (i as i64, x.on.to_string(), x.rating.map(i64::from));
+        sqlx::query!(
+            r#"INSERT INTO film_viewings (entry_id, seq, "on", rating) VALUES (?, ?, ?, ?)"#,
+            id.0,
+            seq,
+            on,
+            r
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    del_film_tags(conn, id).await?;
+    ins_film_tags(conn, id, &v.tags.iter().map(|t| t.id).collect::<Vec<_>>()).await
+}
+
+// ───────────── curated: weather locations ─────────────
+
+impl Repo for WeatherLocation {
+    const TABLE: &'static str = "weather_locations";
+    const TYPED_API: Option<&'static str> = Some("create_weather_location / set_primary_weather_location");
+    async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, c, u, a, t) = meta_cols(&v.meta);
+        let loc = v.location_id.id.0;
+        sqlx::query!(
+            "INSERT INTO weather_locations (id, created_at, updated_at, archived_at, trashed_at, location_id, is_primary) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            id, c, u, a, t, loc, v.is_primary
+        )
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+    async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
+        let (id, _, u, a, t) = meta_cols(&v.meta);
+        sqlx::query!(
+            "UPDATE weather_locations SET updated_at = ?, archived_at = ?, trashed_at = ?, is_primary = ? WHERE id = ?",
+            u,
+            a,
+            t,
+            v.is_primary,
+            id
+        )
+        .execute(tx.conn())
+        .await?;
+        Ok(())
+    }
+    async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
+        let Some(r) = sqlx::query!(
+            r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, location_id as "loc: uuid::Uuid",
+                 is_primary as "p: bool" FROM weather_locations WHERE id = ?"#,
+            id.0
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(WeatherLocation {
+            meta: meta(r.id, r.created_at, r.updated_at, r.archived_at, r.trashed_at),
+            location_id: Ref::new(Id(r.loc)),
+            is_primary: r.p,
+        }))
+    }
+}
+
+/// The stored hourly value for a location and hour.
+pub async fn get_hourly(conn: &mut SqliteConnection, loc: Id, hour: Timestamp) -> StoreResult<Option<HourlyWeather>> {
+    const T: &str = "weather_hourly";
+    let h = to_micros(hour);
+    let Some(r) = sqlx::query!(
+        r#"SELECT temperature_c, precipitation_probability, precipitation_mm, issued_at, source_api_call_id as "call: uuid::Uuid"
+           FROM weather_hourly WHERE weather_location_id = ? AND hour = ?"#,
+        loc.0,
+        h
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(HourlyWeather {
+        weather_location_id: loc,
+        hour,
+        temperature_c: dec(T, &r.temperature_c)?,
+        precipitation_probability: parse(T, Percent::parse(&r.precipitation_probability))?,
+        precipitation_mm: dec(T, &r.precipitation_mm)?,
+        issued_at: from_micros(r.issued_at),
+        api_call_id: Id(r.call),
+    }))
+}
+
+/// Stored precipitation spells of a location, by start.
+pub async fn spells(conn: &mut SqliteConnection, loc: Id) -> StoreResult<Vec<PrecipitationSpell>> {
+    const T: &str = "weather_spells";
+    sqlx::query!(
+        r#"SELECT starts_at, ends_at, peak_rate_mm_h, peak_intensity, forecast as "f: bool" FROM weather_spells
+           WHERE weather_location_id = ? ORDER BY starts_at"#,
+        loc.0
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| {
+        Ok(PrecipitationSpell {
+            weather_location_id: loc,
+            starts_at: from_micros(r.starts_at),
+            ends_at: r.ends_at.map(from_micros),
+            peak_rate_mm_h: dec(T, &r.peak_rate_mm_h)?,
+            peak_intensity: parse(T, Intensity::parse(&r.peak_intensity))?,
+            forecast: r.f,
+        })
+    })
+    .collect()
+}
+
+impl<'s> WriteTx<'s> {
+    /// **TL1**: one list per kind (unique index).
+    pub async fn create_tracking_list(&mut self, l: &TrackingList) -> StoreResult<()> {
+        self.create_raw(l).await
+    }
+
+    /// Saves a list and re-runs matching over stored fixtures immediately.
+    pub async fn save_tracking_list(
+        &mut self,
+        action: &str,
+        b: &TrackingList,
+        a: &TrackingList,
+    ) -> StoreResult<(usize, usize)> {
+        if a.kind != b.kind {
+            return Err(DomainError::rule("TL1", "a list's kind can't change").into());
+        }
+        self.save_raw(action, b, a).await?;
+        let lists = tracking_lists(self.conn()).await?;
+        retrack_matches(self.conn(), &lists).await
+    }
+
+    /// `add_to_watchlist` / `log_watched_directly`: FE1 (one entry per film, unique index).
+    pub async fn create_film_entry(&mut self, e: &FilmEntryData) -> StoreResult<()> {
+        for t in &e.tags {
+            self.ensure_ref_active::<Tag>("L4", t.id).await?;
+        }
+        self.create_raw(e).await
+    }
+
+    /// Saves a film entry (L4 on new tags).
+    pub async fn save_film_entry(&mut self, action: &str, b: &FilmEntryData, a: &FilmEntryData) -> StoreResult<()> {
+        for t in a.tags.iter().filter(|t| !b.tags.contains(t)) {
+            self.ensure_ref_active::<Tag>("L4", t.id).await?;
+        }
+        self.save_raw(action, b, a).await
+    }
+
+    /// Loads a film entry in its state.
+    pub async fn load_film_entry(&mut self, id: Id) -> StoreResult<AnyFilmEntry> {
+        let d = FilmEntryData::get(self.conn(), id).await?.ok_or_else(|| not_found::<FilmEntryData>(id))?;
+        Ok(AnyFilmEntry::from_data(d))
+    }
+
+    /// **W2**: the location must have coordinates; the first weather location becomes primary,
+    /// and a new primary replaces the old one.
+    pub async fn create_weather_location(&mut self, w: &WeatherLocation) -> StoreResult<WeatherLocation> {
+        self.ensure_ref_active::<Location>("L4", w.location_id.id).await?;
+        let loc = Location::get(self.conn(), w.location_id.id)
+            .await?
+            .ok_or_else(|| not_found::<Location>(w.location_id.id))?;
+        if loc.coordinates.is_none() {
+            return Err(DomainError::rule("W2", format!("{} has no coordinates", loc.name.as_str())).into());
+        }
+        let current = self.primary_weather_location().await?;
+        let mut w = w.clone();
+        if current.is_none() {
+            w.is_primary = true;
+        } else if w.is_primary
+            && let Some(old) = current
+        {
+            let off = old.clone().set_primary(self.clock(), false)?;
+            self.save_raw("unset_primary", &old, &off).await?;
+        }
+        self.create_raw(&w).await?;
+        Ok(w)
+    }
+
+    async fn primary_weather_location(&mut self) -> StoreResult<Option<WeatherLocation>> {
+        let id = sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM weather_locations WHERE is_primary = 1 AND trashed_at IS NULL"#
+        )
+        .fetch_optional(self.conn())
+        .await?;
+        match id {
+            Some(id) => WeatherLocation::get(self.conn(), Id(id)).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Makes `id` the primary weather location (**W2**: exactly one).
+    pub async fn set_primary_weather_location(&mut self, id: Id) -> StoreResult<()> {
+        let w = WeatherLocation::get(self.conn(), id).await?.ok_or_else(|| not_found::<WeatherLocation>(id))?;
+        if let Some(old) = self.primary_weather_location().await?.filter(|o| o.meta.id != id) {
+            let off = old.clone().set_primary(self.clock(), false)?;
+            self.save_raw("unset_primary", &old, &off).await?;
+        }
+        if !w.is_primary {
+            let on = w.clone().set_primary(self.clock(), true)?;
+            self.save_raw("set_primary", &w, &on).await?;
+        }
+        Ok(())
+    }
+
+    /// **W1**: stores fetched hourly values; newer forecasts win, past hours stay frozen.
+    /// Returns how many rows changed (for `ApiCall.records_changed`).
+    pub async fn store_hourly(&mut self, rows: &[HourlyWeather]) -> StoreResult<u32> {
+        let now = self.clock().now();
+        let mut changed = 0;
+        for r in rows {
+            let old = get_hourly(self.conn(), r.weather_location_id, r.hour).await?;
+            let Some(new) = merge_hourly(old.as_ref(), r.clone(), now) else { continue };
+            let (loc, h, t, p, mm, issued, call) = (
+                new.weather_location_id.0,
+                to_micros(new.hour),
+                new.temperature_c.to_string(),
+                new.precipitation_probability.value().to_string(),
+                new.precipitation_mm.to_string(),
+                to_micros(new.issued_at),
+                new.api_call_id.0,
+            );
+            sqlx::query!(
+                "INSERT INTO weather_hourly (weather_location_id, hour, temperature_c, precipitation_probability, precipitation_mm, issued_at,
+                   source_api_call_id) VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (weather_location_id, hour) DO UPDATE SET temperature_c = excluded.temperature_c,
+                   precipitation_probability = excluded.precipitation_probability, precipitation_mm = excluded.precipitation_mm,
+                   issued_at = excluded.issued_at, source_api_call_id = excluded.source_api_call_id",
+                loc, h, t, p, mm, issued, call
+            )
+            .execute(self.conn())
+            .await?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
+    /// Stores sunrise/sunset times.
+    pub async fn store_sun(&mut self, loc: Id, days: &[SunTimes]) -> StoreResult<()> {
+        for d in days {
+            let (day, rise, set) = (d.date.to_string(), to_micros(d.sunrise), to_micros(d.sunset));
+            sqlx::query!(
+                "INSERT INTO weather_sun (weather_location_id, date, sunrise, sunset) VALUES (?, ?, ?, ?)
+                 ON CONFLICT (weather_location_id, date) DO UPDATE SET sunrise = excluded.sunrise, sunset = excluded.sunset",
+                loc.0, day, rise, set
+            )
+            .execute(self.conn())
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the spells from `from` onwards with freshly detected ones (**W3** checked over
+    /// what is kept plus what is new).
+    pub async fn replace_spells(&mut self, loc: Id, from: Timestamp, new: &[PrecipitationSpell]) -> StoreResult<()> {
+        let f = to_micros(from);
+        let mut all: Vec<PrecipitationSpell> =
+            spells(self.conn(), loc).await?.into_iter().filter(|s| s.starts_at < from).collect();
+        all.extend(new.iter().cloned());
+        check_spells(&all)?;
+        sqlx::query!("DELETE FROM weather_spells WHERE weather_location_id = ? AND starts_at >= ?", loc.0, f)
+            .execute(self.conn())
+            .await?;
+        for s in new {
+            let (st, en, peak, int) = (
+                to_micros(s.starts_at),
+                s.ends_at.map(to_micros),
+                s.peak_rate_mm_h.to_string(),
+                s.peak_intensity.as_str(),
+            );
+            sqlx::query!(
+                "INSERT INTO weather_spells (weather_location_id, starts_at, ends_at, peak_rate_mm_h, peak_intensity, forecast) VALUES (?, ?, ?, ?, ?, ?)",
+                loc.0, st, en, peak, int, s.forecast
+            )
+            .execute(self.conn())
+            .await?;
+        }
+        Ok(())
+    }
+}

@@ -6,26 +6,26 @@
 ```
 Cargo.toml                 # workspace
 crates/
-  termos-core/             # domain: types, validation, typestates, transitions, recurrence math. NO I/O.
-  termos-store/            # SQLite: migrations/ (embedded), repositories, change log, lifecycle, recurrence, feeds and integration storage
-  termos-vault/            # auth (Argon2id, TOTP, recovery), key hierarchy, XChaCha20-Poly1305
-  termos-app/              # binary `termos`: config, data dir, system clock, TUI (ratatui), CLI subcommands
+  idazmahai-core/             # domain: types, validation, typestates, transitions, recurrence math. NO I/O.
+  idazmahai-store/            # SQLite: migrations/ (embedded), repositories, change log, lifecycle, recurrence, feeds and integration storage
+  idazmahai-vault/            # auth (Argon2id, TOTP, recovery), key hierarchy, XChaCha20-Poly1305
+  idazmahai-app/              # binary `idazmahai`: config, data dir, system clock, TUI (ratatui), CLI subcommands
 xtask/                     # cargo xtask rule-coverage
 design/                    # these docs
 docs/                      # how the code is built and why
 ```
-Planned, not yet split out (their code lives in the crates above or doesn't exist yet): `termos-integrations` (HTTP clients), `termos-feeds` (sync), `termos-analytics` (DuckDB), `termos-tui` (the TUI is a module of `termos-app` for v0), `termos-testkit` (deferred, P-11).
+Planned, not yet split out (their code lives in the crates above or doesn't exist yet): `idazmahai-integrations` (HTTP clients), `idazmahai-feeds` (sync), `idazmahai-analytics` (DuckDB), `idazmahai-tui` (the TUI is a module of `idazmahai-app` for v0), `idazmahai-testkit` (deferred, P-11).
 
 ### Dependency direction (enforced by `cargo deny`/workspace review)
 ```
-termos-app ─► termos-tui ─► termos-core
-     │            │  └────► termos-store ─► termos-core
-     │            └───────► termos-analytics ─► termos-core
-     ├──► termos-feeds ─► termos-integrations ─► termos-vault ─► termos-core
-     │         └────────► termos-store
-     └──► termos-vault
+idazmahai-app ─► idazmahai-tui ─► idazmahai-core
+     │            │  └────► idazmahai-store ─► idazmahai-core
+     │            └───────► idazmahai-analytics ─► idazmahai-core
+     ├──► idazmahai-feeds ─► idazmahai-integrations ─► idazmahai-vault ─► idazmahai-core
+     │         └────────► idazmahai-store
+     └──► idazmahai-vault
 ```
-`termos-core` depends on nothing in the workspace and does no I/O, so every rule in the core spec is unit-testable without a database.
+`idazmahai-core` depends on nothing in the workspace and does no I/O, so every rule in the core spec is unit-testable without a database.
 
 ## 2. Key crates (external)
 | Purpose | Crate |
@@ -43,11 +43,11 @@ termos-app ─► termos-tui ─► termos-core
 | Keychain (optional) | `keyring` |
 | HTTP | `reqwest` (rustls), `tokio` |
 | Serialisation | `serde`, `serde_json`, `toml` |
-| Errors | `thiserror` (libraries), `anyhow` only in `termos-app` |
+| Errors | `thiserror` (libraries), `anyhow` only in `idazmahai-app` |
 | Logging | `tracing`, `tracing-subscriber`, `tracing-appender` (file) |
 | Dirs | `directories` (XDG / Windows) |
 
-## 3. Domain layer (`termos-core`)
+## 3. Domain layer (`idazmahai-core`)
 - **Verified types** (`NonEmptyString`, `Email`, `Money`, `Percent`, …) have private fields and a `TryFrom`/`parse` constructor; invalid values cannot exist.
 - **Typestates** as in the core spec (`Task<Todo>`, …). Each module also has an `Any*` enum for values loaded from the DB; `AnyX::from_data` re-checks the status/timestamp rules before wrapping, so a corrupt row never lands in the wrong typestate (P-04). Callers `match` on the enum to get the typed value.
 - **Rules as data:** every constraint has an ID constant (`RuleId::T4`) used in errors, Changes-pane checks and test names.
@@ -62,7 +62,7 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: String, ac
 - **Recurrence:** `Repeat::matches` / `next_after` and `Series::due_dates(until)` are pure; `Series::build_*` turn a date into a typed instance; the store creates them through each module's typed path and logs them as `generate`.
 - **Change records:** domain methods return the new value only; the store diffs `before`/`after` (serde JSON, changed fields only) and writes the `change_log` row in the same transaction. Secret-derived fields are `Redacted` and serialise to a constant.
 
-## 4. Store layer (`termos-store`)
+## 4. Store layer (`idazmahai-store`)
 - **sqlx with compile-time checked queries.** `build.rs` applies `migrations/` to a scratch database in `OUT_DIR` and sets `DATABASE_URL` for the crate, so every `sqlx::query!` is checked against the current schema at build time (a typo in a column name is a compile error). `SQLX_OFFLINE=true` skips this for builds that must not touch the filesystem.
 - `Store::write().await` returns a `WriteTx` — the only way to write. Repositories implement the `Repo` trait (`insert`, `update`, `get`); `tx.create(&v)` / `tx.save(action, &before, &after)` write the row **and** one change-log row with only the changed fields; `tx.commit()` commits; dropping the `WriteTx` rolls back.
 - Writes use a pool with **one** connection (serialised writer); reads use a separate read-only pool (`query_only`).
@@ -73,7 +73,7 @@ pub enum DomainError { Violations(Vec<Violation>), WrongState { from: String, ac
 - Reads use a pool of read-only connections; list queries are paged (`LIMIT/OFFSET` on indexed sort keys, keyset pagination for change_log).
 - Backups: `VACUUM INTO` daily on first start of the day; keep 14.
 
-## 5. Runtime and concurrency (`termos-app`)
+## 5. Runtime and concurrency (`idazmahai-app`)
 ```
 main thread: UI loop (crossterm events + 50 ms tick) ── draws ratatui frames
 tokio runtime (2 workers): FetchJob scheduler, HTTP, feed sync, DuckDB queries
@@ -87,16 +87,16 @@ writer: a single-connection sqlx pool; write commands are serialised through it
 
 ## 6. Security
 - **Key hierarchy** (core 13.1): password → Argon2id → KEK → data key → secrets. Argon2id params: m = 64 MiB, t = 3, p = 1 (benchmarked at first run to ~0.5 s; stored in the PHC string).
-- Secret-derived fields of stored records (password hash, salts, wrapped keys, TOTP secret, recovery-code hashes) are wrapped in `termos_core::auth::Redacted<T>`: `Debug` prints `<redacted>` and serde writes a constant, so they can't reach logs or the change log. Tests scan the change log for the password, TOTP secret, recovery codes and `$argon2id$`.
-- `termos-vault` takes its Argon2id cost as `KdfParams`; production uses `KdfParams::RECOMMENDED` (the minimum above), tests use `KdfParams::INSECURE_FOR_TESTS`. The KEK is derived with the cost stored in the password's PHC string.
+- Secret-derived fields of stored records (password hash, salts, wrapped keys, TOTP secret, recovery-code hashes) are wrapped in `idazmahai_core::auth::Redacted<T>`: `Debug` prints `<redacted>` and serde writes a constant, so they can't reach logs or the change log. Tests scan the change log for the password, TOTP secret, recovery codes and `$argon2id$`.
+- `idazmahai-vault` takes its Argon2id cost as `KdfParams`; production uses `KdfParams::RECOMMENDED` (the minimum above), tests use `KdfParams::INSECURE_FOR_TESTS`. The KEK is derived with the cost stored in the password's PHC string.
 - Secrets are decrypted only at the moment of use (building an HTTP request) and dropped right after.
 - `tracing` fields for requests redact `Authorization`, `x-api-key`, query params named `key|token|secret`. A test asserts no secret value appears in log files or `change_log`.
 - Files: data dir `0700`, DB files `0600` on Linux.
 - Clipboard copy of secrets clears after 30 s (if the clipboard still holds the same value).
-- No full-database encryption in v1: protect `termos.db` with OS disk encryption (LUKS on Fedora, BitLocker on Windows); secrets inside it are encrypted by the app regardless. SQLCipher may be revisited later; it would need a decrypted copy or export step for DuckDB (Q-003).
+- No full-database encryption in v1: protect `idazmahai.db` with OS disk encryption (LUKS on Fedora, BitLocker on Windows); secrets inside it are encrypted by the app regardless. SQLCipher may be revisited later; it would need a decrypted copy or export step for DuckDB (Q-003).
 
 ## 7. Configuration
-`$XDG_CONFIG_HOME/termos/config.toml` (Windows `%APPDATA%\termos\config.toml`):
+`$XDG_CONFIG_HOME/idazmahai/config.toml` (Windows `%APPDATA%\idazmahai\config.toml`):
 ```toml
 [ui]
 theme = "default-dark"
@@ -115,12 +115,12 @@ backups_keep = 14
 Everything else (modes, integrations, lists) lives in the database, not in config.
 
 ## 8. Logging and diagnostics
-- `tracing` to `$XDG_STATE_HOME/termos/logs/termos.log`, daily rotation, keep 7. Default level `info`; `TERMOS_LOG=debug` overrides.
+- `tracing` to `$XDG_STATE_HOME/idazmahai/logs/idazmahai.log`, daily rotation, keep 7. Default level `info`; `IDAZMAHAI_LOG=debug` overrides.
 - Panics: restore the terminal first (panic hook), then write a report (no secrets) to the log dir and print its path.
-- `termos doctor`: checks terminal size/colour/Nerd Font, DB integrity (`PRAGMA integrity_check`, `foreign_key_check`), migrations, DuckDB attach, integration reachability.
+- `idazmahai doctor`: checks terminal size/colour/Nerd Font, DB integrity (`PRAGMA integrity_check`, `foreign_key_check`), migrations, DuckDB attach, integration reachability.
 
 ## 9. CLI
-`termos` (TUI) · `termos doctor` · `termos backup` · `termos export --format json|csv <module>` · `termos import <file>` (later) · `termos sync [job]` (run a FetchJob once, for cron-like use) · `termos --version`.
+`idazmahai` (TUI) · `idazmahai doctor` · `idazmahai backup` · `idazmahai export --format json|csv <module>` · `idazmahai import <file>` (later) · `idazmahai sync [job]` (run a FetchJob once, for cron-like use) · `idazmahai --version`.
 
 ## 10. Build, CI and release
 - Toolchain pinned in `rust-toolchain.toml`; MSRV = pinned stable.

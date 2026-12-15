@@ -1,12 +1,12 @@
 # Design docs
 
-TermOS: a keyboard-driven terminal productivity app (Rust, ratatui, SQLite, DuckDB) for Linux and Windows.
+Idazmahai: a keyboard-driven terminal productivity app (Rust, ratatui, SQLite, DuckDB) for Linux and Windows.
 
 | # | Doc | What it defines | Read when |
 |---|---|---|---|
 | 00 | [`00-core-spec.md`](00-core-spec.md) | Domain model: every record, field, constraint (rule IDs), state transition and method; recurrence; analytics catalogue | **Always first.** Source of truth. |
-| 01 | [`01-ui.md`](01-ui.md) | Terminal UI: sizes, layout, regions, modes, keymap, edit sessions, Changes pane, pickers, per-module screens, theme | Working on `termos-tui` or anything user-facing |
-| 02 | [`02-db-schema.md`](02-db-schema.md) | SQLite DDL (STRICT, CHECKs, triggers, indexes), migrations, DuckDB views and macros | Working on `termos-store`, `termos-analytics`, or adding fields |
+| 01 | [`01-ui.md`](01-ui.md) | Terminal UI: sizes, layout, regions, modes, keymap, edit sessions, Changes pane, pickers, per-module screens, theme | Working on `idazmahai-tui` or anything user-facing |
+| 02 | [`02-db-schema.md`](02-db-schema.md) | SQLite DDL (STRICT, CHECKs, triggers, indexes), migrations, DuckDB views and macros | Working on `idazmahai-store`, `idazmahai-analytics`, or adding fields |
 | 03 | [`03-architecture.md`](03-architecture.md) | Crates, dependency rules, runtime/threads, security, config, logging, CLI, CI, milestones | Starting any new code or crate |
 | 04 | [`04-testing.md`](04-testing.md) | Test layers, naming, fixtures, rule-coverage gate, e2e scenarios, CI gates | Writing or reviewing any code |
 | — | [`QUESTIONS.md`](QUESTIONS.md) | Open and answered design questions | Whenever something is unclear or docs disagree |

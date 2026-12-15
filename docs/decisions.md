@@ -10,7 +10,7 @@ Format: **Decision**: what was chosen. *Why*: the reason. *Cost*: what you give 
 ---
 
 ## D1. The domain crate does no I/O and never reads the clock
-**Decision.** `termos-core` contains every record, rule and transition, and depends on no
+**Decision.** `idazmahai-core` contains every record, rule and transition, and depends on no
 other workspace crate. All time and all new ids come from a `Clock` trait object.
 *Why.* Every rule can be unit-tested in milliseconds without a database, and tests are
 deterministic (`FakeClock::at("2026-12-11T14:00:00", "America/Chicago")`, `advance`).
@@ -42,7 +42,7 @@ Rule IDs from SQLite messages are interned (`Box::leak`, once per distinct ID) t
 `&'static str`.
 
 ## D4. Rules live in the lowest layer that can see everything they need
-**Decision.** Single-record rules are in `termos-core`; cross-record rules (**L4** active refs,
+**Decision.** Single-record rules are in `idazmahai-core`; cross-record rules (**L4** active refs,
 **T7** cycles, **FA4** opening order, **AG5** weight sums, **JP3** prospect/application sync…)
 are in the store's `create_*` / `save_*` methods, inside the write transaction; SQL CHECKs,
 unique indexes and triggers back up whatever SQL can express.
@@ -53,7 +53,7 @@ generic `WriteTx::create` / `save` skip module-specific cross-record checks, so 
 use the typed methods (`create_task`, `save_transaction`, …) where they exist.
 
 ## D5. Compile-time checked SQL via a scratch database in `build.rs`
-**Decision.** `termos-store/build.rs` applies all migrations to a fresh SQLite file in
+**Decision.** `idazmahai-store/build.rs` applies all migrations to a fresh SQLite file in
 `OUT_DIR` and points `DATABASE_URL` at it; queries use `sqlx::query!`.
 *Why.* The schema and the queries can't drift apart: a wrong column name or type is a compile
 error, with no checked-in `.sqlx` cache to keep fresh.
@@ -127,7 +127,7 @@ their own copy of the data key. Every secret-derived field in `AuthConfig` is `R
 forgotten password can be reset without losing secrets (**AU7**). `Redacted` makes leaking a
 hash into logs or the change log impossible by construction.
 *Cost.* `AuthConfig` implements `Serialize` but not `Deserialize`, so the store reads it
-column by column (`termos-store/src/auth.rs`). Anyone holding an unused recovery code can
+column by column (`idazmahai-store/src/auth.rs`). Anyone holding an unused recovery code can
 reset the password, which is intended (Q-007).
 
 ## D13. Vault flows mutate `AuthConfig`; the caller saves it
@@ -137,7 +137,7 @@ the result or an error.
 cheap `KdfParams::INSECURE_FOR_TESTS`.
 *Cost.* **Callers must save `AuthConfig` even when a flow fails**, or the failure counter,
 lockout (**AU3**) and used TOTP step / recovery code (**AU2**, **AU6**) are lost.
-*Mitigation (P-01).* The app never calls the vault directly: `termos_app::account::Account`
+*Mitigation (P-01).* The app never calls the vault directly: `idazmahai_app::account::Account`
 wraps each flow in one write transaction and saves the record (`unlock`, `unlock_failed`, …)
 before returning, success or failure.
 
@@ -164,17 +164,17 @@ opening balance of a debt account is recorded as an Expense while Q-006 is open.
 
 ---
 
-## D17. No `termos-testkit` crate yet (P-11)
-**Decision.** Test helpers stay with the crate that uses them: `termos-store/tests/common`
-for the store, a small harness at the top of `termos-app/tests/app.rs` for the UI flows.
+## D17. No `idazmahai-testkit` crate yet (P-11)
+**Decision.** Test helpers stay with the crate that uses them: `idazmahai-store/tests/common`
+for the store, a small harness at the top of `idazmahai-app/tests/app.rs` for the UI flows.
 *Why.* Each crate's tests need different setup (in-memory records, a temp store, a whole
 app); a shared crate now would be mostly re-exports.
-*Cost.* A few helpers (`s()`, `dt()`) are repeated. Create `termos-testkit` when a second
+*Cost.* A few helpers (`s()`, `dt()`) are repeated. Create `idazmahai-testkit` when a second
 crate needs the same record builders.
 
-## D18. v0 UI lives in `termos-app`, talks to the store synchronously
-**Decision.** The TUI is a module of `termos-app` (`src/tui/`) rather than a separate
-`termos-tui` crate, and it calls the async store through `data::Db`, a facade that blocks on
+## D18. v0 UI lives in `idazmahai-app`, talks to the store synchronously
+**Decision.** The TUI is a module of `idazmahai-app` (`src/tui/`) rather than a separate
+`idazmahai-tui` crate, and it calls the async store through `data::Db`, a facade that blocks on
 a current-thread tokio runtime.
 *Why.* Local SQLite calls take well under the 16 ms frame budget, so a background worker
 adds complexity without visible benefit in v0. Keeping the state machine (`tui::app::App`)
@@ -210,13 +210,49 @@ code yet; `rat-widget`'s date input brings chrono and its own focus/event framew
 built-in widget fits the existing key handling and jiff dates (converted to `time::Date`).
 *Cost.* Swap to `ratatui-date-input` when it ships, if it does more.
 
-## D22. Feeds without provider clients
+## D22. Feeds without provider clients (superseded by D23)
 **Decision.** Soccer, F1 and weather views read the stored caches and explain that a data
 provider is needed; film lists work offline (an IMDb id or link is enough). Provider clients
 (HTTP, quotas, sync jobs) are a separate milestone with the background worker (D18).
 *Why.* Every cached feed row carries a `SourceRef` to an integration and an API call (core
 §11–12), and tracking-list teams must come from a provider search (TL7), so there is nothing
 honest to type in by hand.
+
+## D23. Provider clients: BigBallsData, Open-Meteo, OMDb (owner choice, 2026-12-15)
+**Decision.** Soccer and F1 come from BigBallsData (`x-api-key` header), weather from
+Open-Meteo (no key), film details and title search from OMDb (`apikey` query parameter,
+core `ImdbUnofficial`; core gains `AuthScheme::ApiKeyQuery`). Keys are typed masked in
+Me → Integrations, sealed with the data key and only revealed for a request; the change
+log and `api_calls` hold the path template, never the URL with its query. Parsing is
+lenient (several field names tried per value, unknown rows counted as skipped) because the
+providers' response bodies are not fully documented; `:feeds check` saves raw replies so
+shapes can be fixed from real samples. BigBallsData has no team search, so the team list is
+paged and filtered locally, then cached for the session.
+*Why.* The owner's choice of providers; OMDb is the stable, keyed way to read IMDb data.
+
+## D24. HTTP with `ureq` + rustls on `ring`; sync on a worker thread
+**Decision.** `ureq` 3 (blocking) with rustls on the `ring` provider and the Mozilla roots
+(`webpki-roots`). The UI thread never waits on the network for scheduled syncs: a `sync`
+thread opens its own `Db` on the same file (SQLite WAL), runs due jobs every 30 s, and
+reports back over a channel; the UI reloads on the next tick. `r` / `:sync` asks the worker
+to run everything. An `Http` trait has a `Recorded` double, so every flow is tested offline.
+*Why.* No async HTTP stack next to the sync `Db` facade; `ring` needs no C toolchain or
+NASM on Windows, unlike rustls' default `aws-lc-rs` (ring's provider constructor is marked
+deprecated in rustls 0.23 but still supported).
+
+## D25. Confirm by pressing the key twice
+**Decision.** Purging and discarding pending changes are confirmed by pressing the same key
+again (`D` `D`, `q` `q`); `Esc` or any other key cancels. No `y`/`n` prompt.
+*Why.* Owner feedback: reaching for `y` broke the flow; the double press works with the
+hand already on the key and still can't happen by one stray press.
+
+## D26. Renamed TermOS → Idazmahai (v0.3)
+**Decision.** Crates, binary (`idazmahai`), folders (`~/.local/share/idazmahai`,
+`~/.config/idazmahai`), database file, environment variables (`IDAZMAHAI_*`) and the TOTP
+issuer all use the new name. `scripts/rename.sh OLD NEW` did it (three spellings, then
+`git mv`). On start, an old install's default folders are moved to the new ones if the new
+ones don't exist, and a `termos.db` in any data folder is renamed.
+*Why.* Owner request. Existing authenticator entries keep working: the issuer is only a label.
 
 ---
 
@@ -225,15 +261,15 @@ All questions in [`design/QUESTIONS.md`](../design/QUESTIONS.md) are answered (n
 
 | Question | What the code does | Where |
 |---|---|---|
-| Q-001 Feeds: domestic leagues of Europe-list clubs | Europe list adds `BothListTeams` domestic league and cup matches, plus cup finals | `termos-core/src/feeds.rs` |
-| Q-002 Task started after its due date | Still a miss in `completion_rate`; separate late-completion report | `termos-core/src/analytics.rs` (`lateness_report`) |
+| Q-001 Feeds: domestic leagues of Europe-list clubs | Europe list adds `BothListTeams` domestic league and cup matches, plus cup finals | `idazmahai-core/src/feeds.rs` |
+| Q-002 Task started after its due date | Still a miss in `completion_rate`; separate late-completion report | `idazmahai-core/src/analytics.rs` (`lateness_report`) |
 | Q-003 Whole-database encryption | Not encrypted; relies on OS disk encryption (LUKS/BitLocker) | — |
-| Q-004 Migration tool | `sqlx::migrate!` | `termos-store/src/store.rs` |
-| Q-005 Keychain vs password | Password-derived KEK; no keychain | `termos-vault` |
+| Q-004 Migration tool | `sqlx::migrate!` | `idazmahai-store/src/store.rs` |
+| Q-005 Keychain vs password | Password-derived KEK; no keychain | `idazmahai-vault` |
 | Q-006 Opening balance of a debt account | An Expense out of the debt account | `FinanceAccount::try_record_opening_balance` |
-| Q-007 Recovery codes and the recovery key | Password reset with a recovery code or the 24-word key; new codes need login + authenticator | `termos-vault/src/auth.rs`, `termos-app/src/account.rs` |
-| Q-008 Skipping future dates | SE4 accepts future skip dates | `termos-store/src/recurrence.rs` |
-| Q-009 Late generation | Generated at start-up (after unlock) and shown as overdue | `termos-app` calls `generate_all` after unlock |
+| Q-007 Recovery codes and the recovery key | Password reset with a recovery code or the 24-word key; new codes need login + authenticator | `idazmahai-vault/src/auth.rs`, `idazmahai-app/src/account.rs` |
+| Q-008 Skipping future dates | SE4 accepts future skip dates | `idazmahai-store/src/recurrence.rs` |
+| Q-009 Late generation | Generated at start-up (after unlock) and shown as overdue | `idazmahai-app` calls `generate_all` after unlock |
 | Q-010 Known problems | Fixed, accepted or deferred: see [`design/PROBLEMS.md`](../design/PROBLEMS.md) | — |
 
 ## Sharp edges
@@ -243,7 +279,7 @@ Easy to trip over, though not bugs:
   guaranteed by FKs and **L4** in the store, not by the constructor.
 - **Generic `WriteTx::create` / `save` refuse types with module rules** (P-03). Use the typed
   method the error names (`create_task`, `save_transaction`, …).
-- **Never call `Vault` flows directly from UI code**; go through `termos_app::account::Account`
+- **Never call `Vault` flows directly from UI code**; go through `idazmahai_app::account::Account`
   so failures are saved (P-01, D13).
 - **`UNIQUE_COLS` is process-wide** (P-06, accepted): fine while every store in a process has
   the same schema.

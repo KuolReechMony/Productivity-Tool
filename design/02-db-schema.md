@@ -5,12 +5,12 @@
 ## 1. Files and locations
 | File | Path (XDG) | Purpose |
 |---|---|---|
-| `termos.db` | `$XDG_DATA_HOME/termos/termos.db` | primary SQLite database (source of truth) |
-| `termos.db-wal`, `-shm` | same dir | WAL files |
-| `analytics.duckdb` | `$XDG_DATA_HOME/termos/analytics.duckdb` | DuckDB file: views, macros, optional rollups; attaches `termos.db` read-only |
-| `backups/` | `$XDG_DATA_HOME/termos/backups/` | `VACUUM INTO` snapshots (daily, keep 14) |
+| `idazmahai.db` | `$XDG_DATA_HOME/idazmahai/idazmahai.db` | primary SQLite database (source of truth) |
+| `idazmahai.db-wal`, `-shm` | same dir | WAL files |
+| `analytics.duckdb` | `$XDG_DATA_HOME/idazmahai/analytics.duckdb` | DuckDB file: views, macros, optional rollups; attaches `idazmahai.db` read-only |
+| `backups/` | `$XDG_DATA_HOME/idazmahai/backups/` | `VACUUM INTO` snapshots (daily, keep 14) |
 
-Windows: `%APPDATA%\termos\` with the same names.
+Windows: `%APPDATA%\idazmahai\` with the same names.
 
 ## 2. Connection setup (every connection)
 ```sql
@@ -673,7 +673,7 @@ CREATE TABLE ui_view_log (at INTEGER NOT NULL, session_id BLOB, module TEXT NOT 
 - `log_cooked` and other "log-only" actions insert a change-log row with no record update.
 
 ## 5. Migrations
-- Tool: **sqlx's migrator** (`sqlx::migrate!`, files `crates/termos-store/migrations/NNNN_name.sql`, applied in order and checksummed in `_sqlx_migrations`). The same files build the compile-time schema used by the `query!` macros (Q-004).
+- Tool: **sqlx's migrator** (`sqlx::migrate!`, files `crates/idazmahai-store/migrations/NNNN_name.sql`, applied in order and checksummed in `_sqlx_migrations`). The same files build the compile-time schema used by the `query!` macros (Q-004).
 - Migrations that only add tables, columns, indexes or triggers run as-is. One that must rebuild a table follows SQLite's 12-step recipe: `PRAGMA foreign_keys = OFF` → migrate → `PRAGMA foreign_key_check` (must return no rows) → `foreign_keys = ON` (to be added with the first such migration).
 - Migrations are forward-only. Before migrating, the app writes a `VACUUM INTO backups/pre-V<n>.db` snapshot.
 - Every migration has a test that applies it to the previous schema with fixture data and checks invariants (see `04-testing.md` §5).
@@ -683,7 +683,7 @@ CREATE TABLE ui_view_log (at INTEGER NOT NULL, session_id BLOB, module TEXT NOT 
 ### 6.1 Setup
 ```sql
 INSTALL sqlite; LOAD sqlite;
-ATTACH '<data>/termos.db' AS db (TYPE sqlite, READ_ONLY);
+ATTACH '<data>/idazmahai.db' AS db (TYPE sqlite, READ_ONLY);
 ```
 Start with **direct attach** (no copy). Switch a heavy view to an incremental materialised table only when a query exceeds 500 ms on real data.
 
@@ -733,7 +733,7 @@ SELECT
 FROM scored;
 ```
 ```sql
--- Late completions (core Tasks → Late completions; mirrors termos_core::analytics::lateness_report)
+-- Late completions (core Tasks → Late completions; mirrors idazmahai_core::analytics::lateness_report)
 CREATE MACRO task_lateness(w_start, w_end, due_ref) AS TABLE
 WITH done AS (
   SELECT *, CASE WHEN due_ref = 'Original' THEN original_due_at ELSE due_at END AS due_x

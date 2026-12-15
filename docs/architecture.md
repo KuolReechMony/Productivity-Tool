@@ -1,4 +1,4 @@
-# TermOS architecture (as built)
+# Idazmahai architecture (as built)
 
 This document describes the code that exists in this repository today: how it is laid
 out, how data flows through it, and how to change it safely. It complements the design
@@ -10,7 +10,7 @@ specification in [`design/`](../design/README.md):
 | The SQL schema conventions | [`design/02-db-schema.md`](../design/02-db-schema.md) |
 | The planned end-state architecture | [`design/03-architecture.md`](../design/03-architecture.md) |
 | How the code *currently* implements it, and why | this document and [`decisions.md`](decisions.md) |
-| Details of one crate | its README: [`termos-core`](../crates/termos-core/README.md), [`termos-store`](../crates/termos-store/README.md), [`termos-vault`](../crates/termos-vault/README.md), [`xtask`](../xtask/README.md) |
+| Details of one crate | its README: [`idazmahai-core`](../crates/idazmahai-core/README.md), [`idazmahai-store`](../crates/idazmahai-store/README.md), [`idazmahai-vault`](../crates/idazmahai-vault/README.md), [`xtask`](../xtask/README.md) |
 
 The API reference is generated from the code comments: `cargo doc --workspace --no-deps --open`
 (add `--document-private-items` to include internal helpers).
@@ -19,17 +19,17 @@ The API reference is generated from the code comments: `cargo doc --workspace --
 
 ## 1. What exists today
 
-TermOS is a keyboard-driven terminal productivity app. The domain, storage and security
-layers are complete, and the `termos` binary has a terminal UI for every module.
+Idazmahai is a keyboard-driven terminal productivity app. The domain, storage and security
+layers are complete, and the `idazmahai` binary has a terminal UI for every module.
 
 | Crate | Status | Role |
 |---|---|---|
-| `termos-core` | built | Domain model: verified types, records, typestates, every single-record rule, recurrence maths, analytics reports. No I/O. |
-| `termos-store` | built | SQLite persistence: migrations, repositories, cross-record rules, change log, lifecycle (archive/trash/purge), series generation, list queries for the UI. |
-| `termos-vault` | built | Password/TOTP login, key hierarchy, secret encryption, recovery codes and recovery key. |
-| `termos-app` | built | The `termos` binary: paths and `config.toml`, system clock, input parsing, the account service (P-01), clipboard/save for secrets (`secure.rs`), `doctor`/`backup`, and the TUI (`src/tui/`: one `View` per sub-view in `modules/`, a generic form engine, calendar and list pickers). See its [README](../crates/termos-app/README.md). |
+| `idazmahai-core` | built | Domain model: verified types, records, typestates, every single-record rule, recurrence maths, analytics reports. No I/O. |
+| `idazmahai-store` | built | SQLite persistence: migrations, repositories, cross-record rules, change log, lifecycle (archive/trash/purge), series generation, list queries for the UI. |
+| `idazmahai-vault` | built | Password/TOTP login, key hierarchy, secret encryption, recovery codes and recovery key. |
+| `idazmahai-app` | built | The `idazmahai` binary: paths and `config.toml`, system clock, input parsing, the account service (P-01), clipboard/save for secrets (`secure.rs`), `doctor`/`backup`, and the TUI (`src/tui/`: one `View` per sub-view in `modules/`, a generic form engine, calendar and list pickers). See its [README](../crates/idazmahai-app/README.md). |
 | `xtask` | built | Developer tasks (`cargo xtask rule-coverage`). |
-| `termos-analytics`, `termos-integrations`, `termos-feeds`, `termos-testkit` | not split out | DuckDB export, HTTP clients and feed sync need the background worker; the testkit is deferred (D17). |
+| `idazmahai-analytics`, `idazmahai-integrations`, `idazmahai-feeds`, `idazmahai-testkit` | not split out | Provider clients and sync live in `idazmahai-app/src/feeds/` (D23, D24); DuckDB export not built; the testkit is deferred (D17). |
 
 Modules implemented in core + store with tests: primitives (Location, Tag, Contact,
 Resource), Tasks, Events, Finance, Nutrition, Wikis, Checklists, Inventory, Settings & Modes,
@@ -40,25 +40,27 @@ passes: every spec rule has a test.
 **In the UI:** every module, per `design/01-ui.md` §10 — Tasks, Events, Money (transactions,
 accounts with balances, budgets, subscriptions, institutes), Career (prospects, applications,
 positions), School (courses, sessions, assignments, requirements), Food (recipes), Wikis, Lists
-(checklists and runs), Items (assets, documents, lent/borrowed), Feeds, and Me (profile,
-security with two-factor and recovery, modes, library of tags/places/contacts/links, trash).
+(checklists and runs), Items (assets, documents, lent/borrowed), Feeds (soccer, following,
+F1, films, weather, synced from BigBallsData, Open-Meteo and OMDb), and Me (profile, security
+with two-factor and recovery, modes, tags, places, contacts, links, integrations, trash).
 Common to all: numbered windows (`g1`…`g0`, `ga`), forms with per-field ✓/✗ checks from a dry
 run of the core methods, calendar and list pickers, search, filter, sort, archive toggle,
 trash with undo, history in Details.
 
-**Not built yet:** provider clients and sync for Feeds (soccer, F1, weather, film details) and
-the Integrations screen; the series (recurrence) editor; Feeds tracking-list settings;
-DuckDB analytics export; logging; themes; Nerd Font icons.
+**Not built yet:** the series (recurrence) editor; soccer lineups and scorers (the provider
+has no documented endpoint for them); DuckDB analytics export; logging; themes; Nerd Font
+icons. Provider response parsing is lenient and checked only against recorded samples
+(`:feeds check` saves real replies to fix it from).
 
 ### Where the build differs from `design/03-architecture.md`
 
 | Design says | Code does | Why it matters |
 |---|---|---|
-| `termos-testkit` crate with builders | Store tests share `crates/termos-store/tests/common/mod.rs`; the app has its own harness | Deferred by decision D17. |
-| Separate `termos-tui` crate, background worker | The TUI is `termos-app/src/tui`; store calls block on a current-thread runtime | Decision D18. |
+| `idazmahai-testkit` crate with builders | Store tests share `crates/idazmahai-store/tests/common/mod.rs`; the app has its own harness | Deferred by decision D17. |
+| Separate `idazmahai-tui` crate, background worker | The TUI is `idazmahai-app/src/tui`; store calls block on a current-thread runtime; only feed sync runs on a worker thread with its own `Db` | Decisions D18, D24. |
 | CI runs `cargo nextest`, `cargo deny`, coverage | CI runs `cargo fmt`, `cargo clippy`, `cargo test`, `cargo doc`, `cargo xtask rule-coverage --strict`, `cargo deny` and `cargo llvm-cov` (summary only) | `cargo test` instead of nextest (P-10); coverage is reported, not gated. |
-| `termos-vault` depends on keychain, HTTP… | Only crypto and auth | Those parts belong to the unbuilt crates. |
-| `termos doctor` checks terminal, DuckDB, integrations | v0 checks paths, `integrity_check`, `foreign_key_check`, migrations and record counts | The rest arrives with those features. |
+| `idazmahai-vault` depends on keychain, HTTP… | Only crypto and auth | Those parts belong to the unbuilt crates. |
+| `idazmahai doctor` checks terminal, DuckDB, integrations | v0 checks paths, `integrity_check`, `foreign_key_check`, migrations and record counts | The rest arrives with those features. |
 
 ---
 
@@ -66,30 +68,30 @@ DuckDB analytics export; logging; themes; Nerd Font icons.
 
 ```mermaid
 graph LR
-    store[termos-store] --> core[termos-core]
-    vault[termos-vault] --> core
+    store[idazmahai-store] --> core[idazmahai-core]
+    vault[idazmahai-vault] --> core
     store -. dev-dependency, tests only .-> vault
     xtask[xtask] -. reads .-> spec[design/00-core-spec.md]
 ```
 
-- **`termos-core` depends on nothing in the workspace**, does no I/O and never reads the system
+- **`idazmahai-core` depends on nothing in the workspace**, does no I/O and never reads the system
   clock. Every rule in the spec that can be checked from one record is checked here, so it is
   unit-testable without a database.
-- **`termos-store` depends only on `termos-core`.** It owns everything that needs more than
+- **`idazmahai-store` depends only on `idazmahai-core`.** It owns everything that needs more than
   one record or the database.
-- **`termos-vault` depends only on `termos-core`.** It knows nothing about SQL; it mutates an
+- **`idazmahai-vault` depends only on `idazmahai-core`.** It knows nothing about SQL; it mutates an
   in-memory `AuthConfig` that the caller then saves through the store.
 
-A future `termos-app` is expected to wire the three together: open the `Store`, run
+A future `idazmahai-app` is expected to wire the three together: open the `Store`, run
 `Vault::unlock` against the `AuthConfig` loaded with `load_auth`, save the updated record,
 and keep the returned `DataKey` in memory while unlocked.
 
 ---
 
-## 3. The domain model (`termos-core`)
+## 3. The domain model (`idazmahai-core`)
 
 ### 3.1 Records
-Every stored record has a [`Meta`](../crates/termos-core/src/meta.rs) header
+Every stored record has a [`Meta`](../crates/idazmahai-core/src/meta.rs) header
 (`id`, `created_at`, `updated_at`, `archived_at`, `trashed_at`) and implements the `Record`
 trait (`RECORD_TYPE` is the name used in the change log).
 
@@ -159,8 +161,8 @@ A rule is enforced in the lowest layer that can see everything it needs:
 
 | Layer | Checks | Example |
 |---|---|---|
-| `termos-core` | Anything that needs one record (plus the clock) | **T1** status/field table, **E1** start < end, **FT2** accounts per type |
-| `termos-store` (Rust, inside the write transaction) | Anything that needs other records or their lifecycle state | **L4** new refs only to Active records, **T7** no dependency cycles, **AG5** weights per course ≤ 100 |
+| `idazmahai-core` | Anything that needs one record (plus the clock) | **T1** status/field table, **E1** start < end, **FT2** accounts per type |
+| `idazmahai-store` (Rust, inside the write transaction) | Anything that needs other records or their lifecycle state | **L4** new refs only to Active records, **T7** no dependency cycles, **AG5** weights per course ≤ 100 |
 | SQLite (CHECK, UNIQUE, triggers) | A backstop for whatever can be expressed in SQL, plus uniqueness | `CONSTRAINT T1_a CHECK (…)`, `CREATE UNIQUE INDEX TG1 …`, `RAISE(ABORT, 'CH1: …')` |
 
 The database layer is a real backstop: store tests insert bad rows with raw SQL and assert
@@ -177,8 +179,8 @@ the rule-named unique indexes when it opens and remembers which columns each one
 ```mermaid
 sequenceDiagram
     participant C as Caller (UI / test)
-    participant Core as termos-core
-    participant Tx as WriteTx (termos-store)
+    participant Core as idazmahai-core
+    participant Tx as WriteTx (idazmahai-store)
     participant DB as SQLite (single writer)
     C->>Tx: store.write().await
     C->>Tx: load_task(id) → AnyTask
@@ -228,7 +230,7 @@ Active ─────────────► Archived ───────
   └──────────────── trash() / restore() ───────┘
 ```
 
-`termos-core` (`Meta`) enforces the state guards and **L1–L3**, **L9**. The store's
+`idazmahai-core` (`Meta`) enforces the state guards and **L1–L3**, **L9**. The store's
 `lifecycle.rs` enforces the rules that need other records, **generically for every table**,
 from a `RefMap` that it reads from `PRAGMA foreign_key_list` when it opens:
 
@@ -257,8 +259,8 @@ A `Series` *materialises* ordinary records, one per occurrence, instead of compu
 the fly. Instances are normal Tasks/Events with a `SeriesLink { series_id, occurrence, detached }`.
 
 - **Pattern maths** (`Repeat::matches`, `next_after`, `Series::due_dates`) is pure and lives in
-  `termos-core::recurrence`.
-- **Generation** (`termos-store::recurrence`): `generate_series` creates every missing
+  `idazmahai-core::recurrence`.
+- **Generation** (`idazmahai-store::recurrence`): `generate_series` creates every missing
   occurrence from `generated_until` up to `today + horizon` (default 3 months), skipping
   `skipped` dates, then moves the high-water mark `generated_until` forward (**G1**).
   `generate_all` runs this for every Active series and is meant to run on app start (**G2**).
@@ -277,7 +279,7 @@ checks (**T3**/**T5**); this follows the answer to Q-009.
 
 ---
 
-## 8. Security (`termos-vault`)
+## 8. Security (`idazmahai-vault`)
 
 ```text
 password ──Argon2id(kek_salt, cost from the PHC string)──► KEK
@@ -301,7 +303,7 @@ recovery code / 24-word recovery key ──Argon2id──► wraps a copy of the
   and `KdfParams::INSECURE_FOR_TESTS` in tests.
 - The database also uses `PRAGMA secure_delete = ON`, so deleted rows are overwritten.
 
-The app's `Account` service (`termos-app/src/account.rs`) is the only caller of the vault
+The app's `Account` service (`idazmahai-app/src/account.rs`) is the only caller of the vault
 flows and saves the record after every attempt (P-01). The auto-lock timer is in the TUI
 run loop (`[security] auto_lock_after`). Not built yet: keychain storage, and whole-database
 encryption (Q-003: rely on disk encryption).
@@ -312,12 +314,12 @@ encryption (Q-003: rely on disk encryption).
 
 - SQLite in WAL mode with `foreign_keys = ON`, `trusted_schema = OFF`, `secure_delete = ON`,
   `recursive_triggers = OFF`, a 5 s busy timeout (`Store::open`).
-- 14 migrations in `crates/termos-store/migrations/`, applied by `Store::open`
+- 14 migrations in `crates/idazmahai-store/migrations/`, applied by `Store::open`
   (`sqlx::migrate!`, embedded at compile time). Tables are `STRICT`.
 - Encodings follow [`design/02-db-schema.md` §3.1](../design/02-db-schema.md): ids as 16-byte
   BLOBs, timestamps as INTEGER microseconds, dates and civil date-times as TEXT, decimals and
   money as exact decimal TEXT, enums as variant names with an `IN (…)` CHECK.
-- **Compile-time checked SQL.** `crates/termos-store/build.rs` applies the migrations to a
+- **Compile-time checked SQL.** `crates/idazmahai-store/build.rs` applies the migrations to a
   scratch database in `OUT_DIR` and sets `DATABASE_URL` to it, so every `sqlx::query!` is
   checked against the current schema when the crate compiles. A typo in a column name is a
   compile error. `SQLX_OFFLINE=true` skips this.
@@ -330,10 +332,10 @@ encryption (Q-003: rely on disk encryption).
 
 | Where | What |
 |---|---|
-| `crates/termos-core/tests/*.rs` | Rules and transitions per module, with `FakeClock` (no database). |
-| `crates/termos-core/src/*.rs` doc comments | `compile_fail` doctests proving that illegal transitions don't compile. |
-| `crates/termos-store/tests/*.rs` | Round trips, cross-record rules, raw-SQL backstop tests, lifecycle, change log. Each test opens a fresh database in a temp dir (`tests/common/mod.rs`). |
-| `crates/termos-vault/tests/auth.rs` + unit tests in `lib.rs` | Login, 2FA, recovery, lockout, crypto round-trips and tamper detection. |
+| `crates/idazmahai-core/tests/*.rs` | Rules and transitions per module, with `FakeClock` (no database). |
+| `crates/idazmahai-core/src/*.rs` doc comments | `compile_fail` doctests proving that illegal transitions don't compile. |
+| `crates/idazmahai-store/tests/*.rs` | Round trips, cross-record rules, raw-SQL backstop tests, lifecycle, change log. Each test opens a fresh database in a temp dir (`tests/common/mod.rs`). |
+| `crates/idazmahai-vault/tests/auth.rs` + unit tests in `lib.rs` | Login, 2FA, recovery, lockout, crypto round-trips and tamper detection. |
 | `cargo xtask rule-coverage` | Lists every spec rule ID and how many `rule_<id>_…` tests cover it. |
 
 CI (`.github/workflows/ci.yml`) runs on Linux and Windows: a separate `fmt` job, then
@@ -352,9 +354,9 @@ missing doc comment on a public item into a build failure.
 ### Add a field to an existing record
 1. Add it to the core struct with a `///` doc, and to its `New*` input type if it is set on create.
 2. Add single-record rules to the record's `validate` (with the rule ID from the spec).
-3. Add a migration `crates/termos-store/migrations/00NN_<name>.sql` (`ALTER TABLE … ADD COLUMN`,
+3. Add a migration `crates/idazmahai-store/migrations/00NN_<name>.sql` (`ALTER TABLE … ADD COLUMN`,
    with a CHECK named after the rule if there is one). **Never edit an applied migration.**
-4. Update the repository's `insert` / `update` / `get` in `termos-store`. The `sqlx::query!`
+4. Update the repository's `insert` / `update` / `get` in `idazmahai-store`. The `sqlx::query!`
    macros will refuse to compile until the SQL matches the new schema.
 5. If it is a reference, check **L4** for it in the module's `create_*` / `save_*`, and choose
    the FK `ON DELETE` action by kind (required / optional / list, see §6).
@@ -377,7 +379,7 @@ missing doc comment on a public item into a build failure.
 ### Add a series target
 Extend `SeriesTarget` handling in `Series::check_template`, the `build_*`/`*_fields`
 methods, and `instance_exists`, `create_instance`, `instances_from`, `trash_instance` and
-`move_instance` in `termos-store/src/recurrence.rs`, plus an `UPDATE … series_*` in that
+`move_instance` in `idazmahai-store/src/recurrence.rs`, plus an `UPDATE … series_*` in that
 module's `write_joins`.
 
 ---
@@ -385,7 +387,7 @@ module's `write_joins`.
 ## 12. Debugging tips
 
 - **`error returned from database: no such column …` at compile time**: a `sqlx::query!`
-  doesn't match the migrations. Fix the query or add a migration; `cargo clean -p termos-store`
+  doesn't match the migrations. Fix the query or add a migration; `cargo clean -p idazmahai-store`
   forces `build.rs` to rebuild the scratch database.
 - **A `StoreError::Db` where you expected a rule ID**: the constraint that fired isn't named
   after a rule. Name it in a new migration.

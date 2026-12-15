@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/termos-core", "crates/termos-store", "crates/termos-vault", "crates/termos-app", "xtask"]
+members = ["crates/idazmahai-core", "crates/idazmahai-store", "crates/idazmahai-vault", "crates/idazmahai-app", "xtask"]
 
 [workspace.package]
 edition = "2024"
-version = "0.2.0"
+version = "0.3.0"
 license = "MIT"
 rust-version = "1.90"
 
@@ -21,9 +21,9 @@ email_address = "0.2"
 opening-hours-syntax = "2"
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "uuid", "json"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-termos-core = { path = "crates/termos-core" }
-termos-vault = { path = "crates/termos-vault" }
-termos-store = { path = "crates/termos-store" }
+idazmahai-core = { path = "crates/idazmahai-core" }
+idazmahai-vault = { path = "crates/idazmahai-vault" }
+idazmahai-store = { path = "crates/idazmahai-store" }
 
 
 [profile.dev.package.sqlx-macros]

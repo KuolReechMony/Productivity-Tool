@@ -1,0 +1,19 @@
+[package]
+publish = false
+name = "idazmahai-core"
+description = "Idazmahai domain model: types, rules, typestates. No I/O."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+jiff.workspace = true
+uuid.workspace = true
+rust_decimal.workspace = true
+iso_currency.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+email_address.workspace = true
+opening-hours-syntax.workspace = true

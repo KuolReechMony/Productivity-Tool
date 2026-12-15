@@ -29,7 +29,7 @@ _None._
 - **Options:** A) fix the high/medium ones now (P-01 … P-04, P-08) and update the design docs for P-12 … P-14, defer the rest; B) fix everything now; C) accept the current behaviour and only update the docs.
 - **Suggested default:** A. Nothing has been changed yet; the code works as documented in `docs/`.
 - **Blocking:** no
-- **Answer:** A, extended: P-01 … P-10 and P-12 … P-14 fixed or accepted, P-11 deferred with a recorded decision; details in [`PROBLEMS.md`](PROBLEMS.md) → Resolved. P-01 is fixed in the app's account service (`termos-app/src/account.rs`), which saves the account record after every attempt, success or failure. (owner delegated to Claude, 2026-12-14)
+- **Answer:** A, extended: P-01 … P-10 and P-12 … P-14 fixed or accepted, P-11 deferred with a recorded decision; details in [`PROBLEMS.md`](PROBLEMS.md) → Resolved. P-01 is fixed in the app's account service (`idazmahai-app/src/account.rs`), which saves the account record after every attempt, success or failure. (owner delegated to Claude, 2026-12-14)
 
 ### Q-006 — Opening balance of a debt account
 - **Raised by:** Claude (finance module), 2026-12-11
@@ -59,7 +59,7 @@ _None._
 ### Q-003 — Full-database encryption (SQLCipher)
 - **Raised by:** design, 2026-12-11
 - **Docs:** 00-core-spec.md 13.1; 03-architecture.md §6
-- **Question:** Secrets are encrypted, but task titles, finances, etc. in `termos.db` are readable by anyone with file access. Use SQLCipher (whole-file encryption, key from the login) or rely on disk encryption (LUKS / BitLocker)?
+- **Question:** Secrets are encrypted, but task titles, finances, etc. in `idazmahai.db` are readable by anyone with file access. Use SQLCipher (whole-file encryption, key from the login) or rely on disk encryption (LUKS / BitLocker)?
 - **Options:** A) SQLCipher (stronger; DuckDB can no longer attach the file directly, so analytics needs a decrypted copy or an export step); B) rely on OS disk encryption (simpler; recommended on Fedora with LUKS).
 - **Suggested default:** B for v1, revisit later.
 - **Blocking:** no

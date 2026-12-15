@@ -6,13 +6,13 @@
 
 | Layer | Crate(s) | What | Tools | Speed |
 |---|---|---|---|---|
-| L1 Unit | `termos-core` | verified types, each constraint, each transition guard and effect, typestate methods, recurrence math | `cargo test` | ms |
-| L2 Property | `termos-core`, `termos-feeds` | invariants over random inputs and random action sequences | `proptest` | < 30 s total |
-| L3 Database | `termos-store` | DDL CHECKs/triggers/indexes match core rules; repositories; lifecycle (L1–L9); change log; migrations | in-memory / temp-file SQLite | < 1 min |
-| L4 Integration | `termos-integrations`, `termos-feeds`, `termos-vault` | HTTP clients against recorded responses, rate limiting, ApiCall logging, feed matching, crypto, auth | `wiremock`, recorded fixtures | < 1 min |
-| L5 Analytics | `termos-analytics` | DuckDB views/macros return exact expected numbers on fixture databases | golden fixtures | < 1 min |
-| L6 UI | `termos-tui` | rendering at the three sizes, key handling, edit sessions, pickers | ratatui `TestBackend`, `insta` snapshots | < 1 min |
-| L7 End-to-end | `termos-app` | the real binary in a pseudo-terminal, scripted keystrokes, real temp DB | `expectrl`/`portable-pty` + `vt100` parser | minutes, nightly + pre-release |
+| L1 Unit | `idazmahai-core` | verified types, each constraint, each transition guard and effect, typestate methods, recurrence math | `cargo test` | ms |
+| L2 Property | `idazmahai-core`, `idazmahai-feeds` | invariants over random inputs and random action sequences | `proptest` | < 30 s total |
+| L3 Database | `idazmahai-store` | DDL CHECKs/triggers/indexes match core rules; repositories; lifecycle (L1–L9); change log; migrations | in-memory / temp-file SQLite | < 1 min |
+| L4 Integration | `idazmahai-integrations`, `idazmahai-feeds`, `idazmahai-vault` | HTTP clients against recorded responses, rate limiting, ApiCall logging, feed matching, crypto, auth | `wiremock`, recorded fixtures | < 1 min |
+| L5 Analytics | `idazmahai-analytics` | DuckDB views/macros return exact expected numbers on fixture databases | golden fixtures | < 1 min |
+| L6 UI | `idazmahai-tui` | rendering at the three sizes, key handling, edit sessions, pickers | ratatui `TestBackend`, `insta` snapshots | < 1 min |
+| L7 End-to-end | `idazmahai-app` | the real binary in a pseudo-terminal, scripted keystrokes, real temp DB | `expectrl`/`portable-pty` + `vt100` parser | minutes, nightly + pre-release |
 | L8 Live (manual/opt-in) | — | real provider APIs with real keys | `cargo test --features live -- --ignored` | never in CI |
 
 ## 2. Conventions
@@ -98,7 +98,7 @@ Proptest failure seeds are committed in `proptest-regressions/`.
 - Output is a table (ID, tests, layers) committed as `design/generated/rule-coverage.md` on release builds.
 
 ## 10. L7 — End-to-end scenarios (nightly)
-Run the real binary in a PTY at 106×52 with a temp data dir and FakeClock injected via `TERMOS_FAKE_NOW` (test builds only):
+Run the real binary in a PTY at 106×52 with a temp data dir and FakeClock injected via `IDAZMAHAI_FAKE_NOW` (test builds only):
 1. First run → set password → enable TOTP (code from the test secret) → lock → unlock.
 2. Create a task with tags and due date → start → complete → stats view shows 100% on time.
 3. Trash a task while in progress → restore → trash again → purge (typed confirmation) → analytics no longer counts it.
@@ -114,7 +114,7 @@ Run the real binary in a PTY at 106×52 with a temp data dir and FakeClock injec
 | fmt, clippy (`-D warnings`) | pass | every PR |
 | L1–L6 tests | pass | every PR (Linux + Windows) |
 | Rule coverage (§9) | 100% of rule IDs | every PR |
-| Line coverage `termos-core` | ≥ 90% | every PR (report) / release (gate) |
+| Line coverage `idazmahai-core` | ≥ 90% | every PR (report) / release (gate) |
 | Line coverage other crates | ≥ 75% | release |
 | L7 e2e | pass | nightly, release |
 | `cargo deny` | pass | every PR |
@@ -122,9 +122,9 @@ Run the real binary in a PTY at 106×52 with a temp data dir and FakeClock injec
 
 ## 12. Test data and fixtures layout
 ```
-crates/termos-testkit/src/        builders, FakeClock, seeded ids, RuleContext in-memory impl
+crates/idazmahai-testkit/src/        builders, FakeClock, seeded ids, RuleContext in-memory impl
 fixtures/http/<provider>/…        recorded, sanitised responses
 fixtures/db/vN.sqlite             one fixture DB per schema version (migration tests)
 fixtures/analytics/               deterministic fixture generators + golden values
-crates/termos-tui/src/snapshots/  insta snapshots (reviewed with `cargo insta review`)
+crates/idazmahai-tui/src/snapshots/  insta snapshots (reviewed with `cargo insta review`)
 ```

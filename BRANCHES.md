@@ -8,7 +8,7 @@ The repository has exactly two long-lived branches. Everything else (the old `mo
 | Purpose | The version you use every day | Trying ideas, risky changes, half-finished features |
 | Rule | Always builds, all checks pass | Anything goes; may be broken |
 | CI | Runs on every push (must be green) | Runs on every push (red is fine) |
-| Data folder | The default one (`termos doctor` shows it) | **A separate one**, see below |
+| Data folder | The default one (`idazmahai doctor` shows it) | **A separate one**, see below |
 | Started from | — | The same commit as `main` (2026-12-14) |
 
 ## 1. Use `main` (the stable app)
@@ -16,13 +16,13 @@ The repository has exactly two long-lived branches. Everything else (the old `mo
 ```sh
 git switch main
 git pull
-cargo install --path crates/termos-app --locked   # installs `termos` into ~/.cargo/bin
-termos
+cargo install --path crates/idazmahai-app --locked   # installs `idazmahai` into ~/.cargo/bin
+idazmahai
 ```
 
 Update later with the same `git pull` + `cargo install …` (your data stays where it is;
 database migrations run automatically when the new version opens it). Make a snapshot
-first if you like: `termos backup`.
+first if you like: `idazmahai backup`.
 
 ## 2. Use `experimental` (without touching your real data)
 
@@ -32,12 +32,12 @@ A newer build can migrate the database to a schema that the `main` build can't o
 ```sh
 git switch experimental
 git pull
-cargo run --release -p termos-app -- --data-dir ~/termos-experimental
+cargo run --release -p idazmahai-app -- --data-dir ~/idazmahai-experimental
 ```
 
-Or set it once per shell: `export TERMOS_DATA_DIR=~/termos-experimental` (PowerShell:
-`$env:TERMOS_DATA_DIR="$HOME\termos-experimental"`). Don't `cargo install` from
-experimental unless you mean to replace your daily `termos`.
+Or set it once per shell: `export IDAZMAHAI_DATA_DIR=~/idazmahai-experimental` (PowerShell:
+`$env:IDAZMAHAI_DATA_DIR="$HOME\idazmahai-experimental"`). Don't `cargo install` from
+experimental unless you mean to replace your daily `idazmahai`.
 
 ### Both side by side (recommended)
 
@@ -45,13 +45,13 @@ A git *worktree* gives each branch its own folder, so you never have to switch b
 
 ```sh
 # in your clone (on main)
-git worktree add ../termos-experimental experimental
-cd ../termos-experimental
-cargo run --release -p termos-app -- --data-dir ~/termos-experimental
+git worktree add ../idazmahai-experimental experimental
+cd ../idazmahai-experimental
+cargo run --release -p idazmahai-app -- --data-dir ~/idazmahai-experimental
 ```
 
-`main` stays in the original folder, `experimental` in `../termos-experimental`. Remove the
-second folder later with `git worktree remove ../termos-experimental`.
+`main` stays in the original folder, `experimental` in `../idazmahai-experimental`. Remove the
+second folder later with `git worktree remove ../idazmahai-experimental`.
 
 ## 3. Moving work between them
 
@@ -72,6 +72,6 @@ cargo xtask rule-coverage --strict
 
 ## 4. Feedback and coding agents
 
-- When you test v0 and give feedback, say which branch (and `termos --version`) you used.
+- When you test v0 and give feedback, say which branch (and `idazmahai --version`) you used.
 - Agents (Claude, Codex, …) work on `experimental` or on a short-lived feature branch, and
   only merge into `main` when the checks pass; see [`CLAUDE.md`](CLAUDE.md).
