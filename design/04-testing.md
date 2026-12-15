@@ -88,7 +88,7 @@ Proptest failure seeds are committed in `proptest-regressions/`.
 ## 8. L6 — UI tests
 - **Snapshot tests** with ratatui `TestBackend` + `insta` at **106×52, 170×46, 213×52** and the **100×40 minimum** (and "too small" at 99×39), for every screen in `01-ui.md` §10 in these states: empty, list, details open, editing with each picker type, Changes pane with ✓/⚠/✗, error toast, login, 2FA enrol (QR), trash.
 - Snapshots render to text with a style legend (fg/bg/modifiers) so colour roles are checked too.
-- **Interaction tests** drive the `App` state machine with key sequences (no terminal): e.g. `gt` → `j j` → `e` → select Due date → type `fri 17:00` → `Enter` → Changes shows the diff and T4/T11 checks → `w` → store contains the change and the change log has one `update_due_date` row.
+- **Interaction tests** drive the `App` state machine with key sequences (no terminal): e.g. `g1` → `j j` → `e` → select Due date → type `fri 17:00` → `Enter` → Changes shows the diff and the per-field checks → `w` → store contains the change and the change log has one `update_due_date` row.
 - Keymap tests: every key in `01-ui.md` §5 is bound in the documented context and appears in `?` help; no two bindings collide in one context.
 - Layout tests: breakpoints switch at exactly 140 and 190 columns and 48 rows; rail stays 5 columns at every size; list keeps the selected row visible while editing.
 - Picker tests: date parser inputs from §7 (`+3d`, `mon`, `tomorrow 9`, `12-22`) map to exact values with FakeClock; disallowed dates dimmed.

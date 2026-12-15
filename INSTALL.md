@@ -1,10 +1,10 @@
 # Installing and uninstalling TermOS
 
-> **Status (2026-12-14): v0.** The `termos` program runs: first-run setup, login and
-> recovery, **Tasks, Events, Wikis** and **Account** (profile, modes, trash, password
-> change), plus `termos doctor` and `termos backup`. The other modules have their data model
-> and rules but no screens yet. There are no release packages yet, so you install from source
-> (part 1 builds it, part 2 installs and runs it).
+> **Status (2026-12-15):** every module has screens: Tasks, Events, Money, Career, School,
+> Food, Wikis, Lists, Items, Feeds and Me (account, security, modes, library, trash), plus
+> `termos doctor` and `termos backup`. Feeds can't fetch soccer, F1 or weather data yet (no
+> provider clients); its film lists work offline. There are no release packages yet, so you
+> install from source (part 1 builds it, part 2 installs and runs it).
 
 ## Part 1 — Building from source (works today)
 
@@ -113,15 +113,20 @@ termos --help
 ```
 
 1. Choose a username and a password (8+ characters).
-2. The **24-word recovery key is shown once**. Write it down: if you forget the password,
-   press `Tab` on the login screen and enter it to set a new password. (Recovery codes are
-   the second way back in once two-factor is on; enabling two-factor has no screen in v0.)
+2. The **24-word recovery key is shown once**. Press `y` to copy it, or `s` to save it to a
+   file you choose, and keep it somewhere safe; then `Enter`. If you forget the password,
+   press `Tab` on the login screen and enter the key to set a new password. (With
+   two-factor on, Me → Security, recovery codes are a second way back in.)
 3. Press `?` for keys, `:q` to quit, `L` to lock.
 
-Quick tour: `gt` Tasks, `ge` Events, `gw` Wikis, `ga` Account; `n` new, `e` edit, `Enter`
-details, `]`/`[` sub-views, `/` search, `d` trash (`u` undoes for 30 s). In an edit form:
-`j`/`k` choose a field, `Enter` type a value (dates like `tomorrow 9`, `fri 17:00`, `+2h`,
-`2026-12-22 17:00`), `E` opens `$EDITOR` for long text, `w` saves, `q` discards.
+Quick tour: windows have fixed numbers like tmux: `g1` Tasks, `g2` Events, `g3` Money,
+`g4` Career, `g5` School, `g6` Food, `g7` Wikis, `g8` Lists, `g9` Items, `g0` Feeds, `ga` Me
+(account). Modes hide some windows: `m` switches mode (Work, Study, Personal). `n` new, `e`
+edit, `Enter` details, `]`/`[` sub-views, `/` search, `d` trash (`u` undoes for 30 s). Keys
+are shown as green `[key]` hints at the bottom. In an edit form: `j`/`k` choose a field,
+`Enter` type a value (dates like `tomorrow 9`, `fri 17:00`, `+2h`, `2026-12-22 17:00`, or pick
+in the calendar with the arrow keys), `E` opens `$EDITOR` for long text, `w` saves, `q`
+discards. Each field shows ✓ or ✗ with what is wrong.
 
 Recommended on Linux: keep your home folder on an encrypted disk (LUKS). The app encrypts
 API keys, tokens and passwords itself, but task titles and other records in the database are

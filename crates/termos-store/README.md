@@ -38,7 +38,7 @@ let t = TaskData::get(&mut store.read().await?, id).await?;
 | [`store`](src/store.rs) | `Store` (pools, `open`, `write`, `read`, `start_session`), `WriteTx` (`create`, `save`, `log`, `commit`), change-log diffing, `MIGRATOR` |
 | [`repo`](src/repo.rs) | `Repo` trait (`TABLE`, `insert`, `update`, `get`) and row helpers for the `Meta` columns |
 | [`error`](src/error.rs) | `StoreError`, `StoreResult`, mapping SQLite constraint messages back to rule IDs |
-| [`lifecycle`](src/lifecycle.rs) | `RefMap` (FKs read from the schema), generic `archive`/`unarchive`/`trash`/`restore`/`purge`, `ensure_ref_active` (L4) |
+| [`lifecycle`](src/lifecycle.rs) | `RefMap` (FKs read from the schema), generic `archive`/`unarchive`/`trash`/`restore`/`purge`, `ensure_ref_active` (L4); `WriteTx::load` reads any record inside a transaction |
 | [`primitives`](src/primitives.rs) | `Repo` for Location, Tag, Contact, Resource (uniqueness is in unique indexes) |
 | [`tasks`](src/tasks.rs) | `load_task`, `create_task`, `save_task`, `start_task`, `task_graph`, `task_statuses` (L4, T7, T8, T10, T13) |
 | [`events`](src/events.rs) | `load_event`, `create_event`, `save_event` |
@@ -49,7 +49,7 @@ let t = TaskData::get(&mut store.read().await?, id).await?;
 | [`settings`](src/settings.rs) | `bootstrap` (first run), settings, modes (`activate_mode`, MD1), UI state (not logged) |
 | [`auth`](src/auth.rs) | `load_auth`, `create_auth`, `save_auth`; `AuthConfig` is stored column by column because its secret fields serialise as `<redacted>` |
 | [`recurrence`](src/recurrence.rs) | Series storage and generation: `create_series`, `generate_series`, `generate_all`, `skip_occurrence`, `unskip_occurrence`, `stop_series`, `trash_series`, `edit_future`, `detach_task` |
-| [`queries`](src/queries.rs) | List queries for the UI: `task_ids`/`event_ids` per sub-view, `wiki_ids`, the cross-module `trash_items`, `stats` for `termos doctor` |
+| [`queries`](src/queries.rs) | List queries for the UI: `task_ids`/`event_ids` per sub-view, `wiki_ids`, `live`/`live_ids`/`trashed_ids` for any record type, the cross-module `trash_items`, `stats` for `termos doctor`, and id lists for the feed caches (`match_ids`, `f1_weekend_ids`, `weather_hours`, team/competition/film names) |
 
 Repositories live in the module of their record, as `impl Repo for X`. The cross-record
 operations are methods on `WriteTx` in the same module, so `WriteTx` has methods from every module.

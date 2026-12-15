@@ -4,9 +4,10 @@ A keyboard-driven terminal productivity app for Linux and Windows, written in Ru
 events, finance, career, college, checklists, inventory, recipes, wikis and feeds, with an
 append-only history of every change for analytics.
 
-**Status: v0.** The domain model, the SQLite store and the security layer are complete
-and tested for every module. The `termos` app runs with screens for **Tasks, Events, Wikis
-and Account**; the other modules have their data model and rules but no screens yet. See
+**Status: v0.2.** The domain model, the SQLite store and the security layer are complete
+and tested for every module, and the `termos` app has screens for all of them (windows
+`g1`…`g0`, `ga`). Not built yet: the provider clients that fetch soccer, F1, weather and film
+details, the series (recurrence) editor, and analytics export. See
 [`docs/architecture.md`](docs/architecture.md) §1 for exactly what exists.
 
 ```sh

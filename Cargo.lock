@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "termos-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2879,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "termos-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "email_address",
  "iso_currency",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "termos-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jiff",
  "rust_decimal",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "termos-vault"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "bip39",
@@ -3665,7 +3665,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "yoke"

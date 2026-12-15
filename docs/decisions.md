@@ -184,6 +184,42 @@ free of terminal I/O makes every flow testable with a fake clock and a temp data
 
 ---
 
+## D19. Checks on screen are per field, in plain words (owner feedback, 2026-12-15)
+**Decision.** The Changes pane and the form show, for each field, ✓ or ✗ with a plain
+message; rule IDs (T4, FT2, …) are not shown. Each core violation is attached to a field by
+its `Violation::field`, or by the form's rule → field table; the rest are listed as general
+problems. Rule IDs stay in code, tests and the spec.
+*Why.* The owner found rule IDs noise; what matters is which field to fix and how.
+*Cost.* A form whose rule table misses a rule shows that problem as general instead of on
+its field; `tests/modules.rs` checks the important ones land on the right field.
+
+## D20. Fixed window numbers and short names (owner feedback, 2026-12-15)
+**Decision.** Modules are windows `g1`…`g9`, `g0` (Feeds) and `ga` (Account, named "Me"),
+shown in a 10-column rail with names of at most 6 letters (Money, School, Food, Lists,
+Items, …). Module action keys never reuse global keys; where `design/01-ui.md` had a clash it
+was changed (grade `%`, cooked `c`, offer `$`, rejected `x`). Keys in hints are written
+`[key]` in green.
+*Why.* Letters were hard to remember and two-letter labels hard to read; tmux-style numbers
+are stable and visible.
+
+## D21. Calendar picker built on ratatui's own `Monthly` widget
+**Decision.** Date and date-time fields open a picker drawn with `ratatui::widgets::calendar::Monthly`
+(feature `widget-calendar`), with a small selection layer in `tui/picker.rs`.
+*Why.* The ratatui project's `ratatui-date-input` crate is only a name reservation with no
+code yet; `rat-widget`'s date input brings chrono and its own focus/event framework. The
+built-in widget fits the existing key handling and jiff dates (converted to `time::Date`).
+*Cost.* Swap to `ratatui-date-input` when it ships, if it does more.
+
+## D22. Feeds without provider clients
+**Decision.** Soccer, F1 and weather views read the stored caches and explain that a data
+provider is needed; film lists work offline (an IMDb id or link is enough). Provider clients
+(HTTP, quotas, sync jobs) are a separate milestone with the background worker (D18).
+*Why.* Every cached feed row carries a `SourceRef` to an integration and an API call (core
+§11–12), and tracking-list teams must come from a provider search (TL7), so there is nothing
+honest to type in by hand.
+
+---
+
 ## Answered questions and where the code applies them
 All questions in [`design/QUESTIONS.md`](../design/QUESTIONS.md) are answered (none open):
 

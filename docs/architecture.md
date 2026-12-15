@@ -19,16 +19,15 @@ The API reference is generated from the code comments: `cargo doc --workspace --
 
 ## 1. What exists today
 
-TermOS is a keyboard-driven terminal productivity app. **v0 runs**: the domain, storage and
-security layers are complete, and the `termos` binary has a terminal UI for the first
-modules.
+TermOS is a keyboard-driven terminal productivity app. The domain, storage and security
+layers are complete, and the `termos` binary has a terminal UI for every module.
 
 | Crate | Status | Role |
 |---|---|---|
 | `termos-core` | built | Domain model: verified types, records, typestates, every single-record rule, recurrence maths, analytics reports. No I/O. |
 | `termos-store` | built | SQLite persistence: migrations, repositories, cross-record rules, change log, lifecycle (archive/trash/purge), series generation, list queries for the UI. |
 | `termos-vault` | built | Password/TOTP login, key hierarchy, secret encryption, recovery codes and recovery key. |
-| `termos-app` | **v0** | The `termos` binary: paths and `config.toml`, system clock, input parsing, the account service (P-01), `doctor`/`backup`, and the TUI (`src/tui/`). See its [README](../crates/termos-app/README.md). |
+| `termos-app` | built | The `termos` binary: paths and `config.toml`, system clock, input parsing, the account service (P-01), clipboard/save for secrets (`secure.rs`), `doctor`/`backup`, and the TUI (`src/tui/`: one `View` per sub-view in `modules/`, a generic form engine, calendar and list pickers). See its [README](../crates/termos-app/README.md). |
 | `xtask` | built | Developer tasks (`cargo xtask rule-coverage`). |
 | `termos-analytics`, `termos-integrations`, `termos-feeds`, `termos-testkit` | not split out | DuckDB export, HTTP clients and feed sync need the background worker; the testkit is deferred (D17). |
 
@@ -38,15 +37,18 @@ Auth, Career, College, Recurrence (all targets), Integrations (records and secre
 (records and list rules), Analytics (in-memory reports). `cargo xtask rule-coverage --strict`
 passes: every spec rule has a test.
 
-**In the v0 UI:** first-run setup with the recovery key, login, password reset with the
-recovery key or a recovery code, `:passwd`, auto-lock; Tasks (create, edit, start, wait,
-resume, complete, cancel, review, reopen), Events (create, edit/reschedule, attended,
-cancel, reinstate), Wikis (Markdown notes in `$EDITOR`), Account (profile, modes, trash with
-restore and purge); search, trash undo, relative line numbers, help.
+**In the UI:** every module, per `design/01-ui.md` §10 — Tasks, Events, Money (transactions,
+accounts with balances, budgets, subscriptions, institutes), Career (prospects, applications,
+positions), School (courses, sessions, assignments, requirements), Food (recipes), Wikis, Lists
+(checklists and runs), Items (assets, documents, lent/borrowed), Feeds, and Me (profile,
+security with two-factor and recovery, modes, library of tags/places/contacts/links, trash).
+Common to all: numbered windows (`g1`…`g0`, `ga`), forms with per-field ✓/✗ checks from a dry
+run of the core methods, calendar and list pickers, search, filter, sort, archive toggle,
+trash with undo, history in Details.
 
-**Not in the UI yet:** Finance, Career, College, Nutrition, Checklists, Inventory, Feeds
-screens; Today sub-views, calendar/time pickers, sort and filter menus, archive; tags/locations/dependencies pickers; series editing; two-factor enrolment;
-integrations; DuckDB analytics; logging; themes.
+**Not built yet:** provider clients and sync for Feeds (soccer, F1, weather, film details) and
+the Integrations screen; the series (recurrence) editor; Feeds tracking-list settings;
+DuckDB analytics export; logging; themes; Nerd Font icons.
 
 ### Where the build differs from `design/03-architecture.md`
 

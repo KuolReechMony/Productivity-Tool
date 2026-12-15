@@ -69,7 +69,7 @@ pub struct List {
 pub enum Row {
     /// An option, by index into [`List::opts`].
     Opt(usize),
-    /// "+ create <filter>".
+    /// "+ create `<filter>`".
     Create(String),
 }
 
