@@ -1,5 +1,5 @@
-//! Account (`design/01-ui.md` §10.11): Profile · Security · Modes · Library · Trash.
-//! Library manages the shared records other modules point at: tags, places, contacts, links.
+//! Account (`design/01-ui.md` §10.11): Profile · Security · Modes · Tags · Places · Contacts ·
+//! Links · Trash. Tags, Places, Contacts and Links are the shared records other modules point at.
 
 use termos_core::Id;
 use termos_core::primitives::{Contact, Location, Resource, Tag};
@@ -15,7 +15,16 @@ use crate::tui::screen::*;
 
 /// The Account sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
-    vec![Box::new(Profile), Box::new(Security), Box::new(Modes), Box::new(Library), Box::new(Trash)]
+    vec![
+        Box::new(Profile),
+        Box::new(Security),
+        Box::new(Modes),
+        Box::new(Library(Lib::Tags)),
+        Box::new(Library(Lib::Places)),
+        Box::new(Library(Lib::Contacts)),
+        Box::new(Library(Lib::Links)),
+        Box::new(Trash),
+    ]
 }
 
 fn row(label: &str, value: impl Into<String>) -> Item {
@@ -276,142 +285,182 @@ fn mode_form(cx: &Ctx<'_>, m: Option<Mode>) -> StoreResult<Form> {
 
 // ───────────────────────────── Library ─────────────────────────────
 
-/// Tags, places, contacts and links.
-pub struct Library;
+/// Which shared records a Library sub-view shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lib {
+    /// Tags.
+    Tags,
+    /// Places (locations).
+    Places,
+    /// Contacts.
+    Contacts,
+    /// Links (resources).
+    Links,
+}
+
+/// One Library sub-view: tags, places, contacts or links (shared by every picker).
+pub struct Library(pub Lib);
+
+fn lib_item(id: Id, record: &'static str, name: String, det: String, archived: bool, details: Vec<Detail>) -> Item {
+    Item {
+        id,
+        record,
+        glyph: ("·", Tone::Dim),
+        cells: vec![Cell::text(name.clone()), Cell::text(det).dim()],
+        status: record.to_string(),
+        title: name,
+        details,
+        archived,
+    }
+}
 
 impl View for Library {
     fn name(&self) -> &'static str {
-        "Library"
+        match self.0 {
+            Lib::Tags => "Tags",
+            Lib::Places => "Places",
+            Lib::Contacts => "Contacts",
+            Lib::Links => "Links",
+        }
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("KIND", W::Fixed(8), 0), col("NAME", W::Flex(14), 0), col("DETAILS", W::Flex(14), 60)]
+        let det = match self.0 {
+            Lib::Tags => "",
+            Lib::Places => "ADDRESS",
+            Lib::Contacts => "E-MAIL · PHONE",
+            Lib::Links => "LINK",
+        };
+        vec![col("NAME", W::Flex(14), 0), col(det, W::Flex(14), 50)]
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let mut v = vec![];
-        let it = |id: Id,
-                  record: &'static str,
-                  kind: &str,
-                  name: String,
-                  det: String,
-                  archived: bool,
-                  details: Vec<Detail>| Item {
-            id,
-            record,
-            glyph: ("·", Tone::Dim),
-            cells: vec![Cell::text(kind).dim(), Cell::text(name.clone()), Cell::text(det).dim()],
-            status: kind.to_string(),
-            title: name,
-            details,
-            archived,
-        };
-        for t in all::<Tag>(cx, archived)? {
-            v.push(it(
-                t.meta.id,
-                "Tag",
-                "Tag",
-                format!("#{}", t.name.as_str()),
-                String::new(),
-                t.meta.archived_at.is_some(),
-                vec![Detail::Heading(format!("#{}", t.name.as_str()))],
-            ));
-        }
-        for l in all::<Location>(cx, archived)? {
-            let det = format!(
-                "{}{}",
-                l.address.as_str(),
-                l.unit.as_ref().map(|u| format!(", {}", u.as_str())).unwrap_or_default()
-            );
-            v.push(it(
-                l.meta.id,
-                "Location",
-                "Place",
-                l.name.as_str().into(),
-                det.clone(),
-                l.meta.archived_at.is_some(),
-                vec![Detail::Heading(l.name.as_str().into()), kv("Address", det)],
-            ));
-        }
-        for p in all::<Contact>(cx, archived)? {
-            let det = [p.email.as_ref().map(|e| e.as_str().to_string()), p.phone_no().map(|x| x.as_str().to_string())]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let mut d = vec![Detail::Heading(p.name.as_str().into())];
-            if let Some(e) = &p.email {
-                d.push(kv("E-mail", e.as_str()));
+        match self.0 {
+            Lib::Tags => {
+                for t in all::<Tag>(cx, archived)? {
+                    let name = format!("#{}", t.name.as_str());
+                    v.push(lib_item(
+                        t.meta.id,
+                        "Tag",
+                        name.clone(),
+                        String::new(),
+                        t.meta.archived_at.is_some(),
+                        vec![Detail::Heading(name)],
+                    ));
+                }
             }
-            if let Some(ph) = p.phone_no() {
-                d.push(kv("Phone", ph.as_str()));
+            Lib::Places => {
+                for l in all::<Location>(cx, archived)? {
+                    let det = format!(
+                        "{}{}",
+                        l.address.as_str(),
+                        l.unit.as_ref().map(|u| format!(", {}", u.as_str())).unwrap_or_default()
+                    );
+                    let mut d = vec![Detail::Heading(l.name.as_str().into()), kv("Address", det.clone())];
+                    match &l.coordinates {
+                        Some(c) => d.push(kv("Coordinates", latlon(c))),
+                        None => d.push(Detail::Kv("Coordinates".into(), "none (needed for weather)".into(), Tone::Dim)),
+                    }
+                    v.push(lib_item(
+                        l.meta.id,
+                        "Location",
+                        l.name.as_str().into(),
+                        det,
+                        l.meta.archived_at.is_some(),
+                        d,
+                    ));
+                }
             }
-            if let Some(h) = p.phone_availability() {
-                d.push(kv("Reachable", h.as_str()));
+            Lib::Contacts => {
+                for p in all::<Contact>(cx, archived)? {
+                    let det = [
+                        p.email.as_ref().map(|e| e.as_str().to_string()),
+                        p.phone_no().map(|x| x.as_str().to_string()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let mut d = vec![Detail::Heading(p.name.as_str().into())];
+                    if let Some(e) = &p.email {
+                        d.push(kv("E-mail", e.as_str()));
+                    }
+                    if let Some(ph) = p.phone_no() {
+                        d.push(kv("Phone", ph.as_str()));
+                    }
+                    if let Some(h) = p.phone_availability() {
+                        d.push(kv("Reachable", h.as_str()));
+                    }
+                    v.push(lib_item(
+                        p.meta.id,
+                        "Contact",
+                        p.name.as_str().into(),
+                        det,
+                        p.meta.archived_at.is_some(),
+                        d,
+                    ));
+                }
             }
-            v.push(it(p.meta.id, "Contact", "Contact", p.name.as_str().into(), det, p.meta.archived_at.is_some(), d));
+            Lib::Links => {
+                for r in all::<Resource>(cx, archived)? {
+                    let mut d = vec![Detail::Heading(r.title.as_str().into()), kv("Link", r.link.to_string())];
+                    if let Some(e) = r.expiry {
+                        d.push(Detail::Kv(
+                            "Expires".into(),
+                            e.to_string(),
+                            if r.is_expired(cx.clock) { Tone::Error } else { Tone::Fg },
+                        ));
+                    }
+                    v.push(lib_item(
+                        r.meta.id,
+                        "Resource",
+                        r.title.as_str().into(),
+                        r.link.to_string(),
+                        r.meta.archived_at.is_some(),
+                        d,
+                    ));
+                }
+            }
         }
-        for r in all::<Resource>(cx, archived)? {
-            let mut d = vec![Detail::Heading(r.title.as_str().into()), kv("Link", r.link.to_string())];
-            if let Some(e) = r.expiry {
-                d.push(Detail::Kv(
-                    "Expires".into(),
-                    e.to_string(),
-                    if r.is_expired(cx.clock) { Tone::Error } else { Tone::Fg },
-                ));
-            }
-            v.push(it(
-                r.meta.id,
-                "Resource",
-                "Link",
-                r.title.as_str().into(),
-                r.link.to_string(),
-                r.meta.archived_at.is_some(),
-                d,
-            ));
-        }
+        v.sort_by_key(|i| i.title.to_lowercase());
         Ok(v)
     }
     fn empty(&self) -> &'static str {
-        "[n] new tag, place, contact or link"
-    }
-    fn new_form(&self, _cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
-        Ok(None)
-    }
-    fn act(&self, _cx: &Ctx<'_>, key: char, _it: Option<&Item>) -> Act {
-        if key == 'n' {
-            let opts = vec![
-                Opt::new("Tag", "Tag"),
-                Opt::new("Location", "Place"),
-                Opt::new("Contact", "Contact"),
-                Opt::new("Resource", "Link"),
-            ];
-            return Act::Ask(Ask::new("new", Kind::Choice, "new").opts(opts));
-        }
-        Act::Unhandled
-    }
-    fn answer(&self, cx: &Ctx<'_>, tag: &'static str, _it: Option<&Item>, text: &str) -> Act {
-        if tag != "new" {
-            return Act::Unhandled;
-        }
-        let r = match text {
-            "Tag" => tag_form(cx, None),
-            "Location" => location_form(cx, None),
-            "Contact" => contact_form(cx, None),
-            "Resource" => resource_form(cx, None),
-            _ => return Act::Err("pick a kind".into()),
-        };
-        match r {
-            Ok(f) => Act::Form(Box::new(f)),
-            Err(e) => Act::Err(store_msg(&e)),
+        match self.0 {
+            Lib::Tags => "no tags yet: [n] new tag (or create them from any Tags field)",
+            Lib::Places => "no places yet: [n] new place",
+            Lib::Contacts => "no contacts yet: [n] new contact",
+            Lib::Links => "no links yet: [n] new link",
         }
     }
-    fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
-        Ok(Some(match it.record {
-            "Tag" => tag_form(cx, get(cx, it.id)?)?,
-            "Location" => location_form(cx, get(cx, it.id)?)?,
-            "Contact" => contact_form(cx, get(cx, it.id)?)?,
-            _ => resource_form(cx, get(cx, it.id)?)?,
+    fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
+        Ok(Some(match self.0 {
+            Lib::Tags => tag_form(cx, None)?,
+            Lib::Places => location_form(cx, None)?,
+            Lib::Contacts => contact_form(cx, None)?,
+            Lib::Links => resource_form(cx, None)?,
         }))
     }
+    fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
+        Ok(Some(match self.0 {
+            Lib::Tags => tag_form(cx, get(cx, it.id)?)?,
+            Lib::Places => location_form(cx, get(cx, it.id)?)?,
+            Lib::Contacts => contact_form(cx, get(cx, it.id)?)?,
+            Lib::Links => resource_form(cx, get(cx, it.id)?)?,
+        }))
+    }
+}
+
+/// `52.52, 13.405`.
+pub fn latlon(c: &termos_core::primitives::LatLon) -> String {
+    format!("{}, {}", c.lat().normalize(), c.lon().normalize())
+}
+
+/// Reads `lat, lon` in degrees (`52.52, 13.405` or `52.52 13.405`).
+pub fn parse_latlon(s: &str) -> Result<termos_core::primitives::LatLon, String> {
+    let parts: Vec<&str> = s.split([',', ' ']).filter(|p| !p.is_empty()).collect();
+    let [lat, lon] = parts[..] else { return Err("expected latitude, longitude (e.g. 52.52, 13.405)".into()) };
+    let num = |x: &str| x.parse::<rust_decimal::Decimal>().map_err(|_| format!("not a number: {x}"));
+    termos_core::primitives::LatLon::new(num(lat)?, num(lon)?).map_err(|e| crate::tui::form::plain(&e))
 }
 
 macro_rules! simple_save {
@@ -469,14 +518,16 @@ fn location_form(cx: &Ctx<'_>, l: Option<Location>) -> StoreResult<Form> {
     )
     .field(Field::new("Name", Kind::Text).req().saved(g(|l| Some(l.name.as_str().into()))))
     .field(Field::new("Address", Kind::Text).req().saved(g(|l| Some(l.address.as_str().into()))))
-    .field(Field::new("Unit", Kind::Text).saved(g(|l| l.unit.as_ref().map(|u| u.as_str().into()))));
+    .field(Field::new("Unit", Kind::Text).saved(g(|l| l.unit.as_ref().map(|u| u.as_str().into()))))
+    .field(Field::new("Coordinates", Kind::Text).saved(g(|l| l.coordinates.as_ref().map(latlon))));
     Ok(f.rules(&[("LO1", 1)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (name, addr, unit) = (v.text(0), v.text(1), v.text(2));
+        let coords = v.raw(3).and_then(|s| parse_latlon(s).map_err(|e| v.problem(Some(3), e)).ok());
         v.stop()?;
         let (name, addr) = (name?, addr?);
         let after = match &l {
-            None => v.ok(None, Location::try_new(c, name, addr, unit, None))?,
+            None => v.ok(None, Location::try_new(c, name, addr, unit, coords))?,
             Some(l) => {
                 let mut x = l.clone();
                 if v.changed(0) {
@@ -484,6 +535,9 @@ fn location_form(cx: &Ctx<'_>, l: Option<Location>) -> StoreResult<Form> {
                 }
                 if v.changed(1) || v.changed(2) {
                     x = v.at(1, x.set_address(c, addr, unit))?;
+                }
+                if v.changed(3) {
+                    x = v.at(3, x.set_coordinates(c, coords))?;
                 }
                 x
             }

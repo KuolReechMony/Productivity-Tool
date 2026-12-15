@@ -705,6 +705,17 @@ fn draw_list_picker(f: &mut Frame, l: &List, r: Rect) {
 }
 
 fn draw_cmd(f: &mut Frame, app: &App, r: Rect) {
+    if let Some(c) = &app.confirm {
+        let line = Line::from(vec![
+            Span::styled(format!("{} ", c.question), fg(WARN).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("[{}]", c.key), fg(KEY).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" again to {} · ", c.yes), fg(FG)),
+            Span::styled("[Esc]", fg(KEY).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {}", c.no), fg(FG)),
+        ]);
+        f.render_widget(Paragraph::new(line), r);
+        return;
+    }
     let line = match &app.prompt {
         Some(p) => match p.purpose {
             Purpose::Command => {
@@ -728,6 +739,7 @@ fn draw_cmd(f: &mut Frame, app: &App, r: Rect) {
 
 fn draw_status(f: &mut Frame, app: &App, r: Rect, full: Rect) {
     let (badge, color) = match app.prompt.as_ref().map(|p| &p.purpose) {
+        _ if app.confirm.is_some() => ("CONFIRM", ERROR),
         Some(Purpose::Command) => ("COMMAND", WARN),
         Some(Purpose::Search) => ("SEARCH", WARN),
         Some(_) => ("INSERT", WARN),

@@ -86,6 +86,29 @@ pub enum LoginMethod {
     RecoveryCode,
 }
 
+/// A destructive action waiting for confirmation: pressing [`Confirm::key`] again runs it,
+/// `Esc` or any other key cancels (`design/01-ui.md` §5.4).
+#[derive(Debug, Clone)]
+pub struct Confirm {
+    /// The key that confirms (the same key that asked).
+    pub key: char,
+    /// What is about to happen.
+    pub question: String,
+    /// The confirming verb (`discard`).
+    pub yes: &'static str,
+    /// What `Esc` does (`keep editing`).
+    pub no: &'static str,
+    action: ConfirmAction,
+}
+
+#[derive(Debug, Clone)]
+enum ConfirmAction {
+    /// Drop the open form; `true` = then quit.
+    Discard(bool),
+    /// Purge a trashed record: `(record, id, title)`.
+    Purge(&'static str, Id, String),
+}
+
 /// What the command line is collecting.
 #[derive(Debug)]
 pub enum Purpose {
@@ -135,10 +158,6 @@ pub enum Purpose {
     Field,
     /// A view's question (`tag`, the row it was asked about).
     Ask(&'static str, Option<Id>),
-    /// Typed confirmation for purge.
-    Purge(&'static str, Id, String),
-    /// `y`/`n` before discarding unsaved changes; `true` = then quit.
-    Discard(bool),
     /// `o`: sort column.
     Sort,
     /// `f`: status filter.
@@ -202,6 +221,8 @@ pub struct App {
     pub username: String,
     /// The command line, when collecting input.
     pub prompt: Option<Prompt>,
+    /// An action waiting for its key to be pressed a second time.
+    pub confirm: Option<Confirm>,
     /// Every module in rail order.
     pub modules: Vec<ModuleDef>,
     /// Index of the current module.
@@ -262,6 +283,7 @@ impl App {
             needs_code: false,
             username: String::new(),
             prompt: None,
+            confirm: None,
             modules,
             cur: 0,
             subs,
@@ -545,6 +567,14 @@ impl App {
         }
         if self.prompt.is_some() {
             return self.prompt_key(k);
+        }
+        if let Some(c) = self.confirm.take() {
+            // The same key again confirms; Esc (or any other key) cancels.
+            if k.code == KeyCode::Char(c.key) && !ctrl {
+                return self.run_confirm(c.action);
+            }
+            self.toast(format!("{}: nothing changed", c.no), false);
+            return Effect::None;
         }
         match &self.screen {
             Screen::Secret(kind, s) => {
@@ -900,9 +930,37 @@ impl App {
         }
     }
 
+    fn run_confirm(&mut self, a: ConfirmAction) -> Effect {
+        match a {
+            ConfirmAction::Discard(then_quit) => {
+                self.form = None;
+                if then_quit {
+                    return Effect::Quit;
+                }
+                self.toast("changes discarded", false);
+            }
+            ConfirmAction::Purge(rec, id, title) => {
+                match self.db.write(async |tx| records::apply(tx, Op::Purge, rec, id).await) {
+                    Ok(()) => {
+                        self.toast(format!("deleted \"{title}\" forever"), false);
+                        self.reload();
+                    }
+                    Err(e) => self.toast(store_msg(&e), true),
+                }
+            }
+        }
+        Effect::None
+    }
+
     fn quit_form(&mut self, then_quit: bool) {
         if self.form.as_ref().is_some_and(Form::dirty) {
-            self.ask("discard unsaved changes? (y/n)", false, Purpose::Discard(then_quit));
+            self.confirm = Some(Confirm {
+                key: 'q',
+                question: "unsaved changes:".into(),
+                yes: "discard",
+                no: "keep editing",
+                action: ConfirmAction::Discard(then_quit),
+            });
         } else {
             self.form = None;
         }
@@ -1278,27 +1336,6 @@ impl App {
                 let a = self.view().answer(&self.cx(), tag, it.as_ref(), &text);
                 return self.apply(a, id);
             }
-            Purpose::Purge(rec, id, title) => {
-                if text.trim() != title {
-                    self.toast("the title didn't match: nothing deleted", true);
-                } else {
-                    match self.db.write(async |tx| records::apply(tx, Op::Purge, rec, id).await) {
-                        Ok(()) => {
-                            self.toast(format!("deleted \"{title}\" forever"), false);
-                            self.reload();
-                        }
-                        Err(e) => self.toast(store_msg(&e), true),
-                    }
-                }
-            }
-            Purpose::Discard(then_quit) => {
-                if text.trim().eq_ignore_ascii_case("y") {
-                    self.form = None;
-                    if then_quit {
-                        return Effect::Quit;
-                    }
-                }
-            }
             Purpose::Sort => {
                 if let Ok(i) = text.parse::<usize>() {
                     self.sort = Some((i, true));
@@ -1454,8 +1491,13 @@ impl App {
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
             AppCmd::ActivateMode(id) => self.activate_mode(id),
             AppCmd::Purge(rec, id, title) => {
-                let label = format!("delete \"{title}\" forever? type its title");
-                self.ask(&label, false, Purpose::Purge(rec, id, title));
+                self.confirm = Some(Confirm {
+                    key: 'D',
+                    question: format!("delete \"{title}\" forever?"),
+                    yes: "delete",
+                    no: "cancel",
+                    action: ConfirmAction::Purge(rec, id, title),
+                });
             }
         }
     }

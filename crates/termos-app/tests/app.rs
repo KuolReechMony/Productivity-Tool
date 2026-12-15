@@ -360,11 +360,15 @@ fn trash_undo_restore_and_purge() {
     assert_eq!(t.app.view().name(), "Trash");
     assert_eq!(t.app.rows.len(), 1);
     key(&mut t, KeyCode::Char('D'));
-    line(&mut t, "wrong");
-    assert_eq!(t.app.rows.len(), 1, "typed confirmation must match");
+    assert!(t.app.confirm.is_some(), "asks before deleting");
+    key(&mut t, KeyCode::Esc);
+    assert_eq!(t.app.rows.len(), 1, "Esc cancels");
     key(&mut t, KeyCode::Char('D'));
-    line(&mut t, "Throwaway");
-    assert_eq!(t.app.rows.len(), 0);
+    key(&mut t, KeyCode::Char('x'));
+    assert_eq!(t.app.rows.len(), 1, "any other key cancels too");
+    key(&mut t, KeyCode::Char('D'));
+    key(&mut t, KeyCode::Char('D'));
+    assert_eq!(t.app.rows.len(), 0, "the same key twice deletes");
     assert!(t.app.db().tasks(TaskView::All).unwrap().is_empty());
 }
 
@@ -438,9 +442,19 @@ fn quit_asks_when_there_are_unsaved_changes() {
     key(&mut t, KeyCode::Char('n'));
     key(&mut t, KeyCode::Enter);
     line(&mut t, "Unsaved");
+    key(&mut t, KeyCode::Char('q'));
+    assert!(t.app.confirm.is_some());
+    key(&mut t, KeyCode::Esc);
+    assert!(t.app.form.is_some(), "Esc keeps editing");
+    key(&mut t, KeyCode::Char('q'));
+    key(&mut t, KeyCode::Char('q'));
+    assert!(t.app.form.is_none(), "q twice discards");
+    key(&mut t, KeyCode::Char('n'));
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "Unsaved again");
     key(&mut t, KeyCode::Char(':'));
-    assert_eq!(line(&mut t, "q"), Effect::None);
-    assert_eq!(line(&mut t, "y"), Effect::Quit);
+    assert_eq!(line(&mut t, "q"), Effect::None, ":q asks first");
+    assert_eq!(key(&mut t, KeyCode::Char('q')), Effect::Quit);
 }
 
 #[test]
@@ -448,12 +462,10 @@ fn library_records_are_shared_by_pickers() {
     let mut t = fresh();
     setup(&mut t);
     go(&mut t, 'a');
-    while t.app.view().name() != "Library" {
+    while t.app.view().name() != "Places" {
         key(&mut t, KeyCode::Char(']'));
     }
     key(&mut t, KeyCode::Char('n'));
-    typ(&mut t, "place");
-    key(&mut t, KeyCode::Enter);
     key(&mut t, KeyCode::Enter);
     line(&mut t, "Post office");
     edit_field(&mut t, 1);
@@ -530,8 +542,8 @@ fn every_screen_renders_at_many_sizes() {
             key(&mut t, KeyCode::Esc);
             if t.app.form.is_some() {
                 key(&mut t, KeyCode::Char('q'));
-                if t.app.prompt.is_some() {
-                    line(&mut t, "y");
+                if t.app.confirm.is_some() {
+                    key(&mut t, KeyCode::Char('q'));
                 }
             }
             key(&mut t, KeyCode::Char(']'));
