@@ -62,9 +62,15 @@ const OMDB_TITLE: &str = r#"{"Title": "The Matrix", "Year": "1999", "Runtime": "
   "imdbRating": "8.7", "imdbID": "tt0133093", "Response": "True"}"#;
 
 fn fresh() -> T {
+    fresh_with(|_| ())
+}
+
+/// Like [`fresh`], with `prep` run on the database before the app opens it.
+fn fresh_with(prep: impl FnOnce(&Db)) -> T {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FakeClock::at("2026-12-14T10:00:00", "UTC"));
     let db = Db::open(&dir.path().join("idazmahai.db"), clock as Arc<dyn Clock>).unwrap();
+    prep(&db);
     let mut app = App::new(db, Vault::with_params(KdfParams::INSECURE_FOR_TESTS), LineNumbers::Relative).unwrap();
     let http = Recorded::new()
         .route("/v1/leagues", 200, LEAGUES)
@@ -135,8 +141,8 @@ fn api_keys_are_sent_but_never_stored_in_clear() {
     let mut t = fresh();
     go(&mut t, 'a');
     sub(&mut t, "Integrations");
-    assert_eq!(t.app.rows.len(), 3);
-    set_key(&mut t, "BigBallsData", "bbs_live_0123456789abcdef");
+    assert_eq!(t.app.rows.len(), 4, "soccer and F1 keys are separate");
+    set_key(&mut t, "BigBallsData Soccer", "bbs_live_0123456789abcdef");
     ok(&t);
     assert!(t.app.toast.as_ref().unwrap().0.contains("works"), "{:?}", t.app.toast);
     let seen = t.http.seen.lock().unwrap().clone();
@@ -155,13 +161,15 @@ fn api_keys_are_sent_but_never_stored_in_clear() {
         })
         .unwrap();
     assert_eq!(leaked, 0, "the key must not appear in the change log or call log");
-    assert_eq!(t.app.rows.iter().find(|r| r.title == "BigBallsData").unwrap().status, "on");
+    assert_eq!(t.app.rows.iter().find(|r| r.title == "BigBallsData Soccer").unwrap().status, "on");
+    assert_eq!(t.app.rows.iter().find(|r| r.title == "BigBallsData F1").unwrap().status, "needs a key");
 }
 
 #[test]
 fn follow_teams_sync_and_see_matches_and_f1() {
     let mut t = fresh();
-    set_key(&mut t, "BigBallsData", "bbs_key_1234");
+    set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
+    set_key(&mut t, "BigBallsData F1", "bbs_f1_5678");
     go(&mut t, '0');
     sub(&mut t, "Following");
     key(&mut t, KeyCode::Char('n'));
@@ -250,4 +258,79 @@ fn sync_without_keys_reports_what_is_missing() {
         "{:?}",
         t.app.messages
     );
+}
+
+/// Each BigBallsData key is scoped to one sport: soccer calls carry the soccer key, F1 calls
+/// the F1 key, and with only a soccer key the F1 calendar asks for its own key.
+#[test]
+fn soccer_and_f1_use_their_own_keys() {
+    let mut t = fresh();
+    set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
+    go(&mut t, '0');
+    key(&mut t, KeyCode::Char('r'));
+    assert!(
+        t.app.messages.iter().any(|m| m.contains("f1.calendar") && m.contains("BigBallsData F1")),
+        "{:?}",
+        t.app.messages
+    );
+    sub(&mut t, "F1");
+    assert!(t.app.rows.is_empty());
+    assert!(t.app.view().empty().contains("F1 key"));
+    set_key(&mut t, "BigBallsData F1", "bbs_f1_5678");
+    go(&mut t, '0');
+    key(&mut t, KeyCode::Char('r'));
+    let seen = t.http.seen.lock().unwrap().clone();
+    let key_of =
+        |(_, h): &(String, Vec<(String, String)>)| h.iter().find(|(k, _)| k == "x-api-key").map(|(_, v)| v.clone());
+    for call in seen.iter().filter(|(u, _)| u.contains("bigballsdata")) {
+        let want = if call.0.contains("sport=formula1") { "bbs_f1_5678" } else { "bbs_soccer_1234" };
+        assert_eq!(key_of(call).as_deref(), Some(want), "{}", call.0);
+    }
+    assert!(seen.iter().any(|(u, _)| u.contains("sport=formula1")));
+    sub(&mut t, "F1");
+    assert_eq!(t.app.rows.len(), 1);
+}
+
+/// An install from before the split had one `BigBallsData` integration and an `f1.schedule`
+/// job on it: it becomes the soccer integration and the F1 job moves to the new one.
+#[test]
+fn an_old_single_bigballsdata_integration_becomes_the_soccer_one() {
+    use idazmahai_core::integrations::{AuthScheme, FetchJob, Integration, JobTrigger, Provider};
+    use idazmahai_core::settings::Module;
+    use idazmahai_core::types::NonEmptyString;
+    let n = |s: &str| NonEmptyString::parse(s).unwrap();
+    let mut t = fresh_with(|db| {
+        let c = db.clock();
+        let i = Integration::try_new(
+            c,
+            Provider::BigBallsData,
+            n("BigBallsData"),
+            url::Url::parse("https://api.bigballsdata.com").unwrap(),
+            AuthScheme::ApiKeyHeader { header: n("x-api-key") },
+        )
+        .unwrap();
+        let daily = JobTrigger::Daily { at: idazmahai_core::time::Time::constant(6, 0, 0, 0) };
+        let j = FetchJob::try_new(c, n("f1.schedule"), &i, Module::Feeds, daily).unwrap();
+        db.write(async |tx| {
+            tx.create_integration(&i).await?;
+            tx.create_fetch_job(&j).await
+        })
+        .unwrap();
+    });
+    go(&mut t, 'a');
+    sub(&mut t, "Integrations");
+    let names: Vec<&str> = t.app.rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(names, ["BigBallsData F1", "BigBallsData Soccer", "OMDb", "Open-Meteo"]);
+    let jobs: Vec<(String, bool)> = t
+        .app
+        .db()
+        .read(async |c| {
+            Ok(sqlx::query_as(
+                "SELECT name, archived_at IS NOT NULL FROM fetch_jobs WHERE name LIKE 'f1.%' ORDER BY name",
+            )
+            .fetch_all(c)
+            .await?)
+        })
+        .unwrap();
+    assert_eq!(jobs, [("f1.calendar".to_string(), false), ("f1.schedule".to_string(), true)]);
 }

@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use idazmahai_core::Id;
-use idazmahai_core::integrations::{ApiCall, AuthScheme, CredentialData, Integration};
+use idazmahai_core::integrations::{ApiCall, AuthScheme, CredentialData, Integration, Provider};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_store::integrations::default_credential;
 use idazmahai_store::queries::live;
@@ -15,6 +15,102 @@ use serde_json::Value;
 
 use super::http::Http;
 use crate::data::Db;
+
+/// One integration the app sets up, i.e. one key. BigBallsData keys are scoped to a single
+/// sport, so soccer and F1 are two integrations of the same provider (decision D27); every
+/// call and job names the source it needs, and the integration is found by its name (**IG1**).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// BigBallsData with a football key.
+    Soccer,
+    /// BigBallsData with a Formula 1 key.
+    F1,
+    /// Open-Meteo (no key).
+    Weather,
+    /// OMDb (the core's `ImdbUnofficial`).
+    Films,
+}
+
+impl Source {
+    /// Every source, in the order they are set up.
+    pub const ALL: [Source; 4] = [Source::Soccer, Source::F1, Source::Weather, Source::Films];
+
+    /// The provider behind it.
+    pub fn provider(self) -> Provider {
+        match self {
+            Source::Soccer | Source::F1 => Provider::BigBallsData,
+            Source::Weather => Provider::OpenMeteo,
+            Source::Films => Provider::ImdbUnofficial,
+        }
+    }
+
+    /// The integration's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Soccer => "BigBallsData Soccer",
+            Source::F1 => "BigBallsData F1",
+            Source::Weather => "Open-Meteo",
+            Source::Films => "OMDb",
+        }
+    }
+
+    /// The API's base URL.
+    pub fn base_url(self) -> &'static str {
+        match self {
+            Source::Soccer | Source::F1 => "https://api.bigballsdata.com",
+            Source::Weather => "https://api.open-meteo.com",
+            Source::Films => "https://www.omdbapi.com",
+        }
+    }
+
+    /// How the key is sent.
+    pub fn auth(self) -> AuthScheme {
+        let nes = |s: &str| NonEmptyString::parse(s).expect("literal");
+        match self {
+            Source::Soccer | Source::F1 => AuthScheme::ApiKeyHeader { header: nes("x-api-key") },
+            Source::Weather => AuthScheme::None,
+            Source::Films => AuthScheme::ApiKeyQuery { param: nes("apikey") },
+        }
+    }
+
+    /// What it feeds, for the Integrations list.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Source::Soccer => "soccer",
+            Source::F1 => "F1",
+            Source::Weather => "weather",
+            Source::Films => "film details and search",
+        }
+    }
+
+    /// Where to get a key.
+    pub fn key_help(self) -> &'static str {
+        match self {
+            Source::Soccer => "a BigBallsData key for football (sport: soccer), starts with bbs_",
+            Source::F1 => "a BigBallsData key for Formula 1 (sport: F1), starts with bbs_",
+            Source::Weather => "no key needed",
+            Source::Films => "get a free key at omdbapi.com/apikey.aspx",
+        }
+    }
+
+    /// One cheap call that the key must allow: path and query.
+    pub fn probe(self) -> (&'static str, Vec<(&'static str, String)>) {
+        match self {
+            Source::Soccer => ("/v1/leagues", vec![("sport", "football".into())]),
+            Source::F1 => ("/v1/matches", vec![("sport", "formula1".into()), ("limit", "1".into())]),
+            Source::Weather => (
+                "/v1/forecast",
+                vec![("latitude", "52.52".into()), ("longitude", "13.41".into()), ("current", "temperature_2m".into())],
+            ),
+            Source::Films => ("/", vec![("i", "tt0111161".into())]),
+        }
+    }
+
+    /// The source an integration was set up for (by name).
+    pub fn of(i: &Integration) -> Option<Source> {
+        Source::ALL.into_iter().find(|s| i.name.as_str().eq_ignore_ascii_case(s.name()))
+    }
+}
 
 /// What a call needs besides the database: the transport and the key that opens credentials.
 pub struct Net {
@@ -44,25 +140,25 @@ pub struct Fetched {
     pub integration: Integration,
 }
 
-/// The integration of `provider` (by its stored provider name, e.g. `BigBallsData`).
-pub fn integration(db: &Db, provider: idazmahai_core::integrations::Provider) -> Result<Option<Integration>, String> {
+/// The integration set up for `source`.
+pub fn integration(db: &Db, source: Source) -> Result<Option<Integration>, String> {
     let all = db.read(async |c| live::<Integration>(c, false).await).map_err(|e| e.to_string())?;
-    Ok(all.into_iter().find(|i| i.provider == provider))
+    Ok(all.into_iter().find(|i| Source::of(i) == Some(source)))
 }
 
-/// GETs `path` (with `query` pairs) from the integration of `provider` for `job`. `endpoint`
+/// GETs `path` (with `query` pairs) from the integration of `source` for `job`. `endpoint`
 /// is the path template that goes into the call log (`/v1/teams/{id}/matches`).
 pub fn get_json(
     db: &Db,
     net: &Net,
-    provider: idazmahai_core::integrations::Provider,
+    source: Source,
     job: &str,
     endpoint: &str,
     path: &str,
     query: &[(&str, String)],
 ) -> Result<Fetched, String> {
     let clock = db.clock();
-    let integ = integration(db, provider)?.ok_or_else(|| format!("{} is not set up", provider.as_str()))?;
+    let integ = integration(db, source)?.ok_or_else(|| format!("{} is not set up", source.name()))?;
     let cred: Option<CredentialData> = if integ.auth == AuthScheme::None {
         None
     } else {

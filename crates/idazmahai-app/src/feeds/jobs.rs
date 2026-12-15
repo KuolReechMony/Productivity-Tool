@@ -7,7 +7,7 @@ use idazmahai_core::feeds::{
     CompetitionCandidate, CompetitionKind, F1Weekend, Match, MatchRule, MatchView, Team, TeamCandidate, TeamKind,
     TrackingList, TrackingListKind, detect_spells, tracked_by,
 };
-use idazmahai_core::integrations::{AuthScheme, FetchJob, Integration, JobTrigger, Provider, SourceRef};
+use idazmahai_core::integrations::{AuthScheme, FetchJob, Integration, JobTrigger, SourceRef};
 use idazmahai_core::primitives::Location;
 use idazmahai_core::settings::Module;
 use idazmahai_core::time::{SpanVal, Time};
@@ -19,7 +19,7 @@ use idazmahai_store::feeds::{
 use idazmahai_store::queries::live;
 
 use super::bbs;
-use super::call::{Net, get_json, integration};
+use super::call::{Net, Source, get_json, integration};
 use super::omdb;
 use super::openmeteo;
 use crate::data::Db;
@@ -32,44 +32,51 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// The integrations the app uses: provider, name, base URL, auth.
-pub fn providers() -> Vec<(Provider, &'static str, &'static str, AuthScheme)> {
-    vec![
-        (
-            Provider::BigBallsData,
-            "BigBallsData",
-            "https://api.bigballsdata.com",
-            AuthScheme::ApiKeyHeader { header: nes("x-api-key") },
-        ),
-        (Provider::OpenMeteo, "Open-Meteo", "https://api.open-meteo.com", AuthScheme::None),
-        (Provider::ImdbUnofficial, "OMDb", "https://www.omdbapi.com", AuthScheme::ApiKeyQuery { param: nes("apikey") }),
-    ]
-}
-
-/// The jobs: name, provider, trigger.
-pub fn job_specs() -> Vec<(&'static str, Provider, JobTrigger)> {
+/// The jobs: name, source, trigger. (`f1.schedule` ran on the single BigBallsData integration
+/// before keys were split per sport; it is archived by [`seed`] and `f1.calendar` replaces it.)
+pub fn job_specs() -> Vec<(&'static str, Source, JobTrigger)> {
     let every = |h: i64, m: i64| JobTrigger::Every { every: SpanVal(jiff::Span::new().hours(h).minutes(m)) };
     vec![
-        ("soccer.fixtures", Provider::BigBallsData, every(6, 0)),
-        ("soccer.live", Provider::BigBallsData, every(0, 5)),
-        ("f1.schedule", Provider::BigBallsData, JobTrigger::Daily { at: Time::constant(6, 0, 0, 0) }),
-        ("weather.hourly", Provider::OpenMeteo, every(1, 0)),
-        ("weather.nowcast", Provider::OpenMeteo, every(0, 15)),
-        ("films.details", Provider::ImdbUnofficial, every(6, 0)),
+        ("soccer.fixtures", Source::Soccer, every(6, 0)),
+        ("soccer.live", Source::Soccer, every(0, 5)),
+        ("f1.calendar", Source::F1, JobTrigger::Daily { at: Time::constant(6, 0, 0, 0) }),
+        ("weather.hourly", Source::Weather, every(1, 0)),
+        ("weather.nowcast", Source::Weather, every(0, 15)),
+        ("films.details", Source::Films, every(6, 0)),
     ]
 }
 
-/// Creates whatever is missing: the three integrations (Open-Meteo enabled, it needs no key),
-/// one tracking list of each kind (**TL1**), and the jobs. Safe to run at every start.
+/// Name of the single BigBallsData integration from before keys were split per sport.
+const LEGACY_BBS: &str = "BigBallsData";
+
+/// Creates whatever is missing: one integration per [`Source`] (Open-Meteo enabled, it needs
+/// no key), one tracking list of each kind (**TL1**), and the jobs. Safe to run at every start.
+///
+/// An install from before the split has one integration called `BigBallsData`; it becomes
+/// `BigBallsData Soccer` (its key, if any, stays with it: test it in Me → Integrations), and
+/// its F1 job is archived so the new `f1.calendar` job runs on `BigBallsData F1`.
 pub fn seed(db: &Db) -> Result<(), String> {
     let c = db.clock();
     let existing = db.read(async |x| live::<Integration>(x, true).await).map_err(err)?;
-    for (p, name, base, auth) in providers() {
-        if existing.iter().any(|i| i.provider == p) {
+    let has = |n: &str| existing.iter().any(|i| i.name.as_str().eq_ignore_ascii_case(n));
+    if let Some(old) = existing.iter().find(|i| i.name.as_str() == LEGACY_BBS)
+        && !has(Source::Soccer.name())
+    {
+        let after = old
+            .clone()
+            .try_update(c, nes(Source::Soccer.name()), old.base_url.clone(), old.quota.clone(), old.notes.clone())
+            .map_err(|e| crate::tui::form::plain(&e))?;
+        db.write(async |tx| tx.save_integration("rename", old, &after).await).map_err(err)?;
+    }
+    let existing = db.read(async |x| live::<Integration>(x, true).await).map_err(err)?;
+    for src in Source::ALL {
+        if existing.iter().any(|i| Source::of(i) == Some(src)) {
             continue;
         }
-        let url = url::Url::parse(base).map_err(err)?;
-        let i = Integration::try_new(c, p, nes(name), url, auth.clone()).map_err(|e| crate::tui::form::plain(&e))?;
+        let auth = src.auth();
+        let url = url::Url::parse(src.base_url()).map_err(err)?;
+        let i = Integration::try_new(c, src.provider(), nes(src.name()), url, auth.clone())
+            .map_err(|e| crate::tui::form::plain(&e))?;
         let id = i.meta.id;
         db.write(async |tx| {
             tx.create_integration(&i).await?;
@@ -89,11 +96,15 @@ pub fn seed(db: &Db) -> Result<(), String> {
     }
     let integs = db.read(async |x| live::<Integration>(x, false).await).map_err(err)?;
     let jobs = db.read(async |x| live::<FetchJob>(x, true).await).map_err(err)?;
-    for (name, p, trigger) in job_specs() {
+    if let Some(old) = jobs.iter().find(|j| j.name.as_str() == "f1.schedule" && j.meta.archived_at.is_none()) {
+        let id = old.meta.id;
+        db.write(async |tx| tx.archive::<FetchJob>(id).await.map(|_| ())).map_err(err)?;
+    }
+    for (name, src, trigger) in job_specs() {
         if jobs.iter().any(|j| j.name.as_str() == name) {
             continue;
         }
-        let Some(i) = integs.iter().find(|i| i.provider == p) else { continue };
+        let Some(i) = integs.iter().find(|i| Source::of(i) == Some(src)) else { continue };
         let j = FetchJob::try_new(c, nes(name), i, Module::Feeds, trigger).map_err(|e| crate::tui::form::plain(&e))?;
         db.write(async |tx| tx.create_fetch_job(&j).await).map_err(err)?;
     }
@@ -109,7 +120,7 @@ pub fn run(db: &Db, net: &Net, job: &FetchJob) -> Outcome {
     let out = match name {
         "soccer.fixtures" => soccer_fixtures(db, net, name),
         "soccer.live" => soccer_live(db, net, name),
-        "f1.schedule" => f1_schedule(db, net, name),
+        "f1.calendar" | "f1.schedule" => f1_schedule(db, net, name),
         "weather.hourly" | "weather.nowcast" => weather(db, net, name),
         "films.details" => film_details(db, net, name),
         other => Err(format!("unknown job {other}")),
@@ -280,7 +291,7 @@ fn soccer_fixtures(db: &Db, net: &Net, job: &str) -> Outcome {
         match get_json(
             db,
             net,
-            Provider::BigBallsData,
+            Source::Soccer,
             job,
             "/v1/teams/{id}/matches",
             &format!("/v1/teams/{}/matches", super::call::enc(t)),
@@ -333,7 +344,7 @@ fn soccer_live(db: &Db, net: &Net, job: &str) -> Outcome {
     let f = get_json(
         db,
         net,
-        Provider::BigBallsData,
+        Source::Soccer,
         job,
         "/v1/matches",
         "/v1/matches",
@@ -356,7 +367,7 @@ pub fn search_teams(db: &Db, net: &Net, query: &str, national: bool) -> Result<V
             if national {
                 q.push(("tournament", "wc2026".into()));
             }
-            let f = get_json(db, net, Provider::BigBallsData, "teams.search", "/v1/teams", "/v1/teams", &q)?;
+            let f = get_json(db, net, Source::Soccer, "teams.search", "/v1/teams", "/v1/teams", &q)?;
             let rows = bbs::teams(&f.json, national);
             let n = rows.len();
             entry.0.extend(rows);
@@ -375,7 +386,7 @@ pub fn competitions(db: &Db, net: &Net) -> Result<Vec<CompetitionCandidate>, Str
     let f = get_json(
         db,
         net,
-        Provider::BigBallsData,
+        Source::Soccer,
         "leagues.list",
         "/v1/leagues",
         "/v1/leagues",
@@ -465,7 +476,7 @@ fn f1_schedule(db: &Db, net: &Net, job: &str) -> Outcome {
     let f = get_json(
         db,
         net,
-        Provider::BigBallsData,
+        Source::F1,
         job,
         "/v1/matches",
         "/v1/matches",
@@ -520,7 +531,7 @@ fn weather(db: &Db, net: &Net, job: &str) -> Outcome {
     let f = get_json(
         db,
         net,
-        Provider::OpenMeteo,
+        Source::Weather,
         job,
         "/v1/forecast",
         "/v1/forecast",
@@ -553,7 +564,7 @@ pub fn search_films(db: &Db, net: &Net, query: &str) -> Result<Vec<omdb::Hit>, S
     let f = get_json(
         db,
         net,
-        Provider::ImdbUnofficial,
+        Source::Films,
         "films.search",
         "/",
         "/",
@@ -567,7 +578,7 @@ pub fn search_films(db: &Db, net: &Net, query: &str) -> Result<Vec<omdb::Hit>, S
 
 /// Fetches and stores one film's details.
 pub fn fetch_film(db: &Db, net: &Net, job: &str, imdb: &str) -> Result<(), String> {
-    let f = get_json(db, net, Provider::ImdbUnofficial, job, "/", "/", &[("i", imdb.to_string())])?;
+    let f = get_json(db, net, Source::Films, job, "/", "/", &[("i", imdb.to_string())])?;
     if let Some(e) = omdb::error(&f.json) {
         return Err(format!("OMDb: {e}"));
     }
@@ -614,9 +625,9 @@ pub fn kind_word(k: CompetitionKind) -> &'static str {
     }
 }
 
-/// True if the integration of `p` exists, is enabled and (if it needs one) has a key.
-pub fn ready(db: &Db, p: Provider) -> bool {
-    integration(db, p).ok().flatten().is_some_and(|i| i.enabled)
+/// True if the integration of `s` exists, is enabled and (if it needs one) has a key.
+pub fn ready(db: &Db, s: Source) -> bool {
+    integration(db, s).ok().flatten().is_some_and(|i| i.enabled)
 }
 
 /// Time of the next run of each job, for the Integrations pane.
@@ -629,27 +640,27 @@ pub fn jobs(db: &Db) -> Vec<FetchJob> {
 /// Returns `(name, Ok(rows read) | Err(why))` per endpoint.
 pub fn check(db: &Db, net: &Net, dir: &std::path::Path) -> Vec<(String, Result<String, String>)> {
     let year = db.clock().today().year().to_string();
-    type Probe<'a> = (&'a str, Provider, &'a str, Vec<(&'a str, String)>);
+    type Probe<'a> = (&'a str, Source, &'a str, Vec<(&'a str, String)>);
     let calls: Vec<Probe> = vec![
-        ("bbs-leagues", Provider::BigBallsData, "/v1/leagues", vec![("sport", "football".into())]),
-        ("bbs-teams", Provider::BigBallsData, "/v1/teams", vec![("sport", "football".into()), ("limit", "50".into())]),
+        ("bbs-leagues", Source::Soccer, "/v1/leagues", vec![("sport", "football".into())]),
+        ("bbs-teams", Source::Soccer, "/v1/teams", vec![("sport", "football".into()), ("limit", "50".into())]),
         (
             "bbs-matches-live",
-            Provider::BigBallsData,
+            Source::Soccer,
             "/v1/matches",
             vec![("sport", "football".into()), ("status", "live".into())],
         ),
         (
             "bbs-matches-epl",
-            Provider::BigBallsData,
+            Source::Soccer,
             "/v1/matches",
             vec![("sport", "football".into()), ("league", "epl".into())],
         ),
-        ("bbs-f1", Provider::BigBallsData, "/v1/matches", vec![("sport", "formula1".into()), ("season", year)]),
-        ("omdb-title", Provider::ImdbUnofficial, "/", vec![("i", "tt0111161".into())]),
+        ("bbs-f1", Source::F1, "/v1/matches", vec![("sport", "formula1".into()), ("season", year)]),
+        ("omdb-title", Source::Films, "/", vec![("i", "tt0111161".into())]),
         (
             "openmeteo",
-            Provider::OpenMeteo,
+            Source::Weather,
             "/v1/forecast",
             openmeteo::query(rust_decimal::Decimal::new(5252, 2), rust_decimal::Decimal::new(1341, 2)),
         ),

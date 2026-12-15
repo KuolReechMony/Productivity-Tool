@@ -58,8 +58,7 @@ pub fn views() -> Vec<Box<dyn View>> {
 /// A cached film: IMDb id, title, year, runtime in minutes.
 type FilmRow = (String, String, Option<i64>, Option<i64>);
 
-const NO_PROVIDER: &str =
-    "no matches yet: follow teams in [ ] Following, add a BigBallsData key in Me → Integrations, then [r] sync";
+const NO_PROVIDER: &str = "no matches yet: follow teams in [ ] Following, set the BigBallsData Soccer key in Me → Integrations, then [r] sync";
 
 fn match_item(m: &Match, teams: &HashMap<Id, String>, comps: &HashMap<Id, String>, c: &dyn Clock) -> Item {
     let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
@@ -404,7 +403,7 @@ impl View for Feeds {
             Which::Watchlist => "watchlist empty: [n] add a film by title (OMDb key) or IMDb id",
             Which::Watched => "nothing watched yet: [l] on a watchlist film, or [n]",
             Which::Weather => "no forecast: in Me → Places give a place coordinates and press [W], then [r] sync",
-            Which::F1 => "no F1 calendar yet: add a BigBallsData key in Me → Integrations, then [r] sync",
+            Which::F1 => "no F1 calendar yet: set the BigBallsData F1 key in Me → Integrations, then [r] sync",
             _ => NO_PROVIDER,
         }
     }
@@ -450,9 +449,8 @@ impl View for Feeds {
                 if idazmahai_core::feeds::is_imdb_id(id) {
                     return add_film(cx, id, watched);
                 }
-                let Some(net) = cx.net.filter(|_| {
-                    crate::feeds::jobs::ready(cx.db, idazmahai_core::integrations::Provider::ImdbUnofficial)
-                }) else {
+                let Some(net) = cx.net.filter(|_| crate::feeds::jobs::ready(cx.db, crate::feeds::call::Source::Films))
+                else {
                     return Act::Err(
                         "to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161"
                             .into(),
@@ -517,10 +515,7 @@ fn add_film(cx: &Ctx<'_>, imdb: &str, watched: bool) -> Act {
     if let Err(e) = cx.db.write(async |tx| tx.create_film_entry(&entry).await) {
         return Act::Err(store_msg(&e));
     }
-    let note = match cx
-        .net
-        .filter(|_| crate::feeds::jobs::ready(cx.db, idazmahai_core::integrations::Provider::ImdbUnofficial))
-    {
+    let note = match cx.net.filter(|_| crate::feeds::jobs::ready(cx.db, crate::feeds::call::Source::Films)) {
         Some(net) => match crate::feeds::jobs::fetch_film(cx.db, net, "films.details", imdb) {
             Ok(()) => String::new(),
             Err(e) => format!(" (details later: {e})"),

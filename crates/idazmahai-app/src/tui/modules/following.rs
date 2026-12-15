@@ -146,7 +146,7 @@ impl View for Following {
         vec![("n", "add team"), ("c", "add competition"), ("D", "default competitions"), ("x", "remove"), ("r", "sync")]
     }
     fn empty(&self) -> &'static str {
-        "follow soccer: [n] add a team, [D] default competitions, then [r] sync (needs a BigBallsData key)"
+        "follow soccer: [n] add a team, [D] default competitions, then [r] sync (needs the BigBallsData Soccer key)"
     }
     fn lifecycle(&self) -> bool {
         false

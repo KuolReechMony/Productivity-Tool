@@ -4,7 +4,7 @@
 
 use idazmahai_core::Id;
 use idazmahai_core::integrations::{
-    AnyCredential, AuthScheme, Credential, CredentialData, CredentialKind, FetchJob, Integration, Provider,
+    AnyCredential, AuthScheme, Credential, CredentialData, CredentialKind, FetchJob, Integration,
 };
 use idazmahai_core::time::Timestamp;
 use idazmahai_core::types::NonEmptyString;
@@ -13,31 +13,12 @@ use idazmahai_store::integrations::{calls_since, default_credential};
 use secrecy::SecretString;
 
 use super::common::*;
-use crate::feeds::call::get_json;
+use crate::feeds::call::{Source, get_json};
 use crate::tui::form::{Kind, plain};
 use crate::tui::screen::*;
 
 /// The Integrations sub-view.
 pub struct Integrations;
-
-/// Where to get a key, per provider.
-fn key_help(p: Provider) -> &'static str {
-    match p {
-        Provider::BigBallsData => "get a key at bigballsdata.com (starts with bbs_)",
-        Provider::ImdbUnofficial => "get a free key at omdbapi.com/apikey.aspx",
-        Provider::OpenMeteo => "no key needed",
-        _ => "",
-    }
-}
-
-fn what(p: Provider) -> &'static str {
-    match p {
-        Provider::BigBallsData => "soccer and F1",
-        Provider::OpenMeteo => "weather",
-        Provider::ImdbUnofficial => "film details and search",
-        _ => "",
-    }
-}
 
 fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
     let (id, now) = (i.meta.id, cx.clock.now());
@@ -62,12 +43,15 @@ fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
     } else {
         (("●", Tone::Ok), "on")
     };
-    let mut d = vec![Detail::Heading(format!("{} — {}", i.name.as_str(), what(i.provider))), Detail::Gap];
+    let mut d = vec![
+        Detail::Heading(format!("{} — {}", i.name.as_str(), Source::of(i).map_or("", Source::purpose))),
+        Detail::Gap,
+    ];
     d.push(Detail::Kv("Status".into(), status.into(), glyph.1));
     d.push(kv("Address", i.base_url.as_str()));
     d.push(Detail::Kv("API key".into(), key.clone(), if needs_key && cred.is_none() { Tone::Warn } else { Tone::Fg }));
     if needs_key {
-        d.push(Detail::Kv("".into(), key_help(i.provider).into(), Tone::Dim));
+        d.push(Detail::Kv("".into(), Source::of(i).map_or("", Source::key_help).into(), Tone::Dim));
     }
     if let Some(c) = &cred
         && let Some(t) = c.last_used_at
@@ -94,7 +78,7 @@ fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
         glyph,
         cells: vec![
             Cell::text(i.name.as_str()),
-            Cell::text(what(i.provider)).dim(),
+            Cell::text(Source::of(i).map_or("", Source::purpose)).dim(),
             Cell::text(status).tone(glyph.1),
             Cell::text(key).tone(if needs_key && cred.is_none() { Tone::Warn } else { Tone::Dim }),
             Cell::keyed(calls.to_string(), Key::Num(calls as f64)).dim(),
@@ -216,17 +200,10 @@ impl View for Integrations {
 /// One cheap call to check the key and connection.
 fn test(cx: &Ctx<'_>, i: &Integration) -> Act {
     let Some(net) = cx.net else { return Act::Err("unlock first".into()) };
-    let (path, query): (&str, Vec<(&str, String)>) = match i.provider {
-        Provider::BigBallsData => ("/v1/leagues", vec![("sport", "football".into())]),
-        Provider::OpenMeteo => (
-            "/v1/forecast",
-            vec![("latitude", "52.52".into()), ("longitude", "13.41".into()), ("current", "temperature_2m".into())],
-        ),
-        Provider::ImdbUnofficial => ("/", vec![("i", "tt0111161".into())]),
-        _ => return Act::Err("nothing to test".into()),
-    };
+    let Some(src) = Source::of(i) else { return Act::Err("nothing to test".into()) };
+    let (path, query) = src.probe();
     let started = std::time::Instant::now();
-    match get_json(cx.db, net, i.provider, "test", path, path, &query) {
+    match get_json(cx.db, net, src, "test", path, path, &query) {
         Ok(f) => {
             if let Some(e) = crate::feeds::omdb::error(&f.json) {
                 return Act::Err(format!("{}: {e}", i.name.as_str()));

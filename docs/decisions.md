@@ -254,6 +254,16 @@ issuer all use the new name. `scripts/rename.sh OLD NEW` did it (three spellings
 ones don't exist, and a `termos.db` in any data folder is renamed.
 *Why.* Owner request. Existing authenticator entries keep working: the issuer is only a label.
 
+## D27. One BigBallsData integration per sport
+**Decision.** BigBallsData keys are scoped to a single sport, so the app sets up two
+integrations of that provider, *BigBallsData Soccer* and *BigBallsData F1*, each with its own
+key. Code names what it needs with `feeds::call::Source` (Soccer, F1, Weather, Films) and finds
+the integration by name (unique, IG1). An install from before this had one integration called
+*BigBallsData*: it is renamed to *BigBallsData Soccer* (keeping its key), and its `f1.schedule`
+job is archived and replaced by `f1.calendar` on the F1 integration (a job's integration can't
+change, and job names stay unique even when archived).
+*Why.* Owner: each key only works for one sport.
+
 ---
 
 ## Answered questions and where the code applies them

@@ -1263,7 +1263,8 @@ enum AuthScheme {
 struct Integration {
     meta: Meta,
     provider: Provider,
-    name: NonEmptyString,                  // e.g. "BigBallsData (free tier)"
+    name: NonEmptyString,                  // e.g. "BigBallsData Soccer"; one provider may have several
+                                           // integrations when its keys are scoped (one per sport)
     base_url: Url,
     auth: AuthScheme,
     enabled: bool,                         // a disabled integration never makes calls

@@ -139,14 +139,15 @@ written to the change log again (only a fingerprint like `••••a1b2`).
 
 | Provider | For | Key | Where to get it |
 |---|---|---|---|
-| BigBallsData | soccer, F1 | yes (`bbs_…`) | sign up at bigballsdata.com, copy the key from your dashboard |
+| BigBallsData Soccer | soccer | yes (`bbs_…`, football) | bigballsdata.com dashboard: a key for the football sport |
+| BigBallsData F1 | F1 | yes (`bbs_…`, Formula 1) | bigballsdata.com dashboard: a key for the F1 sport |
 | OMDb | film details, title search | yes (free) | omdbapi.com → *API Key* (sent by e-mail, activate it from the link) |
 | Open-Meteo | weather | no | on by default |
 
 Then:
-- **Soccer:** Feeds → `]` *Following*: `n` adds a team (pick the list, type a name, choose),
+- **Soccer** (needs the BigBallsData Soccer key): Feeds → `]` *Following*: `n` adds a team (pick the list, type a name, choose),
   `D` adds the default competitions, `r` syncs. Matches appear under *Soccer*.
-- **F1:** the season calendar syncs daily once the BigBallsData key is set.
+- **F1:** the season calendar syncs daily once the BigBallsData F1 key is set.
 - **Weather:** Me → *Places*: add a place with *Coordinates* (e.g. `52.52, 13.405`), then press
   `W` on it. The forecast syncs every hour.
 - **Films:** *Watchlist* → `n`: an IMDb id or imdb.com link always works; a title needs the
