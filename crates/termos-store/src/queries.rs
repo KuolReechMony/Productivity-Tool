@@ -179,3 +179,76 @@ pub async fn live<T: crate::Repo>(conn: &mut SqliteConnection, archived: bool) -
     }
     Ok(out)
 }
+
+// ───────────────────────────── feeds (fetched caches) ─────────────────────────────
+
+/// Soccer match ids from `from` (µs) on, by kickoff. Load each with [`crate::feeds::get_match`].
+pub async fn match_ids(conn: &mut SqliteConnection, from: i64) -> StoreResult<Vec<Id>> {
+    Ok(ids(sqlx::query_scalar!(
+        r#"SELECT id as "id: uuid::Uuid" FROM soccer_matches WHERE kickoff >= ? ORDER BY kickoff"#,
+        from
+    )
+    .fetch_all(&mut *conn)
+    .await?))
+}
+
+/// Soccer team names by id.
+pub async fn team_names(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, String)>> {
+    Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name FROM soccer_teams"#)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (Id(r.id), r.name))
+        .collect())
+}
+
+/// Soccer competition names by id.
+pub async fn competition_names(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, String)>> {
+    Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name FROM soccer_competitions"#)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (Id(r.id), r.name))
+        .collect())
+}
+
+/// F1 weekend ids by season and round. Load each with [`crate::feeds::get_f1_weekend`].
+pub async fn f1_weekend_ids(conn: &mut SqliteConnection) -> StoreResult<Vec<Id>> {
+    Ok(ids(sqlx::query_scalar!(r#"SELECT id as "id: uuid::Uuid" FROM f1_weekends ORDER BY season, round"#)
+        .fetch_all(&mut *conn)
+        .await?))
+}
+
+/// The primary weather location: its id and the location's name.
+pub async fn primary_weather_location(conn: &mut SqliteConnection) -> StoreResult<Option<(Id, String)>> {
+    Ok(sqlx::query!(
+        r#"SELECT w.id as "id: uuid::Uuid", l.name FROM weather_locations w JOIN locations l ON l.id = w.location_id
+           WHERE w.is_primary = 1 AND w.trashed_at IS NULL"#
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .map(|r| (Id(r.id), r.name)))
+}
+
+/// Hours (µs) with a stored forecast for `loc` in `from..to`, ascending. Load each with
+/// [`crate::feeds::get_hourly`].
+pub async fn weather_hours(conn: &mut SqliteConnection, loc: Id, from: i64, to: i64) -> StoreResult<Vec<i64>> {
+    Ok(sqlx::query_scalar!(
+        "SELECT hour FROM weather_hourly WHERE weather_location_id = ? AND hour >= ? AND hour < ? ORDER BY hour",
+        loc.0,
+        from,
+        to
+    )
+    .fetch_all(&mut *conn)
+    .await?)
+}
+
+/// Cached film titles by IMDb id: `(title, year, runtime in minutes)`.
+pub async fn film_titles(conn: &mut SqliteConnection) -> StoreResult<Vec<(String, String, Option<i64>, Option<i64>)>> {
+    Ok(sqlx::query!("SELECT imdb_id, title, year, runtime_mins FROM films")
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (r.imdb_id, r.title, r.year, r.runtime_mins))
+        .collect())
+}

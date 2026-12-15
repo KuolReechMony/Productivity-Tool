@@ -49,6 +49,17 @@ macro_rules! registry {
     ($($ty:ty => |$v:ident| $title:expr;)*) => {
         /// Runs a lifecycle operation on any registered record type.
         pub async fn apply(tx: &mut WriteTx<'_>, op: Op, record: &str, id: Id) -> StoreResult<()> {
+            // Types whose store has module-specific lifecycle methods go through them.
+            match (record, op) {
+                ("JobApplication", Op::Trash) => return tx.trash_application(id).await,
+                ("JobApplication", Op::Restore) => return tx.restore_application(id).await,
+                ("JobApplication", Op::Purge) => return tx.purge_application(id).await,
+                ("FinanceTransaction", Op::Trash) => return tx.trash_transaction(id).await.map(|_| ()),
+                ("FinanceTransaction", Op::Purge) => return tx.purge_transaction(id).await,
+                ("Course", Op::Trash) => return tx.trash_course_with_children(id).await,
+                ("Assignment", Op::Restore) => return tx.restore_assignment(id).await,
+                _ => {}
+            }
             $(
                 if record == <$ty as Record>::RECORD_TYPE {
                     return match op {

@@ -123,7 +123,7 @@ fn q(ident: &str) -> String {
 
 impl<'s> WriteTx<'s> {
     /// Loads a record of any lifecycle state, or `NotFound`.
-    async fn load<T: Repo>(&mut self, id: Id) -> StoreResult<T> {
+    pub async fn load<T: Repo>(&mut self, id: Id) -> StoreResult<T> {
         T::get(self.conn(), id).await?.ok_or(crate::StoreError::NotFound { record_type: T::RECORD_TYPE, id })
     }
 
