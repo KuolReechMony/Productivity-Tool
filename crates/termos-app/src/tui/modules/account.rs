@@ -23,6 +23,7 @@ pub fn views() -> Vec<Box<dyn View>> {
         Box::new(Library(Lib::Places)),
         Box::new(Library(Lib::Contacts)),
         Box::new(Library(Lib::Links)),
+        Box::new(super::integrations::Integrations),
         Box::new(Trash),
     ]
 }
@@ -439,6 +440,35 @@ impl View for Library {
             Lib::Contacts => contact_form(cx, None)?,
             Lib::Links => resource_form(cx, None)?,
         }))
+    }
+    fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        if self.0 == Lib::Places { vec![("W", "use for weather")] } else { vec![] }
+    }
+    fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
+        let (Lib::Places, 'W', Some(it)) = (self.0, key, it) else { return Act::Unhandled };
+        let Ok(Some(place)) = get::<Location>(cx, it.id) else { return Act::Unhandled };
+        if place.coordinates.is_none() {
+            return Act::Err(format!("{} needs coordinates first ([e], e.g. 52.52, 13.405)", place.name.as_str()));
+        }
+        let existing: Vec<termos_core::feeds::WeatherLocation> = match all(cx, false) {
+            Ok(v) => v,
+            Err(e) => return Act::Err(store_msg(&e)),
+        };
+        let name = place.name.as_str().to_string();
+        let r = match existing.iter().find(|w| w.location_id.id == place.meta.id) {
+            Some(w) => {
+                let id = w.meta.id;
+                cx.db.write(async |tx| tx.set_primary_weather_location(id).await)
+            }
+            None => match termos_core::feeds::WeatherLocation::try_new(cx.clock, &place, true) {
+                Ok(w) => cx.db.write(async |tx| {
+                    let w = tx.create_weather_location(&w).await?;
+                    tx.set_primary_weather_location(w.meta.id).await
+                }),
+                Err(e) => return Act::Err(crate::tui::form::plain(&e)),
+            },
+        };
+        Act::from(r, format!("weather now for {name}; [r] in Feeds to fetch it"))
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
         Ok(Some(match self.0 {

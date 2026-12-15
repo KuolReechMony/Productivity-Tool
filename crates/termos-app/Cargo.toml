@@ -30,6 +30,8 @@ rust_decimal.workspace = true
 directories = "6"
 toml = "1"
 anyhow = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sqlx.workspace = true
 
 [dev-dependencies]

@@ -21,7 +21,7 @@ use termos_store::queries::{
 
 use super::common::*;
 use crate::save_steps;
-use crate::tui::form::{Creates, Field, Form, Kind, save, split_camel};
+use crate::tui::form::{Creates, Field, Form, Kind, split_camel};
 use crate::tui::screen::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,20 +38,28 @@ pub struct Feeds {
     which: Which,
     /// `l` on a film: the viewing date, kept while asking for the rating.
     watched_on: Slot<Option<Date>>,
+    /// Film search results offered in the picker.
+    hits: std::cell::RefCell<Vec<crate::feeds::omdb::Hit>>,
 }
 
 /// The Feeds sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
-    [Which::Soccer, Which::F1, Which::Watchlist, Which::Watched, Which::Weather]
-        .into_iter()
-        .map(|w| Box::new(Feeds { which: w, watched_on: Slot::new(None) }) as Box<dyn View>)
-        .collect()
+    let v = |w| Box::new(Feeds { which: w, watched_on: Slot::new(None), hits: Default::default() }) as Box<dyn View>;
+    vec![
+        v(Which::Soccer),
+        Box::new(super::following::Following::default()),
+        v(Which::F1),
+        v(Which::Watchlist),
+        v(Which::Watched),
+        v(Which::Weather),
+    ]
 }
 
 /// A cached film: IMDb id, title, year, runtime in minutes.
 type FilmRow = (String, String, Option<i64>, Option<i64>);
 
-const NO_PROVIDER: &str = "no data yet: syncing needs a data provider, which this version can't connect to";
+const NO_PROVIDER: &str =
+    "no matches yet: follow teams in [ ] Following, add a BigBallsData key in Me → Integrations, then [r] sync";
 
 fn match_item(m: &Match, teams: &HashMap<Id, String>, comps: &HashMap<Id, String>, c: &dyn Clock) -> Item {
     let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
@@ -384,29 +392,28 @@ impl View for Feeds {
     }
     fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self.which {
-            Which::Watchlist => vec![("l", "watched it")],
-            Which::Watched => vec![("l", "watched again"), ("-", "remove last viewing")],
-            _ => vec![],
+            Which::Watchlist => vec![("n", "add film"), ("l", "watched it"), ("r", "sync")],
+            Which::Watched => {
+                vec![("n", "add film"), ("l", "watched again"), ("-", "remove last viewing"), ("r", "sync")]
+            }
+            _ => vec![("r", "sync")],
         }
     }
     fn empty(&self) -> &'static str {
         match self.which {
-            Which::Watchlist => "watchlist empty: [n] add a film by IMDb id (tt…)",
+            Which::Watchlist => "watchlist empty: [n] add a film by title (OMDb key) or IMDb id",
             Which::Watched => "nothing watched yet: [l] on a watchlist film, or [n]",
-            Which::Weather => {
-                "no forecast: weather needs a primary weather location and a data provider (not available in this version)"
-            }
+            Which::Weather => "no forecast: in Me → Places give a place coordinates and press [W], then [r] sync",
+            Which::F1 => "no F1 calendar yet: add a BigBallsData key in Me → Integrations, then [r] sync",
             _ => NO_PROVIDER,
         }
     }
     fn lifecycle(&self) -> bool {
         matches!(self.which, Which::Watchlist | Which::Watched)
     }
-    fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
-        match self.which {
-            Which::Watchlist | Which::Watched => film_new_form(cx, self.which == Which::Watched).map(Some),
-            _ => Ok(None),
-        }
+    fn new_form(&self, _cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
+        // `n` asks for a title or IMDb id instead (see `act`).
+        Ok(None)
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
         if !self.lifecycle() {
@@ -416,6 +423,13 @@ impl View for Feeds {
         film_edit_form(cx, cx.db.peek(async |tx| tx.load_film_entry(id).await)?, &it.title).map(Some)
     }
     fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
+        match key {
+            'r' => return Act::App(AppCmd::Sync),
+            'n' if self.lifecycle() => {
+                return Act::Ask(Ask::new("film title, IMDb id or imdb.com link", Kind::Text, "film_q"));
+            }
+            _ => {}
+        }
         let (Some(it), true) = (it, self.lifecycle()) else { return Act::Unhandled };
         let c = cx.clock;
         match key {
@@ -428,6 +442,39 @@ impl View for Feeds {
         }
     }
     fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
+        let watched = self.which == Which::Watched;
+        match tag {
+            "film_q" => {
+                let t = text.trim();
+                let id = t.split('/').find(|p| p.starts_with("tt")).unwrap_or(t);
+                if termos_core::feeds::is_imdb_id(id) {
+                    return add_film(cx, id, watched);
+                }
+                let Some(net) = cx
+                    .net
+                    .filter(|_| crate::feeds::jobs::ready(cx.db, termos_core::integrations::Provider::ImdbUnofficial))
+                else {
+                    return Act::Err(
+                        "to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161"
+                            .into(),
+                    );
+                };
+                return match crate::feeds::jobs::search_films(cx.db, net, t) {
+                    Ok(h) if h.is_empty() => Act::Err(format!("no film called \"{t}\"")),
+                    Ok(h) => {
+                        let opts = h
+                            .iter()
+                            .map(|x| crate::tui::form::Opt::new(x.imdb_id.clone(), format!("{} ({})", x.title, x.year)))
+                            .collect();
+                        *self.hits.borrow_mut() = h;
+                        Act::Ask(Ask::new("film", Kind::Choice, "film_pick").opts(opts))
+                    }
+                    Err(e) => Act::Err(e),
+                };
+            }
+            "film_pick" => return add_film(cx, text.trim(), watched),
+            _ => {}
+        }
         let Some(it) = it else { return Act::Unhandled };
         let c = cx.clock;
         match tag {
@@ -454,6 +501,36 @@ impl View for Feeds {
     }
 }
 
+/// Adds a film by IMDb id (to the watchlist, or as watched today) and fetches its details
+/// when OMDb is set up.
+fn add_film(cx: &Ctx<'_>, imdb: &str, watched: bool) -> Act {
+    let c = cx.clock;
+    let Ok(id) = NonEmptyString::parse(imdb) else { return Act::Err("empty IMDb id".into()) };
+    let entry = if watched {
+        FilmEntry::<Watched>::try_log_watched_directly(c, id, c.today(), None).map(FilmEntry::into_data)
+    } else {
+        FilmEntry::try_add_to_watchlist(c, id).map(FilmEntry::into_data)
+    };
+    let entry = match entry {
+        Ok(e) => e,
+        Err(e) => return Act::Err(crate::tui::form::plain(&e)),
+    };
+    if let Err(e) = cx.db.write(async |tx| tx.create_film_entry(&entry).await) {
+        return Act::Err(store_msg(&e));
+    }
+    let note = match cx
+        .net
+        .filter(|_| crate::feeds::jobs::ready(cx.db, termos_core::integrations::Provider::ImdbUnofficial))
+    {
+        Some(net) => match crate::feeds::jobs::fetch_film(cx.db, net, "films.details", imdb) {
+            Ok(()) => String::new(),
+            Err(e) => format!(" (details later: {e})"),
+        },
+        None => " (title and year appear once OMDb is set up)".into(),
+    };
+    Act::Ok(format!("{} {imdb}{note}", if watched { "logged" } else { "added" }))
+}
+
 fn rating(s: &str) -> Result<Option<u8>, String> {
     match s.trim() {
         "" => Ok(None),
@@ -477,63 +554,6 @@ fn film_step(
         tx.save_film_entry(action, &before, &after).await
     });
     Act::from(r, action.replace('_', " "))
-}
-
-/// `n`: a film by IMDb id; on the Watched view it is logged as watched straight away.
-fn film_new_form(cx: &Ctx<'_>, watched: bool) -> StoreResult<Form> {
-    let mut f = Form::new(if watched { "Log a film you watched" } else { "Add to watchlist" }, "film", true)
-        .field(Field::new("IMDb id", Kind::Text).req())
-        .field(Field::new("Watched on", Kind::Date))
-        .field(Field::new("Rating 1–10", Kind::Int))
-        .field(Field::new("Notes", Kind::Long))
-        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag));
-    if watched {
-        f.fields[1] = f.fields[1].clone().req().prefill(cx.clock.today().to_string());
-    }
-    Ok(f.rules(&[("FE1", 0), ("FE2", 1), ("FE3", 2)]).plan(cx.clock, move |v| {
-        let c = v.clock;
-        let imdb = v.raw(0).map(|s| {
-            // Accept a full IMDb link too.
-            s.split('/').find(|p| p.starts_with("tt")).unwrap_or(s).to_string()
-        });
-        if let Some(i) = &imdb
-            && !termos_core::feeds::is_imdb_id(i)
-        {
-            v.problem(Some(0), "expected an IMDb id like tt0111161 (or its imdb.com link)");
-        }
-        let on = v.date(1);
-        let r = v.raw(2).and_then(|s| rating(s).map_err(|e| v.problem(Some(2), e)).ok().flatten());
-        let notes = v.markdown(3);
-        let tags = refs(v.ids(4));
-        v.stop()?;
-        let imdb = v.at(0, NonEmptyString::parse(&imdb?))?;
-        let mut data = match on {
-            Some(on) => v.ok(Some(1), FilmEntry::<Watched>::try_log_watched_directly(c, imdb, on, r))?.into_data(),
-            None => {
-                let e = v.ok(Some(0), FilmEntry::try_add_to_watchlist(c, imdb))?;
-                let e = if r.is_some() { v.at(2, e.try_set_rating(c, r))? } else { e };
-                e.into_data()
-            }
-        };
-        if notes.is_some() || !tags.is_empty() {
-            let any = AnyFilmEntry::from_data(data.clone());
-            data = match any {
-                AnyFilmEntry::Watchlist(e) => {
-                    v.at(3, e.try_set_notes(c, notes).and_then(|e| e.try_set_tags(c, tags)))?.into_data()
-                }
-                AnyFilmEntry::Watched(e) => {
-                    v.at(3, e.try_set_notes(c, notes).and_then(|e| e.try_set_tags(c, tags)))?.into_data()
-                }
-            };
-        }
-        let id = data.meta.id;
-        Some(save(move |tx| {
-            Box::pin(async move {
-                tx.create_film_entry(&data).await?;
-                Ok(Some(id))
-            })
-        }))
-    }))
 }
 
 fn film_edit_form(cx: &Ctx<'_>, e: AnyFilmEntry, title: &str) -> StoreResult<Form> {

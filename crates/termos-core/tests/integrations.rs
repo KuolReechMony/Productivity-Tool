@@ -82,6 +82,14 @@ fn rule_cd2_kind_matches_auth_scheme() {
         username: s("me"),
     };
     assert!(Credential::try_new(&c, &mail, s("mail"), kind, sealed(), None).is_ok());
+    // An API key sent as a query parameter (OMDb's `apikey=`) is still an API key.
+    let query = integ(&c, AuthScheme::ApiKeyQuery { param: s("apikey") });
+    assert!(Credential::try_new(&c, &query, s("k"), CredentialKind::ApiKey, sealed(), None).is_ok());
+    assert!(
+        Credential::try_new(&c, &query, s("k"), CredentialKind::BearerToken, sealed(), None)
+            .unwrap_err()
+            .has_rule("CD2")
+    );
 }
 
 #[test]

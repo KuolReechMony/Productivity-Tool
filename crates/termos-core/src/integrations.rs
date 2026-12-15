@@ -57,6 +57,12 @@ pub enum AuthScheme {
         /// Header name, e.g. `x-api-key`.
         header: NonEmptyString,
     },
+    /// An API key as a URL query parameter (e.g. OMDb's `apikey`). The call log records the
+    /// path only, so the key never reaches it (**AC2**).
+    ApiKeyQuery {
+        /// Parameter name, e.g. `apikey`.
+        param: NonEmptyString,
+    },
     /// `Authorization: Bearer <token>`.
     Bearer,
     /// HTTP basic auth (also mail servers).
@@ -238,7 +244,7 @@ impl CredentialKind {
     pub fn fits(&self, auth: &AuthScheme) -> bool {
         matches!(
             (self, auth),
-            (Self::ApiKey, AuthScheme::ApiKeyHeader { .. })
+            (Self::ApiKey, AuthScheme::ApiKeyHeader { .. } | AuthScheme::ApiKeyQuery { .. })
                 | (Self::BearerToken, AuthScheme::Bearer)
                 | (Self::Basic { .. } | Self::MailServer { .. }, AuthScheme::Basic)
                 | (Self::OAuth2 { .. }, AuthScheme::OAuth2)

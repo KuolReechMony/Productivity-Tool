@@ -208,6 +208,14 @@ pub struct App {
     clock: Arc<dyn Clock>,
     vault: Vault,
     key: Option<DataKey>,
+    /// Network access (provider searches), set while unlocked.
+    net: Option<crate::feeds::call::Net>,
+    /// The HTTP transport (replaced by recorded responses in tests).
+    http: std::sync::Arc<dyn crate::feeds::http::Http>,
+    /// The background sync worker, while unlocked (only when enabled).
+    worker: Option<crate::feeds::worker::Worker>,
+    /// Start the background worker on unlock (the binary turns this on; tests don't).
+    background_sync: bool,
     enrollment: Option<TotpEnrollment>,
     /// Current screen.
     pub screen: Screen,
@@ -276,6 +284,10 @@ impl App {
             clock,
             vault,
             key: None,
+            net: None,
+            http: std::sync::Arc::new(crate::feeds::http::Ureq::new()),
+            worker: None,
+            background_sync: false,
             enrollment: None,
             screen: Screen::Login,
             login_method: LoginMethod::Password,
@@ -327,7 +339,7 @@ impl App {
     }
 
     fn cx(&self) -> Ctx<'_> {
-        Ctx { db: &self.db, clock: &*self.clock }
+        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref() }
     }
 
     /// The database.
@@ -392,6 +404,8 @@ impl App {
             return;
         }
         self.key = None;
+        self.net = None;
+        self.worker = None;
         self.enrollment = None;
         self.help = false;
         self.show_login();
@@ -405,6 +419,7 @@ impl App {
 
     fn unlocked_with(&mut self, key: DataKey) {
         self.key = Some(key);
+        self.start_feeds();
         self.screen = Screen::Main;
         self.auth_message = None;
         self.prompt = None;
@@ -550,8 +565,80 @@ impl App {
         self.load_history();
     }
 
-    /// Expires the toast (called on idle ticks).
+    /// Sets up the integrations, lists and jobs (first run), network access and, when
+    /// enabled, the background sync worker. Called once the data key is known.
+    fn start_feeds(&mut self) {
+        let Some(key) = self.key.clone() else { return };
+        if let Err(e) = crate::feeds::jobs::seed(&self.db) {
+            self.toast(format!("feeds setup: {e}"), true);
+        }
+        self.net = Some(crate::feeds::call::Net::new(self.http.clone(), key.clone()));
+        if self.background_sync {
+            self.worker = Some(crate::feeds::worker::Worker::start(
+                self.db.path().to_path_buf(),
+                self.clock.clone(),
+                self.http.clone(),
+                key.clone(),
+            ));
+        }
+    }
+
+    /// Runs syncs in a background thread while unlocked (the binary turns this on).
+    pub fn set_background_sync(&mut self, on: bool) {
+        self.background_sync = on;
+    }
+
+    /// Replaces the HTTP transport (tests use recorded responses). Takes effect at unlock.
+    pub fn set_http(&mut self, http: std::sync::Arc<dyn crate::feeds::http::Http>) {
+        self.http = http.clone();
+        if let Some(key) = &self.key {
+            self.net = Some(crate::feeds::call::Net::new(http, key.clone()));
+        }
+    }
+
+    /// Runs every Feeds job: in the background if the worker runs, else right away.
+    pub fn sync_now(&mut self) {
+        if let Some(w) = &self.worker {
+            w.run_all();
+            self.toast("syncing in the background…", false);
+            return;
+        }
+        let Some(net) = &self.net else { return };
+        let runs = crate::feeds::jobs::run_all(&self.db, net);
+        self.report_runs(&runs, true);
+        self.reload();
+    }
+
+    fn report_runs(&mut self, runs: &[(String, crate::feeds::jobs::Outcome)], manual: bool) {
+        let errors: Vec<String> =
+            runs.iter().filter_map(|(j, o)| o.as_ref().err().map(|e| format!("{j}: {e}"))).collect();
+        for (j, o) in runs {
+            self.messages.push(match o {
+                Ok(m) => format!("{j}: {m}"),
+                Err(e) => format!("✗ {j}: {e}"),
+            });
+        }
+        if let Some(first) = errors.first() {
+            let more =
+                if errors.len() > 1 { format!(" (+{} more, :messages)", errors.len() - 1) } else { String::new() };
+            self.toast(format!("{first}{more}"), true);
+        } else if manual {
+            let summary: Vec<String> = runs.iter().filter_map(|(_, o)| o.as_ref().ok().cloned()).collect();
+            self.toast(if summary.is_empty() { "nothing to sync".into() } else { summary.join(" · ") }, false);
+        }
+    }
+
+    /// Expires the toast and picks up background sync results (called on idle ticks).
     pub fn tick(&mut self) {
+        let reports = self.worker.as_ref().map(|w| w.poll()).unwrap_or_default();
+        if !reports.is_empty() {
+            for r in &reports {
+                self.report_runs(&r.runs, r.manual);
+            }
+            if self.form.is_none() && matches!(self.screen, Screen::Main) {
+                self.reload();
+            }
+        }
         if self.toast.as_ref().is_some_and(|t| t.2.elapsed() > TOAST_FOR) {
             self.toast = None;
         }
@@ -776,7 +863,11 @@ impl App {
     }
 
     fn raise(&mut self, q: Ask, item: Option<Id>) {
+        let masked = q.masked;
         self.ask_typed(&q.label, q.prefill, Purpose::Ask(q.tag, item), q.kind, q.opts);
+        if let Some(p) = self.prompt.as_mut() {
+            p.masked = masked;
+        }
     }
 
     fn open_edit(&mut self) {
@@ -1220,6 +1311,7 @@ impl App {
                         Ok((phrase, key)) => {
                             self.username = user;
                             self.key = Some(key);
+                            self.start_feeds();
                             self.auth_message = None;
                             self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase);
                         }
@@ -1490,6 +1582,7 @@ impl App {
             }
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
             AppCmd::ActivateMode(id) => self.activate_mode(id),
+            AppCmd::Sync => self.sync_now(),
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
                     key: 'D',
@@ -1596,6 +1689,30 @@ impl App {
                 }
             }
             "lock" => self.lock(),
+            "sync" => self.sync_now(),
+            "feeds" if arg == "check" => {
+                let Some(net) = &self.net else { return Effect::None };
+                let dir = self.db.path().parent().map(|p| p.join("feeds-check")).unwrap_or_default();
+                let results = crate::feeds::jobs::check(&self.db, net, &dir);
+                let mut bad = 0;
+                for (name, r) in &results {
+                    match r {
+                        Ok(m) => self.messages.push(format!("{name}: {m}")),
+                        Err(e) => {
+                            bad += 1;
+                            self.messages.push(format!("✗ {name}: {e}"));
+                        }
+                    }
+                }
+                self.toast(
+                    format!(
+                        "feeds check: {} ok, {bad} failed; replies in {} (:messages)",
+                        results.len() - bad,
+                        dir.display()
+                    ),
+                    bad > 0,
+                );
+            }
             "help" | "h" => self.help = true,
             "messages" | "mes" => {
                 let last: Vec<_> = self.messages.iter().rev().take(5).cloned().collect();

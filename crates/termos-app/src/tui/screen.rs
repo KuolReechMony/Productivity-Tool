@@ -15,6 +15,8 @@ pub struct Ctx<'a> {
     pub db: &'a Db,
     /// The clock.
     pub clock: &'a dyn Clock,
+    /// Network access for provider searches (`None` while locked).
+    pub net: Option<&'a crate::feeds::call::Net>,
 }
 
 /// Semantic colour (`design/01-ui.md` §11).
@@ -157,16 +159,23 @@ pub struct Ask {
     pub prefill: String,
     /// Identifies the question in [`View::answer`].
     pub tag: &'static str,
+    /// Show `•` instead of the text (API keys).
+    pub masked: bool,
 }
 
 impl Ask {
     /// A plain text question.
     pub fn new(label: impl Into<String>, kind: Kind, tag: &'static str) -> Self {
-        Self { label: label.into(), kind, opts: vec![], prefill: String::new(), tag }
+        Self { label: label.into(), kind, opts: vec![], prefill: String::new(), tag, masked: false }
     }
     /// With initial text.
     pub fn prefill(mut self, s: impl Into<String>) -> Self {
         self.prefill = s.into();
+        self
+    }
+    /// Masked input (for secrets).
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
     /// With options.
@@ -209,8 +218,10 @@ pub enum AppCmd {
     RecoveryKey,
     /// Activate a mode.
     ActivateMode(Id),
-    /// Purge a trashed record after a typed confirmation: `(record, id, title)`.
+    /// Purge a trashed record after confirmation: `(record, id, title)`.
     Purge(&'static str, Id, String),
+    /// Run every Feeds sync job now (in the background when the worker runs).
+    Sync,
 }
 
 impl Act {

@@ -9,6 +9,8 @@ pub mod common;
 pub mod events;
 pub mod feeds;
 pub mod finance;
+pub mod following;
+pub mod integrations;
 pub mod inventory;
 pub mod nutrition;
 pub mod tasks;

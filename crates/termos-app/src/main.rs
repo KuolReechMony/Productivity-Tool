@@ -90,7 +90,8 @@ fn real_main() -> Result<()> {
                 "off" | "none" => LineNumbers::Off,
                 _ => LineNumbers::Relative,
             };
-            let app = App::new(db, Vault::new(), ln)?;
+            let mut app = App::new(db, Vault::new(), ln)?;
+            app.set_background_sync(true);
             tui::run(app, &config.editor(), config.auto_lock())
         }
     }

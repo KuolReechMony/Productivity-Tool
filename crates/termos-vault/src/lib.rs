@@ -50,6 +50,14 @@ pub struct DataKey {
     version: u16,
 }
 
+impl Clone for DataKey {
+    /// A second handle to the same key (e.g. for the background sync worker). Both copies
+    /// are zeroized on drop.
+    fn clone(&self) -> Self {
+        Self { bytes: SecretBox::new(Box::new(*self.bytes.expose_secret())), version: self.version }
+    }
+}
+
 impl DataKey {
     /// A new random key from the OS RNG.
     fn generate(version: u16) -> Self {

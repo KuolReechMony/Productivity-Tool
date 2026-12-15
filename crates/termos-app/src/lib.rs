@@ -16,6 +16,7 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod data;
+pub mod feeds;
 pub mod input;
 pub mod paths;
 pub mod secure;

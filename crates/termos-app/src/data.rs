@@ -19,6 +19,7 @@ use termos_store::{Repo, Store, StoreResult, WriteTx};
 pub struct Db {
     rt: tokio::runtime::Runtime,
     store: Store,
+    path: std::path::PathBuf,
 }
 
 impl Db {
@@ -26,7 +27,12 @@ impl Db {
     pub fn open(path: &std::path::Path, clock: Arc<dyn Clock>) -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let store = rt.block_on(Store::open(path, clock))?;
-        Ok(Self { rt, store })
+        Ok(Self { rt, store, path: path.to_path_buf() })
+    }
+
+    /// The database file.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// The store (for async code run through [`Db::block_on`]).

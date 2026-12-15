@@ -371,11 +371,11 @@ fn feeds_films_watchlist_to_watched() {
     let mut t = fresh();
     mode(&mut t, "personal");
     go(&mut t, '0');
-    assert!(render(&t, 140, 44).contains("data provider"), "soccer explains the missing provider");
+    assert!(render(&t, 140, 44).contains("Following"), "soccer explains how to get matches");
     sub(&mut t, "Watchlist");
     key(&mut t, KeyCode::Char('n'));
-    set(&mut t, 0, "https://www.imdb.com/title/tt0111161/");
-    save(&mut t);
+    line(&mut t, "https://www.imdb.com/title/tt0111161/");
+    ok(&t);
     assert_eq!(cell(&t, 0, 0), "tt0111161");
     key(&mut t, KeyCode::Char('l'));
     key(&mut t, KeyCode::Enter);
@@ -391,14 +391,16 @@ fn feeds_films_watchlist_to_watched() {
 }
 
 #[test]
-fn feeds_rejects_bad_imdb_ids_on_the_field() {
+fn feeds_title_search_needs_a_key() {
     let mut t = fresh();
     mode(&mut t, "personal");
     go(&mut t, '0');
     sub(&mut t, "Watchlist");
     key(&mut t, KeyCode::Char('n'));
-    set(&mut t, 0, "shawshank");
-    assert!(t.app.form.as_ref().unwrap().field_problems(0).next().is_some());
+    line(&mut t, "shawshank");
+    let (msg, err, _) = t.app.toast.clone().unwrap();
+    assert!(err && msg.contains("Integrations"), "a title search needs an OMDb key: {msg}");
+    assert!(t.app.rows.is_empty());
 }
 
 /// Every module and sub-view, in every default mode, draws at small and large sizes.
