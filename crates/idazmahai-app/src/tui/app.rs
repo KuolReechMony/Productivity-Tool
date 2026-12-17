@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use idazmahai_core::Id;
-use idazmahai_core::settings::{Mode, Module};
+use idazmahai_core::settings::Module;
 use idazmahai_core::time::Clock;
 use idazmahai_vault::{DataKey, TotpEnrollment, Vault};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -162,8 +162,6 @@ pub enum Purpose {
     Sort,
     /// `f`: status filter.
     Filter,
-    /// `m`: mode switcher.
-    Mode,
 }
 
 /// The command line while it collects input.
@@ -257,10 +255,6 @@ pub struct App {
     pub sort: Option<(usize, bool)>,
     /// Show archived records (`zA`).
     pub show_archived: bool,
-    /// Modes in rail order.
-    pub modes: Vec<Mode>,
-    /// The active mode.
-    pub active_mode: Option<Mode>,
     /// The current toast and whether it is an error.
     pub toast: Option<(String, bool, Instant)>,
     /// All toasts this session (`:messages`).
@@ -312,8 +306,6 @@ impl App {
             status_filter: None,
             sort: None,
             show_archived: false,
-            modes: vec![],
-            active_mode: None,
             toast: None,
             messages: vec![],
             help: false,
@@ -430,23 +422,7 @@ impl App {
         if let Err(e) = self.db.write(async |tx| tx.generate_all().await) {
             self.toast(store_msg(&e), true);
         }
-        self.reload_modes();
         self.reload();
-    }
-
-    fn reload_modes(&mut self) {
-        match self.db.modes() {
-            Ok((m, a)) => {
-                self.modes = m;
-                self.active_mode = a;
-            }
-            Err(e) => self.toast(store_msg(&e), true),
-        }
-    }
-
-    /// True if module `m` is enabled by the active mode (**MD4**).
-    pub fn enabled(&self, m: Module) -> bool {
-        m == Module::Account || self.active_mode.as_ref().is_none_or(|a| a.modules.contains(&m))
     }
 
     /// Reloads the current list, keeping the selection on the same record when possible.
@@ -520,14 +496,8 @@ impl App {
         };
     }
 
-    /// Switches module (refused when the active mode disables it, **MD4**).
+    /// Switches module.
     pub fn goto(&mut self, idx: usize) {
-        let m = self.modules[idx].module;
-        if !self.enabled(m) {
-            let mode = self.active_mode.as_ref().map(|a| a.name.as_str().to_uppercase()).unwrap_or_default();
-            self.toast(format!("{} is off in {mode} mode: [m] switch mode", self.modules[idx].name), true);
-            return;
-        }
         if self.form.is_some() {
             self.toast("finish the form first: [w] save, [q] discard", true);
             return;
@@ -687,7 +657,6 @@ impl App {
                     KeyCode::Enter => {
                         self.secret_to_save = None;
                         self.screen = Screen::Main;
-                        self.reload_modes();
                         self.reload();
                     }
                     _ => {}
@@ -783,11 +752,6 @@ impl App {
             }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('L') => self.lock(),
-            KeyCode::Char('m') => {
-                let opts: Vec<Opt> =
-                    self.modes.iter().map(|m| Opt::new(m.meta.id.to_string(), m.name.as_str())).collect();
-                self.ask_typed("mode", String::new(), Purpose::Mode, Kind::Choice, opts);
-            }
             KeyCode::Char('o') => {
                 if let Some((col, asc)) = self.sort {
                     self.sort = Some((col, !asc));
@@ -1449,11 +1413,6 @@ impl App {
                 self.cursor = 0;
                 self.refilter();
             }
-            Purpose::Mode => {
-                if let Ok(u) = text.parse::<uuid::Uuid>() {
-                    self.activate_mode(Id(u));
-                }
-            }
         }
         Effect::None
     }
@@ -1591,7 +1550,6 @@ impl App {
                 }
             }
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
-            AppCmd::ActivateMode(id) => self.activate_mode(id),
             AppCmd::Sync => self.sync_now(),
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
@@ -1602,21 +1560,6 @@ impl App {
                     action: ConfirmAction::Purge(rec, id, title),
                 });
             }
-        }
-    }
-
-    fn activate_mode(&mut self, id: Id) {
-        match self.db.write(async |tx| tx.activate_mode(id).await) {
-            Ok(m) => {
-                self.toast(format!("mode: {}", m.name.as_str()), false);
-                self.reload_modes();
-                if !self.enabled(self.module().module) {
-                    self.cur = self.modules.iter().position(|m| m.module == Module::Account).unwrap_or(0);
-                    self.subs[self.cur] = 0;
-                }
-                self.reload();
-            }
-            Err(e) => self.toast(store_msg(&e), true),
         }
     }
 
@@ -1729,13 +1672,6 @@ impl App {
                 let text = if last.is_empty() { "no messages".to_string() } else { last.join(" · ") };
                 self.toast = Some((text, false, Instant::now()));
             }
-            "mode" => match self.modes.iter().find(|m| m.name.as_str().eq_ignore_ascii_case(arg)) {
-                Some(m) => self.activate_mode(m.meta.id),
-                None => {
-                    let names: Vec<_> = self.modes.iter().map(|m| m.name.as_str().to_lowercase()).collect();
-                    self.toast(format!("modes: {}", names.join(", ")), true);
-                }
-            },
             "new" => {
                 if let Some(i) = self
                     .modules

@@ -135,17 +135,16 @@ pub fn run(db: &Db, net: &Net, job: &FetchJob) -> Outcome {
     out
 }
 
-/// Runs every due job whose integration is enabled and whose module the active mode runs
-/// (**MD5**). Returns `(job, outcome)` per job that ran.
+/// Runs every due job whose integration and job are enabled. Returns `(job, outcome)` per job
+/// that ran.
 pub fn run_due(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
     let now = db.clock().now();
     let Ok(due) = db.read(async |c| idazmahai_store::integrations::due_jobs(c, now).await) else { return vec![] };
     let integs = db.read(async |c| live::<Integration>(c, false).await).unwrap_or_default();
-    let mode = db.read(async |c| idazmahai_store::settings::active_mode(c).await).ok().flatten();
     let mut out = vec![];
     for j in due {
         let Some(i) = integs.iter().find(|i| i.meta.id == j.integration_id.id) else { continue };
-        if mode.as_ref().is_some_and(|m| j.blocked_by(i, m).is_some()) || !i.enabled {
+        if j.blocked_by(i).is_some() {
             continue;
         }
         out.push((j.name.as_str().to_string(), run(db, net, &j)));
@@ -153,7 +152,7 @@ pub fn run_due(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
     out
 }
 
-/// Runs every job of the Feeds module now (`r`), ignoring schedules and modes; jobs of
+/// Runs every job of the Feeds module now (`r`), ignoring schedules; jobs of
 /// integrations that are off or have no key are reported, not run.
 pub fn run_all(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
     let jobs = db.read(async |c| live::<FetchJob>(c, false).await).unwrap_or_default();

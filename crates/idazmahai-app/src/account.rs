@@ -35,7 +35,7 @@ impl<'a> Account<'a> {
         Ok(load_auth(&mut r).await?)
     }
 
-    /// First run: creates the account, the user settings and the default modes in one
+    /// First run: creates the account, the user settings in one
     /// transaction. Returns the 24-word recovery key (show it once) and the data key.
     pub async fn setup(&self, username: &str, password: &SecretString) -> Result<(SecretString, DataKey)> {
         if self.load().await?.is_some() {

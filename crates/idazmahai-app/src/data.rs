@@ -8,7 +8,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use idazmahai_core::Clock;
 use idazmahai_core::events::EventData;
-use idazmahai_core::settings::Mode;
 use idazmahai_core::tasks::TaskData;
 use idazmahai_core::wikis::Wiki;
 use idazmahai_core::{Id, Record};
@@ -117,17 +116,6 @@ impl Db {
     /// The trash across tasks, events and wikis.
     pub fn trash(&self) -> StoreResult<Vec<TrashItem>> {
         self.rt.block_on(async { idazmahai_store::queries::trash_items(&mut *self.store.read().await?).await })
-    }
-
-    /// Live modes in rail order, and the active one.
-    pub fn modes(&self) -> StoreResult<(Vec<Mode>, Option<Mode>)> {
-        self.rt.block_on(async {
-            let mut c = self.store.read().await?;
-            Ok((
-                idazmahai_store::settings::list_modes(&mut c).await?,
-                idazmahai_store::settings::active_mode(&mut c).await?,
-            ))
-        })
     }
 
     /// One record by id.

@@ -114,8 +114,6 @@ fn fresh_with(prep: impl FnOnce(&Db)) -> T {
     line(&mut t, "correct horse");
     key(&mut t, KeyCode::Enter);
     assert!(matches!(t.app.screen, Screen::Main));
-    key(&mut t, KeyCode::Char(':'));
-    line(&mut t, "mode personal");
     t
 }
 

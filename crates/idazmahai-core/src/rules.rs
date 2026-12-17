@@ -953,36 +953,6 @@ pub const RULES: &[Rule] = &[
         text: "The account always has a recovery key: 24 BIP-39 words (256 bits) created at setup and shown once. It works with or without 2FA and is not used up. Replacing it (`regenerate_recovery_key`) needs the password plus, with 2FA on, an authenticator or recovery code; the old key stops working. New recovery codes can only be generated while logged in, with an authenticator code (not a recovery code).",
     },
     Rule {
-        id: "MD1",
-        area: "Mode",
-        check: Check::Always,
-        text: "exactly one Active, Live mode has `is_active = true`",
-    },
-    Rule {
-        id: "MD2",
-        area: "Mode",
-        check: Check::Always,
-        text: "`Account ∈ modules` for every mode (settings, trash and mode switching are always reachable)",
-    },
-    Rule {
-        id: "MD3",
-        area: "Mode",
-        check: Check::Always,
-        text: "`name.to_lowercase()` is UNIQUE; `modules` has no duplicates",
-    },
-    Rule {
-        id: "MD4",
-        area: "Mode",
-        check: Check::Behaviour,
-        text: "a disabled module is dimmed in the rail and cannot be opened; its records still exist, still count in analytics, and can still be referenced (e.g. a Task linked to a Course while in Work mode).",
-    },
-    Rule {
-        id: "MD5",
-        area: "Mode",
-        check: Check::Behaviour,
-        text: "with `pause_jobs_of_disabled`, FetchJobs whose module is disabled are skipped (logged as `skipped:mode`), which also saves API quota.",
-    },
-    Rule {
         id: "SE1",
         area: "Recurrence",
         check: Check::Always,

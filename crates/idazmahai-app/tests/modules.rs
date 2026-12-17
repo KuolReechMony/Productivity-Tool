@@ -53,12 +53,6 @@ fn line(t: &mut T, s: &str) -> Effect {
     key(t, KeyCode::Enter)
 }
 
-fn mode(t: &mut T, name: &str) {
-    key(t, KeyCode::Char(':'));
-    line(t, &format!("mode {name}"));
-    assert!(t.app.active_mode.as_ref().unwrap().name.as_str().eq_ignore_ascii_case(name));
-}
-
 fn go(t: &mut T, window: char) {
     key(t, KeyCode::Char('g'));
     key(t, KeyCode::Char(window));
@@ -239,7 +233,6 @@ fn career_prospect_to_position() {
 #[test]
 fn school_course_session_assignment_and_requirement() {
     let mut t = fresh();
-    mode(&mut t, "study");
     go(&mut t, '5');
     key(&mut t, KeyCode::Char('n'));
     set(&mut t, 0, "CS101");
@@ -276,7 +269,6 @@ fn school_course_session_assignment_and_requirement() {
     ok(&t);
     assert_eq!(t.app.rows[0].status, "Acquired");
     // The linked task exists in Tasks.
-    mode(&mut t, "study");
     go(&mut t, '1');
     assert!(t.app.rows.iter().any(|r| r.title == "Homework 1"));
 }
@@ -284,7 +276,6 @@ fn school_course_session_assignment_and_requirement() {
 #[test]
 fn food_recipe_scales_and_logs_cooking() {
     let mut t = fresh();
-    mode(&mut t, "personal");
     go(&mut t, '6');
     key(&mut t, KeyCode::Char('n'));
     set(&mut t, 0, "Pancakes");
@@ -369,7 +360,6 @@ fn items_document_expiry() {
 #[test]
 fn feeds_films_watchlist_to_watched() {
     let mut t = fresh();
-    mode(&mut t, "personal");
     go(&mut t, '0');
     assert!(render(&t, 140, 44).contains("Following"), "soccer explains how to get matches");
     sub(&mut t, "Watchlist");
@@ -393,7 +383,6 @@ fn feeds_films_watchlist_to_watched() {
 #[test]
 fn feeds_title_search_needs_a_key() {
     let mut t = fresh();
-    mode(&mut t, "personal");
     go(&mut t, '0');
     sub(&mut t, "Watchlist");
     key(&mut t, KeyCode::Char('n'));
@@ -403,21 +392,18 @@ fn feeds_title_search_needs_a_key() {
     assert!(t.app.rows.is_empty());
 }
 
-/// Every module and sub-view, in every default mode, draws at small and large sizes.
+/// Every module and sub-view draws at small and large sizes.
 #[test]
 fn every_module_and_sub_view_renders() {
     let mut t = fresh();
-    for m in ["work", "study", "personal"] {
-        mode(&mut t, m);
-        for w in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a'] {
-            go(&mut t, w);
-            let n = t.app.module().views.len();
-            for _ in 0..n {
-                for (cols, rows) in [(80, 24), (213, 52)] {
-                    render(&t, cols, rows);
-                }
-                key(&mut t, KeyCode::Char(']'));
+    for w in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a'] {
+        go(&mut t, w);
+        let n = t.app.module().views.len();
+        for _ in 0..n {
+            for (cols, rows) in [(80, 24), (213, 52)] {
+                render(&t, cols, rows);
             }
+            key(&mut t, KeyCode::Char(']'));
         }
     }
 }
@@ -454,7 +440,6 @@ fn trashing_an_application_updates_its_prospect() {
 #[test]
 fn trashing_a_course_trashes_its_children() {
     let mut t = fresh();
-    mode(&mut t, "study");
     go(&mut t, '5');
     key(&mut t, KeyCode::Char('n'));
     set(&mut t, 0, "MA1");

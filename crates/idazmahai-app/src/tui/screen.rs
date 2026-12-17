@@ -216,7 +216,7 @@ pub enum Act {
     App(AppCmd),
 }
 
-/// Flows that need the app's state (the data key, the account, modes).
+/// Flows that need the app's state (the data key, the account).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppCmd {
     /// Change the password.
@@ -229,8 +229,6 @@ pub enum AppCmd {
     RecoveryCodes,
     /// Make a new 24-word recovery key.
     RecoveryKey,
-    /// Activate a mode.
-    ActivateMode(Id),
     /// Purge a trashed record after confirmation: `(record, id, title)`.
     Purge(&'static str, Id, String),
     /// Run every Feeds sync job now (in the background when the worker runs).

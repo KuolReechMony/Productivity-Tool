@@ -240,7 +240,6 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_top(f: &mut Frame, app: &App, r: Rect) {
-    let mode = app.active_mode.as_ref().map(|m| m.name.as_str().to_uppercase()).unwrap_or_default();
     let m = app.module();
     let mut right = format!("{}:{}", m.key, m.name.to_uppercase());
     if m.views.len() > 1 {
@@ -249,11 +248,7 @@ fn draw_top(f: &mut Frame, app: &App, r: Rect) {
     if app.form.is_some() {
         right.push_str(" // EDIT");
     }
-    let left = Line::from(vec![
-        Span::styled(" IDAZMAHAI ", fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD)),
-        Span::raw(" "),
-        Span::styled(format!("[{mode}]"), fg(ACCENT)),
-    ]);
+    let left = Line::from(vec![Span::styled(" IDAZMAHAI ", fg(BG).bg(ACCENT).add_modifier(Modifier::BOLD))]);
     f.render_widget(Paragraph::new(left).style(Style::new().bg(SURFACE)), r);
     f.render_widget(
         Paragraph::new(Span::styled(format!("{right} "), fg(FG).add_modifier(Modifier::BOLD)))
@@ -270,19 +265,24 @@ fn draw_rail(f: &mut Frame, app: &App, r: Rect) {
     let item = |lines: &mut Vec<Line<'static>>, i: usize| {
         let m = &app.modules[i];
         let active = i == app.cur;
-        let enabled = app.enabled(m.module);
-        let style = if active {
-            fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else if enabled {
-            fg(FG)
+        // The window you are in is green on a highlighted row, so it stands out at a glance.
+        let (style, num) = if active {
+            let s = fg(OK).bg(SURFACE_HI).add_modifier(Modifier::BOLD);
+            (s, s)
         } else {
-            fg(BORDER)
+            (fg(FG), fg(KEY).add_modifier(Modifier::BOLD))
         };
-        let bar = if active { Span::styled("▌", fg(ACCENT)) } else { Span::raw(" ") };
-        let num =
-            Span::styled(m.key.to_string(), if enabled { fg(KEY).add_modifier(Modifier::BOLD) } else { fg(BORDER) });
-        lines.push(Line::from(vec![bar.clone(), num, Span::raw(" "), Span::styled(m.icon, style)]));
-        lines.push(Line::from(vec![bar, Span::styled(m.name.to_string(), style)]));
+        let bar = if active { Span::styled("▌", fg(OK)) } else { Span::raw(" ") };
+        let pad = |text: String| {
+            let w = (inner.width as usize).saturating_sub(1);
+            if active { format!("{text:<w$}") } else { text }
+        };
+        lines.push(Line::from(vec![
+            bar.clone(),
+            Span::styled(m.key.to_string(), num),
+            Span::styled(pad(format!(" {}", m.icon)), style),
+        ]));
+        lines.push(Line::from(vec![bar, Span::styled(pad(m.name.to_string()), style)]));
         if tall {
             lines.push(Line::from(""));
         }
@@ -879,7 +879,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
             ],
         ),
         ("Typing", &[("Ctrl-u", "clear"), ("Ctrl-w", "word"), ("Ctrl-r", "saved value"), ("Esc", "cancel")]),
-        ("App", &[("m", "switch mode"), ("L", "lock"), ("?", "this help"), (":q", "quit")]),
+        ("App", &[("L", "lock"), ("?", "this help"), (":q", "quit")]),
         (
             "Commands",
             &[
@@ -891,7 +891,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
                 (":unarchive", ""),
             ],
         ),
-        ("", &[(":trash", ""), (":restore", "trash"), (":mode <name>", ""), (":passwd", ""), (":set nu|rnu|nonu", "")]),
+        ("", &[(":trash", ""), (":restore", "trash"), (":passwd", ""), (":set nu|rnu|nonu", "")]),
     ];
     let mut lines = vec![];
     for (head, ks) in rows {

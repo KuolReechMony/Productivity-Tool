@@ -416,23 +416,29 @@ fn wiki_notes_come_from_the_editor() {
 }
 
 #[test]
-fn modes_disable_modules() {
+fn every_window_opens_and_the_active_one_is_green() {
     let mut t = fresh();
     setup(&mut t);
-    let m = t
-        .app
-        .modes
-        .iter()
-        .find(|m| !m.modules.contains(&Module::Events))
-        .cloned()
-        .expect("a default mode without Events");
-    key(&mut t, KeyCode::Char(':'));
-    line(&mut t, &format!("mode {}", m.name.as_str()));
-    assert_eq!(t.app.active_mode.as_ref().unwrap().meta.id, m.meta.id);
-    let before = t.app.module().module;
-    go(&mut t, '2');
-    assert_eq!(t.app.module().module, before);
-    assert!(t.app.toast.as_ref().unwrap().1);
+    for (w, m) in [('2', Module::Events), ('5', Module::College), ('6', Module::Nutrition), ('0', Module::Feeds)] {
+        go(&mut t, w);
+        assert_eq!(t.app.module().module, m, "no modes: every window can be opened");
+    }
+    // `m` no longer switches anything.
+    key(&mut t, KeyCode::Char('m'));
+    assert!(t.app.prompt.is_none());
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    term.draw(|f| idazmahai_app::tui::view::draw(f, &t.app)).unwrap();
+    let buf = term.backend().buffer();
+    let feeds = (0..40)
+        .flat_map(|y| (110..120).map(move |x| (x, y)))
+        .find(|&(x, y)| buf[(x, y)].symbol() == "F" && buf[(x + 1, y)].symbol() == "e")
+        .expect("Feeds in the rail");
+    assert_eq!(buf[feeds].fg, idazmahai_app::tui::style::OK, "the active window is green");
+    let tasks = (0..40)
+        .flat_map(|y| (110..120).map(move |x| (x, y)))
+        .find(|&(x, y)| buf[(x, y)].symbol() == "T" && buf[(x + 1, y)].symbol() == "a")
+        .expect("Tasks in the rail");
+    assert_ne!(buf[tasks].fg, idazmahai_app::tui::style::OK);
 }
 
 #[test]

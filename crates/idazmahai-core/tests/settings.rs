@@ -1,9 +1,9 @@
-//! UserSettings (US1–US3) and Mode (MD1–MD5) rules.
+//! UserSettings rules (US1–US3).
 
 use idazmahai_core::settings::*;
 use idazmahai_core::tasks::TzName;
 use idazmahai_core::time::{Clock, FakeClock};
-use idazmahai_core::types::{Availability, NonEmptyString, Range};
+use idazmahai_core::types::{Availability, Range};
 use jiff::ToSpan;
 
 fn c() -> FakeClock {
@@ -59,49 +59,4 @@ fn rule_us3_settings_cannot_be_trashed() {
     let mut s = settings(&c);
     s.meta.trash(&c).unwrap();
     assert!(s.validate(&c).unwrap_err().has_rule("US3"));
-}
-
-fn name(s: &str) -> NonEmptyString {
-    NonEmptyString::parse(s).unwrap()
-}
-
-#[test]
-fn rule_md1_active_mode_must_be_live() {
-    let c = c();
-    let mut m = Mode::try_new(&c, name("Work"), vec![Module::Account], 0).unwrap().with_active(&c, true).unwrap();
-    m.meta.trash(&c).unwrap();
-    assert!(m.validate(&c).unwrap_err().has_rule("MD1"));
-}
-
-#[test]
-fn rule_md2_account_always_enabled() {
-    let c = c();
-    assert!(Mode::try_new(&c, name("X"), vec![Module::Tasks], 0).unwrap_err().has_rule("MD2"));
-    assert!(Mode::defaults(&c).iter().all(|m| m.modules.contains(&Module::Account)));
-}
-
-#[test]
-fn rule_md3_modules_unique() {
-    let c = c();
-    let e = Mode::try_new(&c, name("X"), vec![Module::Account, Module::Tasks, Module::Tasks], 0).unwrap_err();
-    assert!(e.has_rule("MD3"));
-}
-
-#[test]
-fn rule_md4_disabled_module_cannot_be_opened() {
-    let c = c();
-    let study = &Mode::defaults(&c)[1];
-    assert!(study.can_open(Module::College));
-    assert!(!study.can_open(Module::Finance));
-}
-
-#[test]
-fn rule_md5_jobs_of_disabled_modules_paused() {
-    let c = c();
-    let work = Mode::defaults(&c).remove(0);
-    assert!(!work.runs_jobs_of(Module::Feeds));
-    assert!(work.runs_jobs_of(Module::Finance));
-    let m = work.clone();
-    let work = work.try_update(&c, m.name, m.modules, false).unwrap();
-    assert!(work.runs_jobs_of(Module::Feeds));
 }

@@ -767,12 +767,10 @@ impl FetchJob {
         self.meta.touch(clock);
     }
 
-    /// **MD5** / skipped jobs: why this job wouldn't run now.
-    pub fn blocked_by(&self, integration: &Integration, mode: &crate::settings::Mode) -> Option<&'static str> {
+    /// Why this job wouldn't run now, if it wouldn't.
+    pub fn blocked_by(&self, integration: &Integration) -> Option<&'static str> {
         if !integration.enabled {
             Some("integration disabled")
-        } else if !mode.runs_jobs_of(self.module) {
-            Some("module paused in this mode")
         } else if !self.enabled {
             Some("job disabled")
         } else {

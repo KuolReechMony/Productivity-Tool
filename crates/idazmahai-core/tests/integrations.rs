@@ -2,7 +2,7 @@
 
 use idazmahai_core::auth::EncryptedSecret;
 use idazmahai_core::integrations::*;
-use idazmahai_core::settings::{Mode, Module};
+use idazmahai_core::settings::Module;
 use idazmahai_core::time::{Clock, FakeClock, SignedDuration, SpanVal};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{Id, Ref};
@@ -183,9 +183,8 @@ fn fetch_job_schedules_and_backs_off() {
     assert_eq!(live.next_after(kickoff, &c.tz(), &[kickoff]), Some(kickoff + SignedDuration::from_mins(2)));
     assert_eq!(live.next_after(kickoff + SignedDuration::from_hours(3), &c.tz(), &[kickoff]), None);
 
-    // MD5: a job of a module paused in the current mode is blocked
-    let study = &Mode::defaults(&c)[1];
-    assert_eq!(live.blocked_by(&i, study), Some("module paused in this mode"));
-    let personal = &Mode::defaults(&c)[2];
-    assert_eq!(live.blocked_by(&i, personal), None);
+    // A job is blocked only by its own switch or its integration's.
+    assert_eq!(live.blocked_by(&i), None);
+    let off = live.set_enabled(&c, false).unwrap();
+    assert_eq!(off.blocked_by(&i), Some("job disabled"));
 }

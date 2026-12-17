@@ -1,13 +1,13 @@
-//! Settings, modes and UI state against the real schema.
+//! Settings and UI state against the real schema.
 
 mod common;
 
-use common::{s, store};
+use common::store;
 use idazmahai_core::Record;
-use idazmahai_core::settings::{Mode, Module, UserSettings};
+use idazmahai_core::settings::UserSettings;
 use idazmahai_core::tasks::TzName;
 use idazmahai_core::types::Availability;
-use idazmahai_store::settings::{active_mode, list_modes, load_settings, ui_state};
+use idazmahai_store::settings::{load_settings, ui_state};
 use idazmahai_store::{Repo, StoreError};
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,7 @@ async fn log_rows(st: &idazmahai_store::store::Store, rt: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn bootstrap_creates_settings_and_default_modes_once() {
+async fn bootstrap_creates_settings_once_and_no_modes() {
     let t = store().await;
     let st = &t.store;
     let mut tx = st.write().await.unwrap();
@@ -35,12 +35,12 @@ async fn bootstrap_creates_settings_and_default_modes_once() {
     let b = tx.bootstrap(TzName::parse("UTC").unwrap(), hours()).await.unwrap();
     assert_eq!(a, b);
     assert_eq!(load_settings(tx.conn()).await.unwrap().unwrap(), a);
-    let modes = list_modes(tx.conn()).await.unwrap();
-    assert_eq!(
-        modes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
-        ["Work", "Study", "Personal", "Entertainment"]
-    );
-    assert_eq!(active_mode(tx.conn()).await.unwrap().unwrap().name.as_str(), "Work");
+    // Modes were removed (migration 0019): no tables, no history.
+    let tables: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name IN ('modes', 'mode_modules')")
+        .fetch_one(tx.conn())
+        .await
+        .unwrap();
+    assert_eq!(tables, 0);
     tx.commit().await.unwrap();
 }
 
@@ -90,60 +90,6 @@ async fn rule_us3_settings_cannot_be_trashed_or_purged() {
     assert!(tx.trash::<UserSettings>(s0.meta.id).await.unwrap_err().has_rule("US3"));
     assert!(tx.archive::<UserSettings>(s0.meta.id).await.unwrap_err().has_rule("US3"));
     assert!(tx.purge::<UserSettings>(s0.meta.id).await.unwrap_err().has_rule("US3"));
-}
-
-#[tokio::test]
-async fn rule_md1_exactly_one_active_mode() {
-    let t = store().await;
-    let st = &t.store;
-    let mut tx = st.write().await.unwrap();
-    tx.bootstrap(tz(), hours()).await.unwrap();
-    let modes = list_modes(tx.conn()).await.unwrap();
-    let study = tx.activate_mode(modes[1].meta.id).await.unwrap();
-    assert!(study.is_active);
-    let active: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM modes WHERE is_active = 1").fetch_one(tx.conn()).await.unwrap();
-    assert_eq!(active, 1);
-    // the active mode can't be trashed or purged
-    assert!(tx.trash::<Mode>(study.meta.id).await.unwrap_err().has_rule("MD1"));
-    assert!(tx.purge::<Mode>(study.meta.id).await.unwrap_err().has_rule("MD1"));
-    // is_active only changes through activate_mode
-    let mut flipped = modes[2].clone();
-    flipped.is_active = true;
-    assert!(tx.save_mode("edit", &modes[2], &flipped).await.unwrap_err().has_rule("MD1"));
-    // a second active row is rejected by the index
-    let e = StoreError::from(sqlx::query("UPDATE modes SET is_active = 1").execute(tx.conn()).await.unwrap_err());
-    assert!(e.has_rule("MD1"), "{e}");
-    // a trashed mode can't be activated
-    tx.trash::<Mode>(modes[3].meta.id).await.unwrap();
-    assert!(tx.activate_mode(modes[3].meta.id).await.unwrap_err().has_rule("L3"));
-    // switches are logged: 3 bootstrap-era creates aside, there are activate/deactivate rows
-    tx.commit().await.unwrap();
-    let switches: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM change_log WHERE record_type = 'Mode' AND action IN ('activate', 'deactivate')",
-    )
-    .fetch_one(st.raw_writer())
-    .await
-    .unwrap();
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT action, coalesce(after, '') FROM change_log WHERE record_type = 'Mode'")
-            .fetch_all(st.raw_writer())
-            .await
-            .unwrap();
-    assert_eq!(switches, 3, "{rows:?}");
-}
-
-#[tokio::test]
-async fn rule_md3_mode_names_unique() {
-    let t = store().await;
-    let st = &t.store;
-    let mut tx = st.write().await.unwrap();
-    tx.bootstrap(tz(), hours()).await.unwrap();
-    let dup = Mode::try_new(st.clock(), s("work"), vec![Module::Account], 9).unwrap();
-    assert!(tx.create_mode(&dup).await.unwrap_err().has_rule("MD3"));
-    let ok = Mode::try_new(st.clock(), s("Travel"), vec![Module::Events, Module::Account], 9).unwrap();
-    tx.create_mode(&ok).await.unwrap();
-    assert_eq!(Mode::get(tx.conn(), ok.meta.id).await.unwrap().unwrap(), ok);
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

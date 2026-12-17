@@ -1,9 +1,9 @@
-//! Account: Profile · Security · Modes · Tags · Places · Contacts ·
+//! Account: Profile · Security · Tags · Places · Contacts ·
 //! Links · Trash. Tags, Places, Contacts and Links are the shared records other modules point at.
 
 use idazmahai_core::Id;
 use idazmahai_core::primitives::{Contact, Location, Resource, Tag};
-use idazmahai_core::settings::{Mode, Module, UserSettings};
+use idazmahai_core::settings::UserSettings;
 use idazmahai_core::tasks::TzName;
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_store::StoreResult;
@@ -18,7 +18,6 @@ pub fn views() -> Vec<Box<dyn View>> {
     vec![
         Box::new(Profile),
         Box::new(Security),
-        Box::new(Modes),
         Box::new(Library(Lib::Tags)),
         Box::new(Library(Lib::Places)),
         Box::new(Library(Lib::Contacts)),
@@ -162,126 +161,6 @@ impl View for Security {
             _ => Act::Unhandled,
         }
     }
-}
-
-// ───────────────────────────── Modes ─────────────────────────────
-
-/// Modes: named sets of enabled modules.
-pub struct Modes;
-
-fn module_opts() -> Vec<Opt> {
-    use Module::*;
-    Opt::enums(&[Tasks, Events, Finance, Career, College, Nutrition, Wikis, Checklists, Inventory, Feeds, Account])
-}
-
-fn parse_module(s: &str) -> Option<Module> {
-    use Module::*;
-    [Tasks, Events, Finance, Career, College, Nutrition, Wikis, Checklists, Inventory, Feeds, Account]
-        .into_iter()
-        .find(|m| format!("{m:?}") == s)
-}
-
-impl View for Modes {
-    fn name(&self) -> &'static str {
-        "Modes"
-    }
-    fn columns(&self) -> Vec<Col> {
-        vec![col("MODE", W::Fixed(12), 0), col("MODULES", W::Flex(10), 0)]
-    }
-    fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
-        let modes = cx.db.read(async |c| idazmahai_store::settings::list_modes(c).await)?;
-        Ok(modes
-            .iter()
-            .map(|m| {
-                let mods: Vec<String> = m.modules.iter().map(|x| format!("{x:?}")).collect();
-                Item {
-                    id: m.meta.id,
-                    record: "Mode",
-                    glyph: if m.is_active { ("●", Tone::Accent) } else { ("○", Tone::Dim) },
-                    cells: vec![Cell::text(m.name.as_str()), Cell::text(mods.join(", ")).dim()],
-                    status: if m.is_active { "Active".into() } else { "Inactive".into() },
-                    title: m.name.as_str().into(),
-                    details: vec![
-                        Detail::Heading(m.name.as_str().into()),
-                        kv("Active", if m.is_active { "yes" } else { "no" }),
-                        kv("Modules", mods.join(", ")),
-                        kv("Pause other jobs", if m.pause_jobs_of_disabled { "yes" } else { "no" }),
-                    ],
-                    archived: false,
-                }
-            })
-            .collect())
-    }
-    fn keys(&self) -> Vec<(&'static str, &'static str)> {
-        vec![("Enter", "activate")]
-    }
-    fn lifecycle(&self) -> bool {
-        false
-    }
-    fn enter(&self, _cx: &Ctx<'_>, it: &Item) -> Act {
-        Act::App(AppCmd::ActivateMode(it.id))
-    }
-    fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
-        Ok(Some(mode_form(cx, None)?))
-    }
-    fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
-        Ok(Some(mode_form(cx, get::<Mode>(cx, it.id)?)?))
-    }
-}
-
-fn mode_form(cx: &Ctx<'_>, m: Option<Mode>) -> StoreResult<Form> {
-    let count = cx.db.read(async |c| idazmahai_store::settings::list_modes(c).await)?.len();
-    let g = |f: fn(&Mode) -> Option<String>| m.as_ref().and_then(f);
-    let f = Form::new(
-        m.as_ref().map_or("New mode".into(), |m| format!("Edit mode — {}", m.name.as_str())),
-        "mode",
-        m.is_none(),
-    )
-    .field(Field::new("Name", Kind::Text).req().saved(g(|m| Some(m.name.as_str().into()))))
-    .field(
-        Field::new("Modules", Kind::Multi)
-            .req()
-            .opts(module_opts())
-            .saved(g(|m| Some(m.modules.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(",")))),
-    )
-    .field(
-        Field::new("Pause other jobs", Kind::Bool)
-            .saved(g(|m| Some(if m.pause_jobs_of_disabled { "yes".into() } else { "no".into() }))),
-    );
-    Ok(f.rules(&[("MD2", 1), ("MD3", 1)]).plan(cx.clock, move |v| {
-        let c = v.clock;
-        let name = v.text(0);
-        let mods: Vec<Module> = v.raw(1).unwrap_or_default().split(',').filter_map(parse_module).collect();
-        let pause = v.bool(2);
-        v.stop()?;
-        let name = name?;
-        match &m {
-            None => {
-                let mut n = v.ok(None, Mode::try_new(c, name, mods, count.min(250) as u8))?;
-                n.pause_jobs_of_disabled = pause;
-                let id = n.meta.id;
-                Some(save(move |tx| {
-                    Box::pin(async move {
-                        tx.create_mode(&n).await?;
-                        Ok(Some(id))
-                    })
-                }))
-            }
-            Some(m) => {
-                if !(v.changed(0) || v.changed(1) || v.changed(2)) {
-                    return Some(Out::NoChange);
-                }
-                let after = v.ok(None, m.clone().try_update(c, name, mods, pause))?;
-                let (b, id) = (m.clone(), m.meta.id);
-                Some(save(move |tx| {
-                    Box::pin(async move {
-                        tx.save_mode("update", &b, &after).await?;
-                        Ok(Some(id))
-                    })
-                }))
-            }
-        }
-    }))
 }
 
 // ───────────────────────────── Library ─────────────────────────────
