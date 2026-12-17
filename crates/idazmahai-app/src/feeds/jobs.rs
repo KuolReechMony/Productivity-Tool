@@ -32,8 +32,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// The jobs: name, source, trigger. (`f1.schedule` ran on the single BigBallsData integration
-/// before keys were split per sport; it is archived by [`seed`] and `f1.calendar` replaces it.)
+/// The jobs: name, source, trigger.
 pub fn job_specs() -> Vec<(&'static str, Source, JobTrigger)> {
     let every = |h: i64, m: i64| JobTrigger::Every { every: SpanVal(jiff::Span::new().hours(h).minutes(m)) };
     vec![
@@ -46,15 +45,8 @@ pub fn job_specs() -> Vec<(&'static str, Source, JobTrigger)> {
     ]
 }
 
-/// Name of the single BigBallsData integration from before keys were split per sport.
-const LEGACY_BBS: &str = "BigBallsData";
-
 /// Creates whatever is missing: one integration per [`Source`] (Open-Meteo enabled, it needs
 /// no key), one tracking list of each kind (**TL1**), and the jobs. Safe to run at every start.
-///
-/// An install from before the split has one integration called `BigBallsData`; it becomes
-/// `BigBallsData Soccer` (its key, if any, stays with it: test it in Me → Integrations), and
-/// its F1 job is archived so the new `f1.calendar` job runs on `BigBallsData F1`.
 pub fn seed(db: &Db) -> Result<(), String> {
     // Each step stands alone, so one feed's problem never keeps another from being set up.
     let mut errors = vec![];
@@ -63,35 +55,11 @@ pub fn seed(db: &Db) -> Result<(), String> {
             errors.push(format!("{what}: {e}"));
         }
     };
-    step("rename", adopt_legacy_bbs(db));
     for src in Source::ALL {
         step(src.name(), seed_source(db, src));
     }
     step("tracking lists", seed_lists(db));
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
-}
-
-/// An install from before the split: `BigBallsData` becomes `BigBallsData Soccer`, and its
-/// F1 job is archived (the F1 integration gets its own).
-fn adopt_legacy_bbs(db: &Db) -> Result<(), String> {
-    let c = db.clock();
-    let existing = db.read(async |x| live::<Integration>(x, true).await).map_err(err)?;
-    let has = |n: &str| existing.iter().any(|i| i.name.as_str().eq_ignore_ascii_case(n));
-    if let Some(old) = existing.iter().find(|i| i.name.as_str() == LEGACY_BBS)
-        && !has(Source::Soccer.name())
-    {
-        let after = old
-            .clone()
-            .try_update(c, nes(Source::Soccer.name()), old.base_url.clone(), old.quota.clone(), old.notes.clone())
-            .map_err(|e| crate::tui::form::plain(&e))?;
-        db.write(async |tx| tx.save_integration("rename", old, &after).await).map_err(err)?;
-    }
-    let jobs = db.read(async |x| live::<FetchJob>(x, false).await).map_err(err)?;
-    if let Some(old) = jobs.iter().find(|j| j.name.as_str() == "f1.schedule") {
-        let id = old.meta.id;
-        db.write(async |tx| tx.archive::<FetchJob>(id).await.map(|_| ())).map_err(err)?;
-    }
-    Ok(())
 }
 
 /// The integration of `src` (enabled at once when it needs no key) and its jobs.
@@ -147,7 +115,7 @@ pub fn run(db: &Db, net: &Net, job: &FetchJob) -> Outcome {
     let out = match name {
         "soccer.fixtures" => soccer_fixtures(db, net, name),
         "soccer.live" => soccer_live(db, net, name),
-        "f1.calendar" | "f1.schedule" => f1_schedule(db, net, name),
+        "f1.calendar" => f1_schedule(db, net, name),
         "weather.hourly" | "weather.nowcast" => weather(db, net, name),
         "films.details" => film_details(db, net, name),
         other => Err(format!("unknown job {other}")),
@@ -181,10 +149,7 @@ pub fn run_due(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
 
 /// The feed a job belongs to.
 pub fn source_of(job: &str) -> Option<Source> {
-    match job {
-        "f1.schedule" => Some(Source::F1),
-        _ => job_specs().into_iter().find(|(n, _, _)| *n == job).map(|(_, s, _)| s),
-    }
+    job_specs().into_iter().find(|(n, _, _)| *n == job).map(|(_, s, _)| s)
 }
 
 /// Runs the jobs of one feed (`Some`) or of every feed (`None`) now, ignoring schedules.

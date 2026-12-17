@@ -1,5 +1,5 @@
--- 0002: tasks. course_id/assignment_id (College) and
--- series columns (Recurrence) are added by later migrations with their modules.
+-- Tasks, with their dependencies and links, the course work they belong to (T10) and the
+-- series that made them.
 
 CREATE TABLE tasks (
   id          BLOB    PRIMARY KEY CHECK (length(id) = 16),
@@ -22,6 +22,11 @@ CREATE TABLE tasks (
   started_at        INTEGER,
   completed_at      INTEGER,
   cancelled_at      INTEGER,
+  course_id         BLOB REFERENCES courses(id) ON DELETE SET NULL,
+  assignment_id     BLOB REFERENCES assignments(id) ON DELETE SET NULL,
+  series_id         BLOB REFERENCES series(id) ON DELETE SET NULL,
+  series_occurrence TEXT,
+  series_detached   INTEGER NOT NULL DEFAULT 0 CHECK (series_detached IN (0, 1)),
   CONSTRAINT L1 CHECK (updated_at >= created_at),
   CONSTRAINT L2_a CHECK (archived_at IS NULL OR archived_at >= created_at),
   CONSTRAINT L2_b CHECK (trashed_at IS NULL OR trashed_at >= created_at),
@@ -39,7 +44,6 @@ CREATE TABLE tasks (
 ) STRICT;
 CREATE UNIQUE INDEX T8 ON tasks (reopened_from) WHERE reopened_from IS NOT NULL;
 CREATE INDEX tasks_status_due ON tasks (status, due_date) WHERE trashed_at IS NULL;
-
 CREATE TRIGGER T6_original_due_immutable BEFORE UPDATE OF original_due_date ON tasks
 WHEN NEW.original_due_date IS NOT OLD.original_due_date
 BEGIN SELECT RAISE(ABORT, 'T6: original_due_date is immutable'); END;
@@ -73,3 +77,14 @@ CREATE TABLE task_locations (
   position  INTEGER NOT NULL,
   PRIMARY KEY (owner_id, target_id)
 ) STRICT;
+
+-- T10: a task's course is its assignment's course.
+CREATE TRIGGER tasks_t10_insert BEFORE INSERT ON tasks
+  WHEN NEW.assignment_id IS NOT NULL
+   AND NEW.course_id IS NOT (SELECT course_id FROM assignments WHERE id = NEW.assignment_id)
+  BEGIN SELECT RAISE(ABORT, 'T10: a task''s course must be its assignment''s course'); END;
+CREATE TRIGGER tasks_t10_update BEFORE UPDATE OF course_id, assignment_id ON tasks
+  WHEN NEW.assignment_id IS NOT NULL
+   AND NEW.course_id IS NOT (SELECT course_id FROM assignments WHERE id = NEW.assignment_id)
+  BEGIN SELECT RAISE(ABORT, 'T10: a task''s course must be its assignment''s course'); END;
+CREATE UNIQUE INDEX SE3_tasks ON tasks (series_id, series_occurrence) WHERE series_id IS NOT NULL;

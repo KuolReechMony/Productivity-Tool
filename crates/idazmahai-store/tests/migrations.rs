@@ -1,0 +1,47 @@
+//! Released migrations never change: a database records each migration's checksum when it is
+//! applied and refuses to open if the file later differs, even by a comment. This pins every
+//! migration's checksum; a new migration adds its line here, and an edited one fails.
+
+use idazmahai_store::store::MIGRATOR;
+
+/// `(version, SHA-384 of the file, hex)` for every released migration.
+const RELEASED: &[(i64, &str)] = &[
+    (1, "ab96ef967d3a344a0894e6a90e2b5a2fca8f242cb138b4b2f4115d3018ca5357f29977d14c6927839764dbd31bcbff4b"),
+    (2, "ee47492d1ead072bc1d1a58db05b6bbada8255a4fde29ad75ebdfd4b2b8dfae68b77cc509ab2a0e4040953655d64e593"),
+    (3, "9dd48a59ad7537e927e4ef0cfa689aa5cf702c193390b336cfb9d8b99e8e42286e561b36892dc47e26d0dbfceb6d9eaa"),
+    (4, "6fac1db800e99f8f2a6c13dffc46e4a63baa6c610f2bca0cc8fb16146d66d55b37102ff7b098d4898d3aaeccaa0631ae"),
+    (5, "080c641f37c6aa9c0d6de5eb4b50f8b7fa7ccc59fb0ecb54facf9eca7a8271d5f8fb7fa505e1c0c0f2a0a07f66e5808d"),
+    (6, "19cef0ad25beb21fec30b46f8b7ca5e0cc35dc0f5bf44a373d389701367ada142e4a4e342753a3cf0cefe02479ca2348"),
+    (7, "5b7c7004f58c1a0a637cf198c0de256b39c0ffaf23a191c0c917d40f68c5147062d2c87001bc4b13bd8f6fef06698860"),
+    (8, "5965f4972b13b764431b334bdd000b08fdb83164239fec1f660479534508339d4bb80471c73908db6effe50aa00d7845"),
+    (9, "1f235faa6217394460a725e65ec21d8a86d4d2f9c8e169806c460d65e71fe64df3f0941af62856ff3f578eeefb5a75ee"),
+    (10, "981b5aa43647a0aa84bb6eafac70db25dea926aa5fe7b93be417728c224c45001e304b15e4e1505fc53fb34019b81864"),
+    (11, "0227173605a08086bda2830939b4dcede87d22cbf3db122d0d67dcfebe862ec10e74bb425636cac5ba977a095f7b623b"),
+    (12, "1d381b5981ad637b3e7a9aebc2662b106068e05a17a3a8ac9684796e147b60743fcb11d7d930b227e7208d5237a31262"),
+    (13, "c9c87683451b8d5735c91688ce7a2c6c992cbde524a8997624a4f7738f8b695c5bbf179bc346a6db61e85bfaa6b56f14"),
+    (14, "f33fc19456aef7e3706ed78846019de22dca1af104410284b786a19bca3cbd8b5a054cd574ff3cdb2d293f2c6c4bd148"),
+    (15, "a97c2a0ab9d8f782c18f4926f4469b367fba3f2b661440eb8f668897a386422f0a8cfa8c1fea391d18f2977e7ea6a01b"),
+];
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn released_migrations_are_unchanged() {
+    let now: Vec<(i64, String)> = MIGRATOR.iter().map(|m| (m.version, hex(&m.checksum))).collect();
+    if std::env::var("PRINT_CHECKSUMS").is_ok() {
+        for (v, c) in &now {
+            println!("    ({v}, \"{c}\"),");
+        }
+    }
+    for (v, want) in RELEASED {
+        let got = now.iter().find(|(n, _)| n == v).map(|(_, c)| c.as_str());
+        assert_eq!(got, Some(*want), "migration {v} was changed or removed after release; add a new migration instead");
+    }
+    assert_eq!(
+        now.len(),
+        RELEASED.len(),
+        "a new migration: add its checksum to RELEASED (PRINT_CHECKSUMS=1 prints them)"
+    );
+}

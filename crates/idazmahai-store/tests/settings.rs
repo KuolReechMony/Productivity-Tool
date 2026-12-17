@@ -35,7 +35,7 @@ async fn bootstrap_creates_settings_once_and_no_modes() {
     let b = tx.bootstrap(TzName::parse("UTC").unwrap(), hours()).await.unwrap();
     assert_eq!(a, b);
     assert_eq!(load_settings(tx.conn()).await.unwrap().unwrap(), a);
-    // Modes were removed (migration 0019): no tables, no history.
+    // There are no modes.
     let tables: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name IN ('modes', 'mode_modules')")
         .fetch_one(tx.conn())
         .await

@@ -115,8 +115,7 @@ The data folder is, in order: `--data-dir DIR`, `IDAZMAHAI_DATA_DIR`, `[data] di
 | `$EDITOR` scratch files (deleted after use) | `$XDG_RUNTIME_DIR/idazmahai/` | `%TEMP%\idazmahai\` |
 
 Task titles, notes and amounts are not encrypted (only secrets are): keep your home folder on
-an encrypted disk. An install from before the rename (TermOS) is moved to these folders on the
-first start.
+an encrypted disk.
 
 ## Uninstall
 
@@ -155,7 +154,10 @@ Conventions the checks rely on:
   rejecting test named `rule_<id>_…`. Where SQL can express it, add a CHECK, unique index or
   trigger named after the id.
 - Schema changes are new files in `crates/idazmahai-store/migrations/`; released migrations are
-  never edited. `sqlx::query!` won't compile until queries match the schema.
+  never edited, not even a comment (a database refuses to open if one changes). Each one's
+  checksum is pinned in `crates/idazmahai-store/tests/migrations.rs`: a new migration adds its
+  line there (`PRINT_CHECKSUMS=1 cargo test -p idazmahai-store --test migrations -- --nocapture`).
+  `sqlx::query!` won't compile until queries match the schema.
 - `idazmahai-core` does no I/O and never reads the system clock (use `Clock`).
 - All writes go through `Store::write`, which writes the change log in the same transaction.
 - Secrets never reach logs, the change log or the API call log.

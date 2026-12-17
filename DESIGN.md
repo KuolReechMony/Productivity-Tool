@@ -286,7 +286,7 @@ The UI calls the store through a small synchronous wrapper (`data::Db`).
 ### Database
 One SQLite file in WAL mode, with foreign keys, `secure_delete` and STRICT tables. Migrations
 in `crates/idazmahai-store/migrations/` run when the database opens; never edit one that has
-been released, add a new one. The store's `build.rs` builds a scratch database from them, so
+been released (a test pins their checksums), add a new one. The store's `build.rs` builds a scratch database from them, so
 every `sqlx::query!` is checked against the schema at compile time. Lifecycle (trash, restore,
 purge) works for any table from its foreign keys: `RESTRICT` is a required link, `SET NULL`
 an optional one, `CASCADE` a list entry.

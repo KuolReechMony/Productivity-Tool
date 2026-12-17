@@ -1,4 +1,4 @@
--- 0003: events. Series columns come with Recurrence.
+-- Events.
 
 CREATE TABLE events (
   id          BLOB    PRIMARY KEY CHECK (length(id) = 16),
@@ -6,15 +6,18 @@ CREATE TABLE events (
   updated_at  INTEGER NOT NULL,
   archived_at INTEGER,
   trashed_at  INTEGER,
-  title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+  title       TEXT NOT NULL CHECK (length(trim(title)) > 0),
   description TEXT CHECK (description IS NULL OR length(trim(description)) > 0),
-  status TEXT NOT NULL CHECK (status IN ('Planned', 'Cancelled')),
-  start TEXT NOT NULL CHECK (length(start) = 19),
+  status      TEXT NOT NULL CHECK (status IN ('Planned', 'Cancelled')),
+  start       TEXT NOT NULL CHECK (length(start) = 19),
   "end" TEXT NOT NULL CHECK (length("end") = 19),
   tz TEXT NOT NULL CHECK (length(tz) > 0),
   attended INTEGER NOT NULL DEFAULT 0 CHECK (attended IN (0, 1)),
   location_id BLOB REFERENCES locations(id) ON DELETE SET NULL,
   cancelled_at INTEGER,
+  series_id    BLOB REFERENCES series(id) ON DELETE SET NULL,
+  series_occurrence TEXT,
+  series_detached   INTEGER NOT NULL DEFAULT 0 CHECK (series_detached IN (0, 1)),
   CONSTRAINT L1 CHECK (updated_at >= created_at),
   CONSTRAINT L2_a CHECK (archived_at IS NULL OR archived_at >= created_at),
   CONSTRAINT L2_b CHECK (trashed_at IS NULL OR trashed_at >= created_at),
@@ -37,3 +40,4 @@ CREATE TABLE event_tags (
   position  INTEGER NOT NULL,
   PRIMARY KEY (owner_id, target_id)
 ) STRICT;
+CREATE UNIQUE INDEX SE3_events ON events (series_id, series_occurrence) WHERE series_id IS NOT NULL;

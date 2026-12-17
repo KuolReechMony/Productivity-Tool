@@ -67,12 +67,6 @@ fn real_main() -> Result<()> {
     }
 
     let platform = Paths::platform()?;
-    // Installs from before the rename keep their data (only the default folders are moved).
-    if let Some(legacy) = Paths::legacy() {
-        for m in platform.adopt_legacy(&legacy)? {
-            eprintln!("moved {m} (the app is now called Idazmahai)");
-        }
-    }
     let config = Config::load(&platform.config_file())?;
     let env_dir = std::env::var_os("IDAZMAHAI_DATA_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let paths = Paths::resolve(data_dir.as_deref(), env_dir.as_deref(), config.data_dir().as_deref())?;
@@ -90,7 +84,6 @@ fn real_main() -> Result<()> {
         }
         Cmd::Run => {
             paths.ensure_data_dir()?;
-            paths.adopt_legacy_db()?;
             let db = Db::open(&paths.db(), clock).with_context(|| format!("opening {}", paths.db().display()))?;
             let ln = match config.ui.line_numbers.as_str() {
                 "absolute" | "number" => LineNumbers::Absolute,
