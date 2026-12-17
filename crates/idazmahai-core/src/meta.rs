@@ -1,4 +1,4 @@
-//! Record header and lifecycle (core spec "Record Lifecycle").
+//! Record header and lifecycle.
 //!
 //! Rules enforced here: L1, L2, L3 (guard), archive/unarchive/trash/restore state guards, L9.
 //! L4–L8 need other records and are enforced by the store.

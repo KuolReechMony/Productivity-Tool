@@ -1,4 +1,4 @@
--- 0005: nutrition (design/02-db-schema.md §4.6).
+-- 0005: nutrition.
 
 CREATE TABLE recipes (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

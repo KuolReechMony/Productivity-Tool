@@ -1,4 +1,4 @@
-//! Shared primitive records: Location, Tag, Contact, Resource (core spec "Primitives").
+//! Shared primitive records: Location, Tag, Contact, Resource.
 //!
 //! Uniqueness rules (LO1, LO2, TG1, C2–C4, RS1) span records and are enforced by the
 //! store (unique indexes). The normalisation used by those indexes lives here so the
@@ -49,7 +49,7 @@ impl LatLon {
 // ───────────────────────────── Location ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A place (core spec Primitives §1). Unique by normalised address + unit (**LO1**) and by lower-cased name (**LO2**), both enforced by the store.
+/// A place. Unique by normalised address + unit (**LO1**) and by lower-cased name (**LO2**), both enforced by the store.
 pub struct Location {
     /// Record header.
     pub meta: Meta,

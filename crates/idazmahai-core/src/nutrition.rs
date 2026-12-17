@@ -1,4 +1,4 @@
-//! Nutrition (core spec §5): recipes with ingredients and instructions.
+//! Nutrition: recipes with ingredients and instructions.
 //! RE2 (unique titles) is enforced by the store.
 
 use rust_decimal::Decimal;

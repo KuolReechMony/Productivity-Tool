@@ -1,4 +1,4 @@
-//! College repositories (design/02-db-schema.md §4.9).
+//! College repositories.
 //!
 //! Store-enforced: CO2 (unique index), CO3 (sessions inside course dates on edit), CS1 against the
 //! course, AG5 (weights per course ≤ 100), L5 for course children, T10 (see `tasks.rs` + trigger).

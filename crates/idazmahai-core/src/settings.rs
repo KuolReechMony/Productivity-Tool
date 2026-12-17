@@ -1,4 +1,4 @@
-//! User settings (core spec §9) and modes (§13.2).
+//! User settings and modes.
 
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +152,7 @@ str_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A named set of enabled modules (core spec §13.2). Exactly one mode is active (**MD1**, store).
+/// A named set of enabled modules. Exactly one mode is active (**MD1**, store).
 pub struct Mode {
     /// Record header.
     pub meta: Meta,
@@ -239,7 +239,7 @@ impl Mode {
         !self.pause_jobs_of_disabled || self.modules.contains(&m)
     }
 
-    /// The modes created on first run (§13.2). The first one is activated by the store.
+    /// The modes created on first run. The first one is activated by the store.
     pub fn defaults(clock: &dyn Clock) -> Vec<Self> {
         use Module::*;
         let table: [(&str, &[Module]); 4] = [

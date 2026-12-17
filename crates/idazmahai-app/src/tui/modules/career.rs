@@ -1,4 +1,4 @@
-//! Career (`design/01-ui.md` §10.4): Prospects · Applications · Positions.
+//! Career: Prospects · Applications · Positions.
 //! Prospects: `R` ready, `b` back to research, `p` apply (opens the application form), `x`
 //! abandon, `v` revive. Applications: `>` next stage, `$` offer, `a` accept (opens the
 //! position form), `D` decline, `x` rejected, `W` withdraw, `F` feedback. Positions: `E` end.

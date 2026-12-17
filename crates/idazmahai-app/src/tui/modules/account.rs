@@ -1,4 +1,4 @@
-//! Account (`design/01-ui.md` §10.11): Profile · Security · Modes · Tags · Places · Contacts ·
+//! Account: Profile · Security · Modes · Tags · Places · Contacts ·
 //! Links · Trash. Tags, Places, Contacts and Links are the shared records other modules point at.
 
 use idazmahai_core::Id;
@@ -166,7 +166,7 @@ impl View for Security {
 
 // ───────────────────────────── Modes ─────────────────────────────
 
-/// Modes: named sets of enabled modules (core §13.2).
+/// Modes: named sets of enabled modules.
 pub struct Modes;
 
 fn module_opts() -> Vec<Opt> {

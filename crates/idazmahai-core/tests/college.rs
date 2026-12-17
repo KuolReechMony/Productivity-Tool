@@ -1,4 +1,4 @@
-//! College rules: CO1, CS1–CS3, AG1–AG4, CRQ1, T10 (core part).
+//! College rules: CO1, CS1–CS3, AG1–AG4, CRQ1, T10.
 
 use idazmahai_core::Ref;
 use idazmahai_core::college::*;

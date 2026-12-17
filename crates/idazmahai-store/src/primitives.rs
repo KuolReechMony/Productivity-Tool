@@ -1,4 +1,4 @@
-//! Repositories for Location, Tag, Contact, Resource (design/02-db-schema.md §4.1).
+//! Repositories for Location, Tag, Contact, Resource.
 
 use std::str::FromStr;
 

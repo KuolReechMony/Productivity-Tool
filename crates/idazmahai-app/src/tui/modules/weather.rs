@@ -1,4 +1,4 @@
-//! Feeds → Weather (`design/01-ui.md` §10.10): one day per page. The main pane is a graph
+//! Feeds → Weather: one day per page. The main pane is a graph
 //! ([`DayChart`]: temperature line, rain bars, night and day shading); the Details pane shows the
 //! current conditions on today's page and a summary on later days, with when the data was last
 //! updated. `h` / `l` (or `←` / `→`) change the day, `t` switches °C / °F for display only.
@@ -21,7 +21,7 @@ use crate::tui::icons;
 use crate::tui::screen::*;
 use crate::tui::weather_chart::{DayChart, Hour};
 
-/// Forecast data older than this is shown as stale (`design/01-ui.md` §4.7).
+/// Forecast data older than this is shown as stale.
 const STALE_SECS: i64 = 3 * 3600;
 /// Days shown, starting today.
 const DAYS: i64 = 7;

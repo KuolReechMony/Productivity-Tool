@@ -1,4 +1,4 @@
-//! School / College (`design/01-ui.md` §10.5): Courses · Sessions · Assignments · Requirements.
+//! School / College: Courses · Sessions · Assignments · Requirements.
 //! Sessions: `a`/`A` attended, `C` cancel, `r` reinstate. Assignments: `S` submit, `U`
 //! unsubmit, `x`/`X` excuse/unexcuse, `+` extend, `%` grade, `t` linked task. Requirements:
 //! `A` acquired, `N` not needed, `b` back to needed.

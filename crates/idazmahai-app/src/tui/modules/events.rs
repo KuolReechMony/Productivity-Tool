@@ -1,4 +1,4 @@
-//! Events (`design/01-ui.md` §10.2): Upcoming · Today · Past · Cancelled.
+//! Events: Upcoming · Today · Past · Cancelled.
 
 use idazmahai_core::Id;
 use idazmahai_core::events::{AnyEvent, Event, EventData, EventState, EventStatus, NewEvent};

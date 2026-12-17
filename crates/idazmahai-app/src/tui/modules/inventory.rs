@@ -1,4 +1,4 @@
-//! Items / Inventory (`design/01-ui.md` §10.9): Assets · Documents (expiring first, expired
+//! Items / Inventory: Assets · Documents (expiring first, expired
 //! red) · Lent (`→` lent out, `←` borrowed; overdue red). Lent: `R` returned, `U` undo return.
 
 use idazmahai_core::inventory::{

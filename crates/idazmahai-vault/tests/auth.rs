@@ -1,4 +1,4 @@
-//! Login and two-factor rules AU1–AU6 (design/04-testing.md §Auth).
+//! Login and two-factor rules AU1–AU6.
 
 use idazmahai_core::auth::AuthConfig;
 use idazmahai_core::time::{Clock, FakeClock};

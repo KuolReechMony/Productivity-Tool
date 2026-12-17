@@ -1,4 +1,4 @@
--- Sky condition, feels-like temperature, humidity and wind per hour (core §12.4).
+-- Sky condition, feels-like temperature, humidity and wind per hour.
 -- Nullable: rows fetched before this migration have none of them until the next sync.
 ALTER TABLE weather_hourly ADD COLUMN sky TEXT
   CHECK (sky IN ('Clear','PartlyCloudy','Cloudy','Fog','Drizzle','Rain','Sleet','Snow','Thunderstorm'));

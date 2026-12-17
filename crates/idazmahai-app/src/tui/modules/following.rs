@@ -1,5 +1,5 @@
 //! Feeds → Following: the four soccer tracking lists (Favourite, England, Europe, National)
-//! and their competitions (core spec §12.2). Teams and competitions can only come from a
+//! and their competitions. Teams and competitions can only come from a
 //! provider search (**TL7**, **TL8**). `n` add a team, `c` add a competition, `D` add the
 //! default competitions, `x` remove, `r` sync.
 

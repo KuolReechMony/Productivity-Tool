@@ -1,4 +1,4 @@
-//! Me → Integrations (`design/01-ui.md` §10.11): the data providers. `K` sets or replaces the
+//! Me → Integrations: the data providers. `K` sets or replaces the
 //! API key (stored encrypted, shown only as `…abcd`), `e` turns a provider on or off, `t`
 //! tests it, `X` revokes the key, `r` syncs every feed now.
 

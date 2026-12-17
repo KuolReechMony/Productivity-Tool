@@ -1,4 +1,4 @@
-//! Pickers shown under the form while a field is being edited (`design/01-ui.md` §7):
+//! Pickers shown under the form while a field is being edited:
 //! a month calendar (ratatui's `Monthly` widget) for dates, and a filterable single- or
 //! multi-select list for choices. Typing and picking stay in sync: a date typed on the command
 //! line moves the calendar cursor, and moving the cursor rewrites the command line.

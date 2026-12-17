@@ -1,4 +1,4 @@
--- 0009: user settings, modes (design/02-db-schema.md §4.10). ui_state lives in 0001.
+-- 0009: user settings, modes. ui_state lives in 0001.
 
 CREATE TABLE user_settings (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

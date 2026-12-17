@@ -1,4 +1,4 @@
--- 0012: college (design/02-db-schema.md §4.9) and the task → course/assignment links (T10).
+-- 0012: college and the task → course/assignment links (T10).
 
 CREATE TABLE courses (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

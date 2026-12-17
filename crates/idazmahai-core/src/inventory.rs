@@ -1,4 +1,4 @@
-//! Inventory (core spec §8): assets, documents, lent items.
+//! Inventory: assets, documents, lent items.
 //! AS1 (unique asset titles) and LI2 (one open loan per lent-out asset) are enforced by the store.
 
 use std::marker::PhantomData;
@@ -95,7 +95,7 @@ pub struct Document {
 }
 impl_record!(Document, "Document");
 
-/// Derived validity (spec §8 `Document.status`).
+/// Derived validity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentValidity {
     /// No expiry, or the expiry is after today.

@@ -1,6 +1,6 @@
 //! Idazmahai primary store (SQLite via sqlx).
 //!
-//! Implements `design/02-db-schema.md`. Queries use compile-time checked `sqlx::query!`
+//! The SQLite schema lives in `migrations/`. Queries use compile-time checked `sqlx::query!`
 //! macros; `build.rs` builds a scratch database from `migrations/` and points
 //! `DATABASE_URL` at it, so the macros always check against the current schema.
 

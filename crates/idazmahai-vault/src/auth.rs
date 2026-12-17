@@ -1,4 +1,4 @@
-//! Login, password change and two-factor (core spec §13.1, rules AU2–AU6).
+//! Login, password change and two-factor (rules AU2–AU6).
 
 use idazmahai_core::auth::{AuthConfig, KeyEscrow, RecoveryCode, Redacted, TotpConfig};
 use idazmahai_core::meta::Meta;
@@ -158,7 +158,7 @@ impl Vault {
         new: &SecretString,
         code: Option<&str>,
     ) -> DomainResult<()> {
-        // Q-007 (answered): a recovery code may stand in for the authenticator code here.
+        // A recovery code may stand in for the authenticator code here.
         let key = self.attempt(auth, clock, |v, a| v.check_login(a, clock, old, code, true))?;
         self.set_password(auth, clock, new, &key)
     }

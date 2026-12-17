@@ -28,7 +28,7 @@ pub trait Canvas {
     fn draw(&self, area: ratatui::layout::Rect, buf: &mut ratatui::buffer::Buffer);
 }
 
-/// Semantic colour (`design/01-ui.md` §11).
+/// Semantic colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tone {
     /// Normal text.

@@ -1,4 +1,4 @@
-//! Career repositories and chain operations (design/02-db-schema.md §4.5).
+//! Career repositories and chain operations.
 //!
 //! The store owns the cross-record rules: **JP3** (a prospect is Applied exactly while it has a
 //! Live application), **JA1** (unique index), **JA6**/**JPo1** (RESTRICT FK + unique index).

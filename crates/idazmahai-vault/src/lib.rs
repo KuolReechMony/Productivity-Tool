@@ -1,4 +1,4 @@
-//! Key hierarchy, secret encryption and login (core spec §11.2, §13.1).
+//! Key hierarchy, secret encryption and login.
 //!
 //! `password --Argon2id(kek_salt)--> KEK --wraps--> data key --encrypts--> credential secrets, TOTP secret`
 //!
@@ -20,7 +20,7 @@ use idazmahai_core::auth::{EncryptedSecret, KeyEscrow, Redacted};
 use idazmahai_core::rules::{DomainError, DomainResult};
 use zeroize::Zeroizing;
 
-/// Argon2id cost. [`KdfParams::RECOMMENDED`] is the spec minimum (m = 64 MiB, t = 3, p = 1).
+/// Argon2id cost. [`KdfParams::RECOMMENDED`] is the minimum allowed (m = 64 MiB, t = 3, p = 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KdfParams {
     /// Memory cost in KiB.
@@ -32,7 +32,7 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// The production cost: the spec minimum, m = 64 MiB, t = 3, p = 1.
+    /// The production cost: the minimum allowed, m = 64 MiB, t = 3, p = 1.
     pub const RECOMMENDED: Self = Self { m_kib: 64 * 1024, t: 3, p: 1 };
     /// Cheap parameters so tests run fast. Never use outside tests.
     pub const INSECURE_FOR_TESTS: Self = Self { m_kib: 64, t: 1, p: 1 };

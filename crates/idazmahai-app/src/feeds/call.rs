@@ -17,7 +17,7 @@ use super::http::Http;
 use crate::data::Db;
 
 /// One integration the app sets up, i.e. one key. BigBallsData keys are scoped to a single
-/// sport, so soccer and F1 are two integrations of the same provider (decision D27); every
+/// sport, so soccer and F1 are two integrations of the same provider; every
 /// call and job names the source it needs, and the integration is found by its name (**IG1**).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {

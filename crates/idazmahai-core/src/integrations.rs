@@ -1,4 +1,4 @@
-//! Integrations & credentials (core spec §11): external services, their encrypted credentials,
+//! Integrations & credentials: external services, their encrypted credentials,
 //! the API usage log and the fetch scheduler. Crypto is done by `idazmahai-vault`; this module only
 //! sees [`EncryptedSecret`]s and fingerprints.
 

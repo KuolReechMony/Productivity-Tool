@@ -1,4 +1,4 @@
-//! Integrations, credentials, the API usage log and fetch jobs (design/02-db-schema.md §4.12).
+//! Integrations, credentials, the API usage log and fetch jobs.
 //!
 //! Credentials are stored encrypted; their change-log rows carry the fingerprint only (**CD4**).
 //! `api_calls` is append-only (**AC1**) and is not part of the change log.

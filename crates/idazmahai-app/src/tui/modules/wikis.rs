@@ -1,4 +1,4 @@
-//! Wikis (`design/01-ui.md` §10.7): Markdown pages, edited in `$EDITOR`.
+//! Wikis: Markdown pages, edited in `$EDITOR`.
 
 use idazmahai_core::wikis::Wiki;
 use idazmahai_store::StoreResult;

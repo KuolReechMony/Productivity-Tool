@@ -1,4 +1,4 @@
-//! Feeds (core spec §12): F1 schedule, soccer matches and tracking lists, films, weather.
+//! Feeds: F1 schedule, soccer matches and tracking lists, films, weather.
 //!
 //! Fetched records are caches (carry a [`SourceRef`], no Meta, not in the change log).
 //! User-curated records (tracking lists, film entries, weather locations) are normal records.

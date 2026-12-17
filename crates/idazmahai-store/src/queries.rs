@@ -7,7 +7,7 @@ use sqlx::SqliteConnection;
 
 use crate::error::StoreResult;
 
-/// Task sub-views (`design/01-ui.md` §10.1).
+/// Task sub-views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskView {
     /// Todo, InProgress, Waiting — by due date.
@@ -20,7 +20,7 @@ pub enum TaskView {
     All,
 }
 
-/// Event sub-views (`design/01-ui.md` §10.2).
+/// Event sub-views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventView {
     /// Planned and not yet ended, soonest first.

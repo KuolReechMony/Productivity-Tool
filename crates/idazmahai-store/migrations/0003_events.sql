@@ -1,4 +1,4 @@
--- 0003: events (design/02-db-schema.md §4.3). Series columns come with Recurrence.
+-- 0003: events. Series columns come with Recurrence.
 
 CREATE TABLE events (
   id          BLOB    PRIMARY KEY CHECK (length(id) = 16),

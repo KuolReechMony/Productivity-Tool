@@ -1,6 +1,6 @@
 //! A synchronous facade over the async store for the UI thread. Local SQLite calls take
-//! microseconds to milliseconds, so v0 simply blocks on them (a background worker is the
-//! planned design for network-bound work, `03-architecture.md` §5).
+//! microseconds to milliseconds, so the UI simply blocks on them. Network-bound work (feed
+//! sync) runs on its own thread with its own `Db` instead (`feeds::worker`).
 
 use std::future::Future;
 use std::sync::Arc;

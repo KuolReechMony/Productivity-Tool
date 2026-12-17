@@ -1,4 +1,4 @@
-//! Lateness report (Q-002) and the Q1 window guard.
+//! Lateness report and the Q1 window guard.
 
 use std::collections::HashMap;
 

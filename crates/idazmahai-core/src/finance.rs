@@ -1,4 +1,4 @@
-//! Finance (core spec §3): institutes, accounts, transactions, budgets, subscriptions.
+//! Finance: institutes, accounts, transactions, budgets, subscriptions.
 //!
 //! Rules that need only one record are checked here; rules across records (FI1, FA2–FA5,
 //! FA7, FT3, FT6–FT8, FT10, FB2–FB5, SU3, SU5) are checked by the store using the helper
@@ -194,7 +194,7 @@ impl FinanceAccountType {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// An account (core spec §3.2). Its balance is derived from Completed transactions (see [`balance`]); nothing stores it.
+/// An account. Its balance is derived from Completed transactions (see [`balance`]); nothing stores it.
 pub struct FinanceAccount {
     /// Record header.
     pub meta: Meta,
@@ -333,7 +333,7 @@ impl FinanceAccount {
     /// Creates the transaction that sets the first balance and links it. Assets get an
     /// Income into the account; debt accounts (CreditCard, Loan) get an Expense out of it,
     /// so the balance shows the amount owed as negative.
-    // Q-006 (answered): an Expense, since a Transfer would need a second account.
+    // An Expense, since a Transfer would need a second account.
     pub fn try_record_opening_balance(
         self,
         clock: &dyn Clock,
@@ -407,7 +407,7 @@ str_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// The stored record of a money movement (core spec §3.3). Status Planned → Completed or Cancelled; a Completed transaction is corrected by a reversal, not edited (**FT7**, **FT9**).
+/// The stored record of a money movement. Status Planned → Completed or Cancelled; a Completed transaction is corrected by a reversal, not edited (**FT7**, **FT9**).
 pub struct FinanceTransactionData {
     /// Record header.
     pub meta: Meta,
@@ -886,7 +886,7 @@ pub fn balance<'a>(
 // ───────────────────────────── Budget ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// A spending budget for a date range (core spec §3.4). Expenses link to it with `budget_id`.
+/// A spending budget for a date range. Expenses link to it with `budget_id`.
 pub struct FinanceBudget {
     /// Record header.
     pub meta: Meta,
@@ -1047,7 +1047,7 @@ str_enum! {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-/// The stored record of a recurring payment (core spec §3.5).
+/// The stored record of a recurring payment.
 pub struct SubscriptionData {
     /// Record header.
     pub meta: Meta,

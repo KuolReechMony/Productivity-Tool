@@ -1,4 +1,4 @@
-//! Verified types (core spec "Verified Types"), `Money` and `Range`.
+//! Verified types, `Money` and `Range`.
 //!
 //! Each type can only be built through a validating constructor, so an invalid value
 //! cannot exist. Deserialisation goes through the same validation.

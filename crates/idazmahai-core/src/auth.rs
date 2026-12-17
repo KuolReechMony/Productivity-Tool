@@ -1,4 +1,4 @@
-//! Account & authentication record (core spec §13.1). Crypto lives in `idazmahai-vault`;
+//! Account & authentication record. Crypto lives in `idazmahai-vault`;
 //! this module holds the stored record and the rules that need no crypto (AU1, AU3, AU2 step reuse, AU6).
 //!
 //! Ways in: password (+ authenticator code or recovery code when 2FA is on). Ways back in after a
@@ -33,7 +33,7 @@ impl<T> Serialize for Redacted<T> {
     }
 }
 
-/// A value encrypted with XChaCha20-Poly1305 (spec §11.2).
+/// A value encrypted with XChaCha20-Poly1305.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EncryptedSecret {
     /// The encrypted bytes (with the Poly1305 tag).
@@ -114,7 +114,7 @@ const LOCKOUT_FIRST_SECS: i64 = 30;
 const LOCKOUT_MAX_SECS: i64 = 15 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-/// The singleton account record (core spec §13.1). Holds no plaintext secret: only hashes, salts and wrapped keys, all [`Redacted`]. It implements `Serialize` (for the change log) but not `Deserialize`, because redacted fields serialise to a constant; the store reads it column by column.
+/// The singleton account record. Holds no plaintext secret: only hashes, salts and wrapped keys, all [`Redacted`]. It implements `Serialize` (for the change log) but not `Deserialize`, because redacted fields serialise to a constant; the store reads it column by column.
 pub struct AuthConfig {
     /// Record header.
     pub meta: Meta,

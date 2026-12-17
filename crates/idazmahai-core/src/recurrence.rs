@@ -1,4 +1,4 @@
-//! Recurrence (core spec "Recurrence"): a `Series` materialises ordinary records, one per
+//! Recurrence: a `Series` materialises ordinary records, one per
 //! occurrence. This module holds the pattern maths and the series bookkeeping (SE1, SE2, SE4, SE8,
 //! G1, G3); the store creates the instances (SE3, SE5, G2, G4).
 
@@ -61,7 +61,7 @@ str_enum! {
 }
 str_enum! {
     /// The record type a series generates. Only `Task` and `Event` are implemented; the
-    /// others are reserved by the spec and rejected by [`Series::check_template`].
+    /// others are reserved and rejected by [`Series::check_template`].
     pub enum SeriesTarget {
         /// Generates [`Task`]s.
         Task,
@@ -370,7 +370,7 @@ impl Series {
             "only task series can repeat from completion".into()
         });
         c.require(self.horizon.0.is_positive(), "SE1", || "the horizon must be positive".into());
-        // SE4 (Q-008 answered): any matching date, past or future; no duplicates.
+        // SE4: any matching date, past or future; no duplicates.
         let mut s = self.skipped.clone();
         s.sort();
         s.dedup();

@@ -1,4 +1,4 @@
-//! User settings, modes and UI state (design/02-db-schema.md §4.10).
+//! User settings, modes and UI state.
 
 use idazmahai_core::rules::DomainError;
 use idazmahai_core::settings::{Mode, Module, SettingsOverride, UserSettings};
@@ -226,7 +226,7 @@ pub async fn active_mode(conn: &mut SqliteConnection) -> StoreResult<Option<Mode
     }
 }
 
-/// Reads the remembered UI state (§13.3). Not logged.
+/// Reads the remembered UI state. Not logged.
 pub async fn ui_state<T: DeserializeOwned>(conn: &mut SqliteConnection) -> StoreResult<Option<T>> {
     let s = sqlx::query_scalar!("SELECT state FROM ui_state WHERE singleton = 1").fetch_optional(&mut *conn).await?;
     s.map(|s| serde_json::from_str(&s).map_err(|e| StoreError::Corrupt { table: "ui_state", message: e.to_string() }))
@@ -294,7 +294,7 @@ impl<'s> WriteTx<'s> {
         Ok(on)
     }
 
-    /// Stores the UI state. **Not** written to the change log (§13.3).
+    /// Stores the UI state. **Not** written to the change log.
     pub async fn set_ui_state<T: Serialize>(&mut self, state: &T) -> StoreResult<()> {
         let json = serde_json::to_string(state).map_err(|e| DomainError::invalid("ui_state", e.to_string()))?;
         let now = to_micros(self.clock().now());

@@ -1,4 +1,4 @@
-//! Career (core spec §4): JobProspect ──apply──► JobApplication ──accept──► JobPosition.
+//! Career: JobProspect ──apply──► JobApplication ──accept──► JobPosition.
 //!
 //! Cross-record rules are enforced by the store: JP3 (prospect status follows its Live
 //! applications), JA1 (one open application per prospect), JA6/JPo1 (FK + unique index).
@@ -18,7 +18,7 @@ use crate::types::{Markdown, Money, NonEmptyString, Range};
 use crate::{impl_record, str_enum};
 
 str_enum! {
-    /// Stored status of a job prospect (allowed moves: core spec §4.1, **JP4**).
+    /// Stored status of a job prospect (**JP4**).
     pub enum JobProspectStatus {
         /// Finding out about the role.
         Researching,
@@ -92,7 +92,7 @@ impl JobApplicationStatus {
 }
 
 impl JobProspectStatus {
-    /// **JP4**: the transitions of the table in §4.1 (including the automatic Applied → ReadyToApply).
+    /// **JP4**: the allowed transitions (including the automatic Applied → ReadyToApply).
     fn may_follow(self, prev: Self) -> bool {
         use JobProspectStatus::*;
         matches!(
@@ -182,7 +182,7 @@ pub struct JobProspectData {
     pub description: NonEmptyString,
     /// Current status; equals the last `status_log` entry (**JP4**).
     pub status: JobProspectStatus,
-    /// Every status change in order, starting with Researching; each step allowed by the §4.1 table (**JP4**).
+    /// Every status change in order, starting with Researching; each step one of the allowed transitions (**JP4**).
     pub status_log: Vec<StatusEntry<JobProspectStatus>>,
     /// Application deadline.
     pub apply_by: Option<DateTime>,

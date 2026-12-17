@@ -1,4 +1,4 @@
--- 0016: integrations & credentials (design/02-db-schema.md §4.12).
+-- 0016: integrations & credentials.
 
 CREATE TABLE integrations (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

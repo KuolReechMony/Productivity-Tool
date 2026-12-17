@@ -27,7 +27,7 @@ pub trait Clock: Send + Sync {
     }
 }
 
-/// `instant(dt, tz)` from the spec: a civil date-time resolved in `tz`.
+/// `instant(dt, tz)`: a civil date-time resolved in `tz`.
 /// Ambiguous or skipped times (DST) use jiff's "compatible" disambiguation.
 pub fn instant(dt: DateTime, tz: &Tz) -> Timestamp {
     tz.to_ambiguous_zoned(dt)

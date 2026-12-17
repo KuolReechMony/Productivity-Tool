@@ -1,4 +1,4 @@
-//! Money / Finance (`design/01-ui.md` §10.3): Transactions · Accounts · Budgets ·
+//! Money / Finance: Transactions · Accounts · Budgets ·
 //! Subscriptions · Institutes.
 
 use std::cell::Cell as Slot;

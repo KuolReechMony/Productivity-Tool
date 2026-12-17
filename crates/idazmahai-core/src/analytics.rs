@@ -1,6 +1,5 @@
-//! Pure versions of the task productivity reports (core spec Tasks → Productivity queries).
-//! The DuckDB macros in design/02-db-schema.md §6 compute the same numbers over the database;
-//! these are used by tests and small in-app views.
+//! Pure versions of the task productivity reports.
+//! They work on records in memory and are used by tests and small in-app views.
 
 use rust_decimal::Decimal;
 
@@ -52,7 +51,7 @@ pub struct LatenessReport {
     /// `completed_late / completed`; None when nothing was completed.
     pub share_late: Option<Percent>,
     /// Late tasks that were only started after the due date (these are always misses in
-    /// `completion_rate`, Q-002).
+    /// `completion_rate`).
     pub started_after_due: u32,
     /// Average lateness of the late ones.
     pub mean_late: Option<SignedDuration>,

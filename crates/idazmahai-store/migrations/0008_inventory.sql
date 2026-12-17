@@ -1,4 +1,4 @@
--- 0008: inventory (design/02-db-schema.md §4.8).
+-- 0008: inventory.
 
 CREATE TABLE assets (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

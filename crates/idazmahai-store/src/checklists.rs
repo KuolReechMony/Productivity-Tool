@@ -1,4 +1,4 @@
-//! Checklist and run repositories (design/02-db-schema.md §4.7).
+//! Checklist and run repositories.
 
 use idazmahai_core::checklists::{AnyChecklistRun, Checklist, ChecklistRunData, ChecklistRunStatus, ChecklistStep};
 use idazmahai_core::primitives::Tag;

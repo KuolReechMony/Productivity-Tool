@@ -87,7 +87,7 @@ pub enum LoginMethod {
 }
 
 /// A destructive action waiting for confirmation: pressing [`Confirm::key`] again runs it,
-/// `Esc` or any other key cancels (`design/01-ui.md` §5.4).
+/// `Esc` or any other key cancels.
 #[derive(Debug, Clone)]
 pub struct Confirm {
     /// The key that confirms (the same key that asked).

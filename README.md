@@ -1,76 +1,182 @@
 # Idazmahai
 
-A keyboard-driven terminal productivity app for Linux and Windows, written in Rust: tasks,
-events, finance, career, college, checklists, inventory, recipes, wikis and feeds, with an
-append-only history of every change for analytics.
+A keyboard-driven terminal app for tasks, events, money, job search, school, recipes, wikis,
+checklists, belongings and live feeds (soccer, F1, films, weather), for Linux and Windows,
+written in Rust. Everything is stored locally; secrets are encrypted.
 
-**Status: v0.2.** The domain model, the SQLite store and the security layer are complete
-and tested for every module, and the `idazmahai` app has screens for all of them (windows
-`g1`…`g0`, `ga`). Not built yet: the provider clients that fetch soccer, F1, weather and film
-details, the series (recurrence) editor, and analytics export. See
-[`docs/architecture.md`](docs/architecture.md) §1 for exactly what exists.
+[`DESIGN.md`](DESIGN.md) describes what the app does and how the code is organised. The exact
+rules live in the code: `idazmahai_core::rules::RULES` lists them, and the tests named
+`rule_<id>_…` check them.
+
+## Install
+
+### What you need
+
+| | Fedora (and other Linux) | Windows 10/11 |
+|---|---|---|
+| Rust | `rustup` (the repo pins the stable toolchain; edition 2024) | same |
+| C compiler | `gcc` (SQLite is compiled into the app) | Visual Studio Build Tools, *Desktop development with C++* |
+| Git | `git` | Git for Windows |
+
+No database server is needed.
+
+### Fedora
 
 ```sh
-cargo run --release -p idazmahai-app      # or: cargo install --path crates/idazmahai-app --locked
+sudo dnf install git gcc rustup
+rustup-init -y && source "$HOME/.cargo/env"
+git clone https://github.com/KuolReechMony/Tool.git idazmahai && cd idazmahai
+cargo install --path crates/idazmahai-app --locked     # puts `idazmahai` in ~/.cargo/bin
 ```
 
-Branches: `main` is stable, `experimental` is for trying things. See [`BRANCHES.md`](BRANCHES.md).
+### Windows (PowerShell)
 
-## Repository map
-
-```text
-crates/
-  idazmahai-core/     domain model: records, verified types, typestates, rules (no I/O)
-  idazmahai-store/    SQLite: migrations, repositories, cross-record rules, change log, lifecycle, recurrence
-  idazmahai-vault/    login, 2FA, recovery, key hierarchy, secret encryption
-  idazmahai-app/      the `idazmahai` binary: config, account service, doctor/backup, terminal UI
-xtask/             developer tasks (cargo xtask rule-coverage)
-design/            the specification (what the app must do); source of truth for rules
-docs/              how the code is built and why
+```powershell
+winget install --id Rustlang.Rustup
+winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Git.Git
+# open a new terminal, then:
+git clone https://github.com/KuolReechMony/Tool.git idazmahai; cd idazmahai
+cargo install --path crates/idazmahai-app --locked
 ```
 
-## Documentation
+The repository is private: cloning needs access, through `gh auth login`, an SSH key
+(`git@github.com:KuolReechMony/Tool.git`) or a personal access token.
 
-| Document | What it covers |
-|---|---|
-| [`docs/architecture.md`](docs/architecture.md) | System architecture as built: layers, write path, rule enforcement, lifecycle, recurrence, security, database, testing, and how to make common changes |
-| [`INSTALL.md`](INSTALL.md) | Install, first run, configuration, where files live, uninstall |
-| [`docs/decisions.md`](docs/decisions.md) | Design decisions with their reasons and costs, open questions, sharp edges |
-| [`crates/idazmahai-core/README.md`](crates/idazmahai-core/README.md) | Domain crate: module map, how a record is built, conventions |
-| [`crates/idazmahai-store/README.md`](crates/idazmahai-store/README.md) | Store crate: usage, module map, migrations, adding a repository |
-| [`crates/idazmahai-vault/README.md`](crates/idazmahai-vault/README.md) | Vault crate: key hierarchy, auth API, caller obligations |
-| [`crates/idazmahai-app/README.md`](crates/idazmahai-app/README.md) | App crate: module map, how an edit is saved, tests |
-| [`BRANCHES.md`](BRANCHES.md) | How to use `main` and `experimental` |
-| [`xtask/README.md`](xtask/README.md) | The rule-coverage tool |
-| [`design/README.md`](design/README.md) | The specification: core spec, UI, DB schema, planned architecture, testing |
-| API reference | `cargo doc --workspace --no-deps --open` (every public item is documented) |
+### Update
 
-## Installing and uninstalling
+```sh
+git pull && cargo install --path crates/idazmahai-app --locked
+```
 
-See [`INSTALL.md`](INSTALL.md): building from source on Fedora and Windows, installing and
-running `idazmahai`, where it keeps its files, and how to remove the build, the app and its data.
+Your data stays where it is, and database migrations run when the new version opens it.
+`idazmahai backup` first if you want a snapshot.
 
-## Building and testing
+## First run
 
-Requires the stable Rust toolchain (pinned in `rust-toolchain.toml`, edition 2024). No
-database server is needed: SQLite is bundled, and the store's build script creates a
-scratch database so that SQL queries are checked at compile time.
+```sh
+idazmahai             # creates your account, then opens the app
+idazmahai doctor      # where files live, database checks, record counts
+idazmahai backup      # snapshot of the database into backups/
+```
+
+1. Choose a username and a password (8+ characters).
+2. The **24-word recovery key is shown once**: `y` copies it, `s` saves it to a file. Keep it
+   safe. If you forget the password, press `Tab` on the login screen and enter it.
+3. `?` lists every key. `g1` … `g0`, `ga` open the windows, `[` / `]` switch sub-views,
+   `n` new, `e` edit, `w` save, `m` switches mode, `L` locks, `:q` quits.
+
+### Feeds
+
+Feeds are in the Personal mode (`m`, Personal, then `g0`). Keys go in **Me → Integrations**
+(`ga`, `]` to Integrations, `K` on the provider):
+
+| Provider | For | Key |
+|---|---|---|
+| BigBallsData Soccer | soccer | a BigBallsData key for football (`bbs_…`) |
+| BigBallsData F1 | F1 | a BigBallsData key for Formula 1 (`bbs_…`) |
+| OMDb | film details, title search | free, from omdbapi.com (activate it from the e-mail) |
+| Open-Meteo | weather | none |
+
+- **Soccer:** Feeds → Following: `n` adds a team, `D` the default competitions, `r` syncs.
+- **Weather:** Me → Places: add a place with coordinates (`52.52, 13.405`), press `W` on it,
+  then `r` in Feeds → Weather. `h` / `l` change the day, `t` switches °C/°F.
+- **Films:** Watchlist → `n`: an IMDb id or imdb.com link works without a key; a title needs OMDb.
+
+If a feed looks empty or wrong, run `:feeds check`. It saves the raw provider replies, without
+your key, to `feeds-check/` in the data folder.
+
+## Configuration
+
+`config.toml` in the config folder; every key is optional:
+
+```toml
+[ui]
+line_numbers = "relative"   # relative | absolute | off
+editor = ""                 # default: $VISUAL, $EDITOR, nvim, then vi (notepad on Windows)
+nerd_font = "auto"          # auto (on except the Linux console) | true | false
+
+[security]
+auto_lock_after = "15m"     # "0" = never
+
+[data]
+dir = ""                    # move the data folder
+backups_keep = 14
+```
+
+The data folder is, in order: `--data-dir DIR`, `IDAZMAHAI_DATA_DIR`, `[data] dir`, the default.
+
+| What | Linux | Windows |
+|---|---|---|
+| Database `idazmahai.db`, `backups/` | `~/.local/share/idazmahai/` | `%APPDATA%\idazmahai\data\` |
+| `config.toml` | `~/.config/idazmahai/` | `%APPDATA%\idazmahai\config\` |
+| `$EDITOR` scratch files (deleted after use) | `$XDG_RUNTIME_DIR/idazmahai/` | `%TEMP%\idazmahai\` |
+
+Task titles, notes and amounts are not encrypted (only secrets are): keep your home folder on
+an encrypted disk. An install from before the rename (TermOS) is moved to these folders on the
+first start.
+
+## Uninstall
+
+```sh
+idazmahai backup                                   # optional: then copy the newest backup elsewhere
+cargo uninstall idazmahai-app
+rm -rf ~/.local/share/idazmahai ~/.config/idazmahai # permanent: your data and stored keys
+```
+
+Windows: `cargo uninstall idazmahai-app`, then `Remove-Item -Recurse -Force "$env:APPDATA\idazmahai"`.
+Remove the source with `cargo clean` and by deleting the clone.
+
+## Development
 
 ```sh
 cargo build --workspace
-cargo test --workspace                          # unit, integration and doc tests
-cargo clippy --all-targets -- -D warnings       # what CI runs
-cargo fmt --all
-cargo xtask rule-coverage --strict              # every spec rule has a test (CI gate)
-cargo deny check                                # licences and advisories (CI)
-cargo doc --workspace --no-deps --open          # API docs
+cargo run --release -p idazmahai-app -- --data-dir /tmp/idazmahai-try   # keeps your real data out of it
+cargo doc --workspace --no-deps --open                                  # API reference
 ```
 
-## Contributing
+Checks (CI runs the same on Linux and Windows; all must pass before anything lands on `main`):
 
-Read [`CLAUDE.md`](CLAUDE.md) (the same rules apply to people): every rule ID needs a test
-named `rule_<id>_…`, `idazmahai-core` never does I/O or reads the clock, all writes go through
-`Store::write`, secrets never reach logs or the change log, and design changes update
-`design/` in the same commit.
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask rule-coverage --strict        # every rule in RULES has a rule_<id>_… test
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo deny check                          # licences and advisories
+```
+
+Conventions the checks rely on:
+
+- A new rule gets an entry in `RULES` (never reuse a retired id), is enforced in the lowest
+  layer that can see what it needs, names its id in the error, and gets an accepting and a
+  rejecting test named `rule_<id>_…`. Where SQL can express it, add a CHECK, unique index or
+  trigger named after the id.
+- Schema changes are new files in `crates/idazmahai-store/migrations/`; released migrations are
+  never edited. `sqlx::query!` won't compile until queries match the schema.
+- `idazmahai-core` does no I/O and never reads the system clock (use `Clock`).
+- All writes go through `Store::write`, which writes the change log in the same transaction.
+- Secrets never reach logs, the change log or the API call log.
+- Every public item has a `///` comment (missing docs fail the build).
+
+### Branches
+
+| | `main` | `experimental` |
+|---|---|---|
+| For | the version you use every day | trying things |
+| Rule | builds and passes every check | may be broken |
+
+Run `experimental` with its own data folder, since a newer build may migrate the database
+beyond what `main` can open:
+
+```sh
+git worktree add ../idazmahai-experimental experimental     # both branches side by side
+cd ../idazmahai-experimental
+cargo run --release -p idazmahai-app -- --data-dir ~/idazmahai-experimental
+```
+
+Keep an experiment: on `main`, `git merge experimental` (or `git cherry-pick <commit>`), run
+the checks, push. Catch up: on `experimental`, `git merge main`. Start over:
+`git switch experimental && git reset --hard main && git push --force-with-lease`.
 
 License: MIT.

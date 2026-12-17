@@ -1,6 +1,5 @@
 //! Builds a scratch SQLite database from `migrations/` and points `DATABASE_URL` at it,
 //! so `sqlx::query!` macros are always checked against the current schema at compile time.
-//! (design/03-architecture.md §4)
 
 use std::path::PathBuf;
 

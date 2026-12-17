@@ -1,5 +1,5 @@
 -- 0001: primitives, change log, sessions, tombstones, UI state.
--- design/02-db-schema.md §4.1, §4.14. CHECK constraints are named after the rule they
+-- CHECK constraints are named after the rule they
 -- enforce (suffix _a, _b … when a rule needs several) so errors map back to rule IDs.
 
 CREATE TABLE locations (

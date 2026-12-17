@@ -1,4 +1,4 @@
-//! Event repository (design/02-db-schema.md §4.3).
+//! Event repository.
 
 use std::collections::HashSet;
 

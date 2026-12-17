@@ -1,4 +1,4 @@
-//! College (core spec §10): courses, sessions, assignments, requirements.
+//! College: courses, sessions, assignments, requirements.
 //! Course work itself is ordinary Tasks linked through `course_id` / `assignment_id` (**T10**).
 //!
 //! Store-enforced: CO2 (unique index), CO3 (sessions inside new course dates), AG5 (weights ≤ 100

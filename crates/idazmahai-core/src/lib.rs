@@ -1,8 +1,8 @@
 //! Idazmahai domain model.
 //!
-//! Implements `design/00-core-spec.md`. This crate does no I/O and never reads the
-//! system clock (all time comes from [`time::Clock`]). Every rule is identified by its
-//! spec ID in errors ([`rules::DomainError`]).
+//! The records, their rules and their transitions. This crate does no I/O and never reads the
+//! system clock (all time comes from [`time::Clock`]). Every rule is listed in
+//! [`rules::RULES`] and identified by its id in errors ([`rules::DomainError`]).
 
 #![warn(missing_docs)]
 

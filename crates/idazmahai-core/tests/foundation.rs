@@ -1,5 +1,5 @@
 //! Rule tests for verified types, Money, Range, Meta/lifecycle and primitives.
-//! Naming: `rule_<id>_…` (design/04-testing.md §2).
+//! Naming: `rule_<id>_…`.
 
 use idazmahai_core::meta::LifecycleState;
 use idazmahai_core::primitives::*;

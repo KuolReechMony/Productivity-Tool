@@ -6,3 +6,4 @@ version.workspace = true
 publish = false
 
 [dependencies]
+idazmahai-core = { path = "../crates/idazmahai-core" }

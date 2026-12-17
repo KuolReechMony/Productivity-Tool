@@ -1,4 +1,4 @@
-//! Food / Nutrition (`design/01-ui.md` §10.6): recipes. Details show ingredients and numbered
+//! Food / Nutrition: recipes. Details show ingredients and numbered
 //! instructions; `+`/`-` scale the servings (view only), `=` resets, `c` logs that you cooked it.
 
 use std::cell::Cell as Scale;

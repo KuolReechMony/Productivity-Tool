@@ -1,4 +1,4 @@
--- 0017: feeds (design/02-db-schema.md §4.13). Fetched tables carry SourceRef columns instead of
+-- 0017: feeds. Fetched tables carry SourceRef columns instead of
 -- META and are not in the change log; user-curated tables are normal records.
 
 CREATE TABLE f1_weekends (

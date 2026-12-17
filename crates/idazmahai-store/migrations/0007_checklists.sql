@@ -1,4 +1,4 @@
--- 0007: checklists and runs (design/02-db-schema.md §4.7).
+-- 0007: checklists and runs.
 
 CREATE TABLE checklists (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

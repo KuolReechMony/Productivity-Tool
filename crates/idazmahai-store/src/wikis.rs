@@ -1,4 +1,4 @@
-//! Wiki repository (design/02-db-schema.md §4.6).
+//! Wiki repository.
 
 use std::collections::HashSet;
 

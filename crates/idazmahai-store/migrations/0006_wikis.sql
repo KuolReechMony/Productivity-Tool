@@ -1,4 +1,4 @@
--- 0006: wikis (design/02-db-schema.md §4.6).
+-- 0006: wikis.
 
 CREATE TABLE wikis (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

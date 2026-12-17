@@ -1,4 +1,4 @@
-//! Account & authentication storage (design/02-db-schema.md §4.10).
+//! Account & authentication storage.
 //!
 //! The record's secret-derived fields are [`Redacted`], so the change-log row written by
 //! `save`/`create` never contains a hash, salt, ciphertext or secret.

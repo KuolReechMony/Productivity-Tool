@@ -1,4 +1,4 @@
-//! Parsing command-line input (`design/01-ui.md` §7): dates, date-times and durations.
+//! Parsing command-line input: dates, date-times and durations.
 //!
 //! Relative forms are resolved against `now` (the local civil date-time), so parsing is pure
 //! and testable.

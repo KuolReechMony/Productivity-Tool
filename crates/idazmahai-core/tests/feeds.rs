@@ -230,7 +230,7 @@ fn rule_tl6_ucl_on_both_lists() {
         [TrackingListKind::England, TrackingListKind::Europe]
     );
     assert_eq!(tracked_by(&l, &view("UCL", CompetitionKind::Cup, "PSV", "BAY", false)), [TrackingListKind::Europe]);
-    // Q-001: domestic matches between two Europe-list clubs, and cup finals
+    // Domestic matches between two Europe-list clubs, and cup finals
     assert_eq!(
         tracked_by(&l, &view("LALIGA", CompetitionKind::League, "FCB", "RMA", false)),
         [TrackingListKind::Europe]

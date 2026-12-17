@@ -1,9 +1,8 @@
 //! Developer tasks. `cargo xtask rule-coverage [--strict] [--only ID_PREFIX,…]`
 //!
-//! Rule coverage (design/04-testing.md §9): every rule ID defined in
-//! `design/00-core-spec.md` (a bold ID followed by a scope tag, or a bold ID starting a
-//! bullet) must have at least one test whose name contains `rule_<id>_` (lower-case,
-//! `-` → `_`). Prints a table; `--strict` exits non-zero when any rule is uncovered.
+//! Rule coverage: every rule in `idazmahai_core::rules::RULES` must have at least one test
+//! whose name contains `rule_<id>_` (lower-case, `-` → `_`). Prints a table; `--strict` exits
+//! non-zero when any rule is uncovered or a test names an id that is not in the list.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -29,8 +28,7 @@ fn rule_coverage(args: &[String]) {
         .and_then(|i| args.get(i + 1))
         .map(|s| s.split(',').map(str::to_string).collect());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let spec = fs::read_to_string(root.join("design/00-core-spec.md")).expect("read core spec");
-    let rules = defined_rules(&spec);
+    let rules: BTreeSet<String> = idazmahai_core::rules::RULES.iter().map(|r| r.id.to_string()).collect();
     let mut tests = String::new();
     collect_rs(&root.join("crates"), &mut tests);
     // Rule ids named by tests: `fn rule_l1_l2_db_…` covers L1 and L2 (leading id tokens).
@@ -77,7 +75,7 @@ fn rule_coverage(args: &[String]) {
         println!("{:<8} {}", r, covered[*r]);
     }
     println!("\n{} / {} rules covered", selected.len() - missing.len(), selected.len());
-    // Tests naming an ID the spec doesn't define (renamed or removed rules), `04-testing.md` §9.
+    // Tests naming an id that is not in the list (renamed or removed rules).
     let known: BTreeSet<String> = rules.iter().map(|r| r.replace('-', "").to_uppercase()).collect();
     let stale: Vec<&String> = named.keys().filter(|k| !known.contains(*k)).collect();
     if !stale.is_empty() {
@@ -94,26 +92,6 @@ fn rule_coverage(args: &[String]) {
 /// The letter prefix of a rule ID (`FT10` → `FT`), for `--only`.
 fn prefix_of(rule: &str) -> String {
     rule.chars().take_while(|c| c.is_ascii_alphabetic()).collect()
-}
-
-/// Rule definitions: lines like ``- **T4** `[ALWAYS]` …`` or ``- **CH3** purge() …``.
-fn defined_rules(spec: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for line in spec.lines() {
-        let l = line.trim_start();
-        let Some(rest) = l.strip_prefix("- **") else { continue };
-        let Some(end) = rest.find("**") else { continue };
-        let id = &rest[..end];
-        let letters = id.chars().take_while(|c| c.is_ascii_alphabetic()).count();
-        let well_formed = letters > 0
-            && letters < id.len()
-            && id.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-            && id[letters..].chars().all(|c| c.is_ascii_digit() || c == '-');
-        if well_formed {
-            out.insert(id.to_string());
-        }
-    }
-    out
 }
 
 /// Appends every `.rs` file under `dir` (skipping `target/`) to `out`.

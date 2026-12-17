@@ -1,4 +1,4 @@
-//! Lists / Checklists (`design/01-ui.md` §10.8): Templates · Runs. A template's steps are
+//! Lists / Checklists: Templates · Runs. A template's steps are
 //! edited as lines (`Preheat oven | 15m`: the time until the next step is due). `S` starts a
 //! run; in Runs, `Space` checks the next step, `U` unchecks the last, `x` abandons, `r` resumes.
 

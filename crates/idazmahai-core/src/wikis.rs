@@ -1,4 +1,4 @@
-//! Wikis (core spec §6). WI1 (unique titles) is enforced by the store.
+//! Wikis. WI1 (unique titles) is enforced by the store.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,7 @@ pub struct Wiki {
     pub meta: Meta,
     /// Title; unique case-insensitively (**WI1**).
     pub title: NonEmptyString,
-    /// Markdown notes (the spec types them `NonEmptyString`; Markdown keeps the text as written).
+    /// Markdown notes (Markdown keeps the text as written).
     pub notes: Markdown,
     /// Linked resources (no duplicates, **TG2**).
     pub resources: Vec<Ref<Resource>>,

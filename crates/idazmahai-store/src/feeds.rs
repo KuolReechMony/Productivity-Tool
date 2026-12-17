@@ -1,4 +1,4 @@
-//! Feeds storage (design/02-db-schema.md §4.13).
+//! Feeds storage.
 //!
 //! Fetched records (F1, soccer, films, weather values) are caches: upserted by source, never in
 //! the change log (their history is the API usage log). Tracking lists, film entries and

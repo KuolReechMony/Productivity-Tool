@@ -1,4 +1,4 @@
--- 0014: recurrence (design/02-db-schema.md §4.11) and the series link on tasks and events.
+-- 0014: recurrence and the series link on tasks and events.
 -- The other targets (sessions, assignments, transactions, budgets, checklist runs) get their link
 -- columns with their generators.
 

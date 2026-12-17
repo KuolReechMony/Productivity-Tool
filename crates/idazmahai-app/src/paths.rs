@@ -1,10 +1,10 @@
-//! Where the app keeps its files (`design/02-db-schema.md` §1, `03-architecture.md` §7).
+//! Where the app keeps its files.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// The app's name before v0.3 (spelled out so the rename script leaves it alone).
+/// The app's name before v0.3, spelled in two parts so a search for the old name finds only this.
 const LEGACY_NAME: &str = concat!("ter", "mos");
 
 /// Resolved locations of the app's files.
@@ -93,7 +93,7 @@ impl Paths {
         self.config_dir.join("config.toml")
     }
 
-    /// Creates the data folder (mode `0700` on Unix, `03-architecture.md` §6).
+    /// Creates the data folder (mode `0700` on Unix).
     pub fn ensure_data_dir(&self) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir).with_context(|| format!("creating {}", self.data_dir.display()))?;
         #[cfg(unix)]

@@ -1,4 +1,4 @@
--- 0004: finance (design/02-db-schema.md §4.4). Series columns come with Recurrence.
+-- 0004: finance. Series columns come with Recurrence.
 
 CREATE TABLE finance_institutes (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

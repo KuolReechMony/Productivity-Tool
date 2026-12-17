@@ -88,7 +88,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App, editor: &str, auto_
 }
 
 /// Where `$EDITOR` temp files go: `$XDG_RUNTIME_DIR/idazmahai` when set (private, in-memory on
-/// most Linux systems), else the system temp dir (`01-ui.md` §8).
+/// most Linux systems), else the system temp dir.
 fn scratch_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("idazmahai")

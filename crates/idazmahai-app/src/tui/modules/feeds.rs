@@ -1,4 +1,4 @@
-//! Feeds (`design/01-ui.md` §10.10): Soccer · F1 · Watchlist · Watched (Following and Weather
+//! Feeds: Soccer · F1 · Watchlist · Watched (Following and Weather
 //! are in their own files).
 //!
 //! Soccer and F1 are fetched caches (keys in Me → Integrations, `r` syncs). The film

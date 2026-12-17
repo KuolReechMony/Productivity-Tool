@@ -1,4 +1,4 @@
-//! Setup and the sync jobs (core spec §11.5, §12). Every job reads and writes through a
+//! Setup and the sync jobs. Every job reads and writes through a
 //! [`Db`]; calls go through [`super::call::get_json`], so each one is logged.
 
 use std::collections::{HashMap, HashSet};
@@ -397,7 +397,7 @@ pub fn competitions(db: &Db, net: &Net) -> Result<Vec<CompetitionCandidate>, Str
     Ok(v)
 }
 
-/// The default scopes of `design/00-core-spec.md` §12.2, as `(list, name patterns, rule)`.
+/// The default competitions of each tracking list, as `(list, name patterns, rule)`.
 /// A pattern matches when every `&`-separated word is in the folded competition name.
 pub fn default_scopes() -> Vec<(TrackingListKind, &'static [&'static str], MatchRule)> {
     use MatchRule::{AnyListTeam as Any, BothListTeams as Both};

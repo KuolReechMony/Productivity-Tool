@@ -1,4 +1,4 @@
-//! Colours (`design/01-ui.md` §11) and key hints: every key is shown as a green `[key]`
+//! Colours and key hints: every key is shown as a green `[key]`
 //! followed by its action in the normal text colour.
 
 use ratatui::style::{Color, Modifier, Style};

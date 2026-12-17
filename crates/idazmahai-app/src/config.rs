@@ -1,4 +1,4 @@
-//! `config.toml` (`design/03-architecture.md` §7). Every key is optional; missing keys and a
+//! `config.toml`. Every key is optional; missing keys and a
 //! missing file mean the defaults.
 
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ui {
-    /// Theme name (only `default-dark` in v0).
+    /// Theme name (only `default-dark` exists).
     pub theme: String,
     /// `auto`, `true` or `false`: Nerd Font glyphs (weather icons) or plain Unicode. `auto` uses
     /// them everywhere except the Linux text console (`TERM=linux`), which can't draw them.
@@ -50,7 +50,7 @@ impl Default for Ui {
 pub struct Security {
     /// Lock after this much idle time (`15m`, `1h`, `0` = never).
     pub auto_lock_after: String,
-    /// Keep the unlocked key in the OS keychain (not supported in v0; must stay `false`).
+    /// Keep the unlocked key in the OS keychain (not supported; must stay `false`).
     pub use_keychain: bool,
 }
 

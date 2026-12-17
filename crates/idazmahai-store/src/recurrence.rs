@@ -1,4 +1,4 @@
-//! Series storage and generation (design/02-db-schema.md §4.11; core spec "Recurrence").
+//! Series storage and generation.
 //!
 //! Targets implemented so far: Task and Event. Instances are ordinary records carrying a
 //! [`SeriesLink`]; `(series_id, occurrence)` is unique per table (**SE3**).

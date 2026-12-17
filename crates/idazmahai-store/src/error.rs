@@ -1,6 +1,6 @@
 //! Store errors. Database constraint failures are mapped back to core rule IDs, because
 //! every CHECK constraint, unique index and trigger is named after the rule it enforces
-//! (design/02-db-schema.md §3).
+//!.
 
 use idazmahai_core::{DomainError, Id, Violation};
 

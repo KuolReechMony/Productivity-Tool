@@ -1,4 +1,4 @@
-//! The generic edit form (`design/01-ui.md` §6). A [`Form`] is a list of [`Field`]s holding
+//! The generic edit form. A [`Form`] is a list of [`Field`]s holding
 //! staged text values plus a `plan` function supplied by the module. On every change the plan
 //! runs as a dry run: it parses the fields through [`Vals`] and calls the real core methods.
 //! Each problem is attached to the field that caused it, so the Changes pane can show, per

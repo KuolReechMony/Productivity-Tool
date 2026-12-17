@@ -1,4 +1,4 @@
--- 0002: tasks (design/02-db-schema.md §4.2). course_id/assignment_id (College) and
+-- 0002: tasks. course_id/assignment_id (College) and
 -- series columns (Recurrence) are added by later migrations with their modules.
 
 CREATE TABLE tasks (

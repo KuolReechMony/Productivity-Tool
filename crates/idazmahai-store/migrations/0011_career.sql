@@ -1,4 +1,4 @@
--- 0011: career (design/02-db-schema.md §4.5).
+-- 0011: career.
 
 CREATE TABLE job_prospects (
   id BLOB PRIMARY KEY CHECK (length(id) = 16),

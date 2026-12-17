@@ -1,11 +1,11 @@
-//! Generic record lifecycle: archive, unarchive, trash, restore, purge (core L1–L9).
+//! Generic record lifecycle: archive, unarchive, trash, restore, purge.
 //!
 //! The rules that need other records (L4 new refs only to Active, L5 trash blocked by
 //! Live required refs, L6 restore needs required parents, L7 purge blocked by any
 //! required ref) are driven by a [`RefMap`] read from `PRAGMA foreign_key_list`, so they
 //! cover every table without per-table code. A required ref is a FK with
 //! `ON DELETE RESTRICT` (or `NO ACTION`); optional refs use `SET NULL`; `Vec<Ref>` join
-//! tables use `CASCADE` (design/02-db-schema.md §3.3).
+//! tables use `CASCADE`.
 //!
 //! The SQL here is built from table/column names read from the schema itself (never from
 //! user input), so it uses runtime queries; everything else in the store uses

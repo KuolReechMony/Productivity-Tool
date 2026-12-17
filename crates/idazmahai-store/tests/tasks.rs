@@ -240,7 +240,7 @@ async fn task_change_log_actions_and_vec_refs_cleared_on_purge() {
 
 #[tokio::test]
 async fn trashed_task_status_is_recoverable_from_change_log() {
-    // Analytics needs the stage a task was trashed in (design/02-db-schema.md §6.3).
+    // Analytics needs the stage a task was trashed in.
     let t = store().await;
     let st = &t.store;
     let x = task(st, draft("x")).await;

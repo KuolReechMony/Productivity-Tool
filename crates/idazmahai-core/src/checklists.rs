@@ -1,4 +1,4 @@
-//! Checklists (core spec §7): templates and runs.
+//! Checklists: templates and runs.
 //!
 //! A run keeps a snapshot of the template's steps, so editing a template never changes
 //! existing runs. CL2 (unique titles) is enforced by the store. Recurring runs are not

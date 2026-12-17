@@ -1,4 +1,4 @@
-//! Inventory repositories (design/02-db-schema.md §4.8).
+//! Inventory repositories.
 
 use std::collections::HashSet;
 

@@ -2,7 +2,7 @@
 //!
 //! All writes go through [`Store::write`], which returns a [`WriteTx`]. Every successful
 //! domain method saved through a `WriteTx` writes one `change_log` row in the same
-//! transaction (core CH1), so the log can never miss or invent a change.
+//! transaction, so the log can never miss or invent a change.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ impl Store {
             .pragma("trusted_schema", "OFF")
             .pragma("secure_delete", "ON")
             .pragma("recursive_triggers", "OFF");
-        // One writer connection: all writes are serialised (design/02-db-schema.md §2).
+        // One writer connection: all writes are serialised.
         let writer = SqlitePoolOptions::new().max_connections(1).connect_with(base.clone()).await?;
         MIGRATOR.run(&writer).await?;
         let reader = SqlitePoolOptions::new().max_connections(4).connect_with(base.pragma("query_only", "ON")).await?;

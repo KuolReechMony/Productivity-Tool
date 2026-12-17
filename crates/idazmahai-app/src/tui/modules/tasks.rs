@@ -1,4 +1,4 @@
-//! Tasks (`design/01-ui.md` §10.1): Open · Today · Done · Cancelled · All.
+//! Tasks: Open · Today · Done · Cancelled · All.
 
 use std::collections::HashMap;
 

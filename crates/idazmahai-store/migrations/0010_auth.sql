@@ -1,4 +1,4 @@
--- 0010: account & authentication (design/02-db-schema.md §4.10). Secrets are stored only encrypted
+-- 0010: account & authentication. Secrets are stored only encrypted
 -- or as Argon2id hashes; none of these columns reach the change log (the record redacts them).
 
 CREATE TABLE auth_config (

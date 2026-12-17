@@ -1,4 +1,4 @@
-//! Rendering (`design/01-ui.md` §3–§4, §11). Pure: reads [`App`] and draws a frame.
+//! Rendering. Pure: reads [`App`] and draws a frame.
 
 use idazmahai_core::settings::Module;
 use ratatui::Frame;
@@ -514,7 +514,7 @@ fn big_digits(s: &str) -> Option<[String; 3]> {
     Some(rows)
 }
 
-/// Light Markdown styling (`01-ui.md` §10.7).
+/// Light Markdown styling.
 fn markdown(s: &str) -> Vec<Line<'static>> {
     let mut code = false;
     s.lines()

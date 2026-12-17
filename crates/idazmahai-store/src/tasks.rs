@@ -1,4 +1,4 @@
-//! Task repository and task operations (design/02-db-schema.md §4.2).
+//! Task repository and task operations.
 //!
 //! Cross-record rules enforced here: **L4** (new refs only to Active records),
 //! **T7** (no dependency cycles across tasks), **T13** (start needs finished

@@ -1,4 +1,4 @@
-//! Recipe repository (design/02-db-schema.md §4.6).
+//! Recipe repository.
 
 use std::collections::HashSet;
 use std::str::FromStr;

@@ -1,4 +1,4 @@
-//! Finance repositories and cross-record rules (design/02-db-schema.md §4.4).
+//! Finance repositories and cross-record rules.
 //!
 //! Rules enforced here: FI1/FA7 (unique indexes), FA2, FA3, FA4, FA5 (first completed
 //! transaction becomes the opening transaction), FA6, FT3, FT6, FT7 (one reversal,

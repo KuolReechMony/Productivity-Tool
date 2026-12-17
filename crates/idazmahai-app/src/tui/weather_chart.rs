@@ -1,4 +1,4 @@
-//! The weather day graph (`design/01-ui.md` §10.10): one day, left to right.
+//! The weather day graph: one day, left to right.
 //!
 //! ```text
 //!  ━ temp °C   ● max 7.2°   ○ min 2.1°   █ rain mm   ┊ now
