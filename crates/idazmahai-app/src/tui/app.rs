@@ -1709,7 +1709,9 @@ impl App {
             "restore" => {
                 if let Some(i) = self.modules.iter().position(|m| m.module == Module::Account) {
                     self.goto(i);
-                    self.set_sub(self.module().views.len() - 1);
+                    if let Some(v) = self.module().views.iter().position(|v| v.name() == "Trash") {
+                        self.set_sub(v);
+                    }
                 }
             }
             "passwd" | "password" => self.app_cmd(AppCmd::Passwd),

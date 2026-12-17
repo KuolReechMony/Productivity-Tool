@@ -1,4 +1,4 @@
-//! Parsing command-line input: dates, date-times and durations.
+//! Parsing command-line input: dates, date-times, durations and periods.
 //!
 //! Relative forms are resolved against `now` (the local civil date-time), so parsing is pure
 //! and testable.
@@ -160,6 +160,120 @@ pub fn fmt_span(s: &Span) -> String {
     if out.is_empty() { "0m".into() } else { out }
 }
 
+const PERIOD_HELP: &str = "expected a period such as this month, last year, last 30d, jan, 2026-03, \
+     2026, jan..jun, jan..today, 2026-01-01..2026-06-30";
+
+/// The days `from..until` (exclusive end) that a period word covers, or `None` for "now".
+fn period_days(t: &str, today: Date) -> Result<Option<(Date, Date)>> {
+    let month = |y: i16, m: i8| -> Result<(Date, Date)> {
+        let a = Date::new(y, m, 1)?;
+        Ok((a, a.checked_add(Span::new().months(1))?))
+    };
+    let year = |y: i16| -> Result<(Date, Date)> { Ok((Date::new(y, 1, 1)?, Date::new(y + 1, 1, 1)?)) };
+    let day = |d: Date| -> Result<(Date, Date)> { Ok((d, d.tomorrow()?)) };
+    let monday = today.checked_sub(Span::new().days(i64::from(today.weekday().to_monday_zero_offset())))?;
+    let t = t.trim();
+    Ok(Some(match t {
+        "now" => return Ok(None),
+        "today" => day(today)?,
+        "yesterday" => day(today.yesterday()?)?,
+        "this week" => (monday, monday.checked_add(Span::new().weeks(1))?),
+        "last week" => (monday.checked_sub(Span::new().weeks(1))?, monday),
+        "this month" => month(today.year(), today.month())?,
+        "last month" => {
+            let a = today.first_of_month().checked_sub(Span::new().months(1))?;
+            month(a.year(), a.month())?
+        }
+        "this year" => year(today.year())?,
+        "last year" => year(today.year() - 1)?,
+        _ => {
+            if let Some(n) = t.strip_prefix("last ") {
+                // Rolling, including today: last 30d, last 4w, last 6m, last 1y.
+                let span = match n.trim().split_at(n.trim().len().saturating_sub(1)) {
+                    (k, "d") => Span::new().days(k.parse::<i64>()?),
+                    (k, "w") => Span::new().weeks(k.parse::<i64>()?),
+                    (k, "m") => Span::new().months(k.parse::<i64>()?),
+                    (k, "y") => Span::new().years(k.parse::<i64>()?),
+                    _ => bail!("{PERIOD_HELP}"),
+                };
+                let end = today.tomorrow()?;
+                (end.checked_sub(span)?, end)
+            } else if let Some(m) = MONTHS.iter().position(|m| t.len() >= 3 && m.starts_with(t)) {
+                month(today.year(), m as i8 + 1)?
+            } else if t.len() == 4
+                && let Ok(y) = t.parse::<i16>()
+            {
+                year(y)?
+            } else if t.len() == 7
+                && let Some((y, m)) = t.split_once('-')
+                && let (Ok(y), Ok(m)) = (y.parse::<i16>(), m.parse::<i8>())
+            {
+                month(y, m)?
+            } else if let Ok(d) = t.parse::<Date>() {
+                day(d)?
+            } else if let Some((m, d)) = t.split_once('-')
+                && let (Ok(m), Ok(d)) = (m.parse::<i8>(), d.parse::<i8>())
+            {
+                day(Date::new(today.year(), m, d)?)?
+            } else {
+                bail!("{PERIOD_HELP}")
+            }
+        }
+    }))
+}
+
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// Where a period starts and ends, as local date-times (the end is exclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodBounds {
+    /// The first moment in the period.
+    pub from: DateTime,
+    /// The first moment after it (`now` for periods that end now).
+    pub to: DateTime,
+}
+
+/// Parses a period for statistics: a word (`this month`, `last year`, `last 30d`, `jan`,
+/// `2026`, `2026-03`, `2026-03-05`, `today`) or a range `A..B` (also `A to B`) whose ends are
+/// such words (`jan..jun`, `jan..today`, `jan..now`, `2026-01-01..2026-06-30`). A range runs
+/// from the start of `A` to the end of `B`, so `jan..jun` is the first half of the year.
+pub fn parse_period(s: &str, now: DateTime) -> Result<PeriodBounds> {
+    let t = s.trim().to_lowercase();
+    let today = now.date();
+    let (a, b) = match t.split_once("..").or_else(|| t.split_once(" to ")) {
+        Some((a, b)) => (a.trim().to_string(), b.trim().to_string()),
+        None => (t.clone(), t.clone()),
+    };
+    if a.is_empty() || b.is_empty() {
+        bail!("{PERIOD_HELP}");
+    }
+    let from = match period_days(&a, today)? {
+        Some((d, _)) => d.to_datetime(Time::midnight()),
+        None => now,
+    };
+    let to = match period_days(&b, today)? {
+        Some((_, d)) => d.to_datetime(Time::midnight()),
+        None => now,
+    };
+    if from >= to {
+        return Err(anyhow!("the period {s:?} ends before it starts"));
+    }
+    Ok(PeriodBounds { from, to })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +329,31 @@ mod tests {
         assert_eq!(p("+2h"), "2026-12-12 12:30");
         assert_eq!(p("+1d"), "2026-12-13 09:00");
         assert!(parse_datetime("next week", n, nine()).is_err());
+    }
+
+    #[test]
+    fn periods() {
+        let now: DateTime = "2026-12-17T15:30".parse().unwrap();
+        let p = |s: &str| {
+            let b = parse_period(s, now).unwrap();
+            (b.from.to_string(), b.to.to_string())
+        };
+        let d = |a: &str, b: &str| (format!("{a}T00:00:00"), format!("{b}T00:00:00"));
+        assert_eq!(p("this month"), d("2026-12-01", "2027-01-01"));
+        assert_eq!(p("last month"), d("2026-11-01", "2026-12-01"));
+        assert_eq!(p("last year"), d("2025-01-01", "2026-01-01"));
+        assert_eq!(p("this week"), d("2026-12-14", "2026-12-21"));
+        assert_eq!(p("last 30d"), d("2026-11-18", "2026-12-18"));
+        assert_eq!(p("jan..jun"), d("2026-01-01", "2026-07-01"), "first half of the year");
+        assert_eq!(p("Jan .. Today"), d("2026-01-01", "2026-12-18"));
+        assert_eq!(p("jan..now"), ("2026-01-01T00:00:00".into(), "2026-12-17T15:30:00".into()));
+        assert_eq!(p("2026-01-01..2026-06-30"), d("2026-01-01", "2026-07-01"));
+        assert_eq!(p("2026-03 to 2026-04"), d("2026-03-01", "2026-05-01"));
+        assert_eq!(p("2025"), d("2025-01-01", "2026-01-01"));
+        assert_eq!(p("march"), d("2026-03-01", "2026-04-01"));
+        assert_eq!(p("12-01..12-07"), d("2026-12-01", "2026-12-08"));
+        assert!(parse_period("jun..jan", now).unwrap_err().to_string().contains("ends before"));
+        assert!(parse_period("someday", now).is_err());
+        assert!(parse_period("..jun", now).is_err());
     }
 }

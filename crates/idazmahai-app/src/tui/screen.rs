@@ -313,6 +313,11 @@ pub trait View {
     fn keys_for(&self, _it: Option<&Item>) -> Vec<(&'static str, &'static str)> {
         self.keys()
     }
+    /// The rows are listed in the right pane and the main pane shows [`View::canvas`] for the
+    /// selected row (Stats: the list of statistics beside the comparison).
+    fn side_list(&self) -> bool {
+        false
+    }
     /// Extra text for the list title (Notifications: how many items are left in all).
     fn title_extra(&self) -> Option<String> {
         None

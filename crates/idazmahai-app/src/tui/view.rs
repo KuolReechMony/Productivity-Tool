@@ -365,7 +365,9 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
         f.render_widget(Paragraph::new(vec![Line::from(""), line]).alignment(Alignment::Center), inner);
         return;
     }
-    if let Some(canvas) = app.selected().and_then(|it| view.canvas(it)) {
+    // A side-list view on a terminal too narrow for the right pane shows its rows here instead.
+    let side_list_here = view.side_list() && f.area().width < 90;
+    if !side_list_here && let Some(canvas) = app.selected().and_then(|it| view.canvas(it)) {
         canvas.draw(inner, f.buffer_mut());
         return;
     }
@@ -434,7 +436,48 @@ fn hint_line(s: &str) -> Line<'static> {
     Line::from(spans)
 }
 
+/// The rows of a [`View::side_list`] view in the right pane: a scrolling list with the cursor,
+/// each row's glyph, title and first value, and the selected row's description below.
+fn draw_side_list(f: &mut Frame, app: &App, r: Rect) {
+    let b = block(Span::styled(format!(" {} ", app.view().name()), fg(FG)));
+    let inner = b.inner(r);
+    f.render_widget(b, r);
+    let about: Vec<String> = app
+        .selected()
+        .map(|it| {
+            it.details.iter().filter_map(|d| if let Detail::Text(t) = d { Some(t.clone()) } else { None }).collect()
+        })
+        .unwrap_or_default();
+    let about_h = if about.is_empty() || inner.height < 10 { 0 } else { 3 };
+    let list_h = inner.height.saturating_sub(about_h) as usize;
+    let top = app.cursor.saturating_sub(list_h.saturating_sub(1));
+    let w = inner.width as usize;
+    let mut lines = vec![];
+    for (i, it) in app.rows.iter().enumerate().skip(top).take(list_h) {
+        let cur = i == app.cursor;
+        let value = it.cells.get(1).map(|c| c.text.clone()).unwrap_or_default();
+        let name_w = w.saturating_sub(value.chars().count() + 5);
+        let name: String = it.title.chars().take(name_w).collect();
+        let line = Line::from(vec![
+            Span::styled(if cur { "▶ " } else { "  " }, fg(ACCENT)),
+            Span::styled(format!("{} ", it.glyph.0), fg(tone(it.glyph.1))),
+            Span::styled(format!("{name:<name_w$}"), if cur { fg(FG).add_modifier(Modifier::BOLD) } else { fg(FG) }),
+            Span::styled(format!(" {value}"), fg(DIM)),
+        ]);
+        lines.push(if cur { line.style(Style::new().bg(SURFACE_HI)) } else { line });
+    }
+    f.render_widget(Paragraph::new(lines), Rect { height: list_h as u16, ..inner });
+    if about_h > 0 {
+        let a = Rect { y: inner.y + inner.height - about_h, height: about_h, ..inner };
+        f.render_widget(Paragraph::new(about.join(" ")).style(fg(DIM)).wrap(Wrap { trim: true }), a);
+    }
+}
+
 fn draw_right(f: &mut Frame, app: &App, r: Rect) {
+    if app.view().side_list() {
+        draw_side_list(f, app, r);
+        return;
+    }
     let b = block(Span::styled(" Details ", fg(FG)));
     let inner = b.inner(r);
     f.render_widget(b, r);

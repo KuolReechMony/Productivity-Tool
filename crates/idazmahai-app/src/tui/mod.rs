@@ -15,6 +15,7 @@ pub mod modules;
 pub mod picker;
 pub mod records;
 pub mod screen;
+pub mod stats;
 pub mod style;
 pub mod view;
 pub mod weather_chart;

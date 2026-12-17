@@ -252,3 +252,60 @@ pub async fn film_titles(conn: &mut SqliteConnection) -> StoreResult<Vec<(String
         .map(|r| (r.imdb_id, r.title, r.year, r.runtime_mins))
         .collect())
 }
+
+/// How many change-log rows each `(record type, action)` has in `from..to` (µs), for statistics.
+pub async fn change_counts(conn: &mut SqliteConnection, from: i64, to: i64) -> StoreResult<Vec<(String, String, i64)>> {
+    Ok(sqlx::query!(
+        "SELECT record_type, action, count(*) as n FROM change_log WHERE at >= ? AND at < ? GROUP BY record_type, action",
+        from,
+        to
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| (r.record_type, r.action, r.n))
+    .collect())
+}
+
+/// How many distinct records of `record_type` were changed (other than created) in `from..to` (µs).
+pub async fn records_changed(conn: &mut SqliteConnection, record_type: &str, from: i64, to: i64) -> StoreResult<i64> {
+    Ok(sqlx::query_scalar!(
+        "SELECT count(DISTINCT record_id) FROM change_log WHERE record_type = ? AND action <> 'create' AND at >= ? AND at < ?",
+        record_type,
+        from,
+        to
+    )
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// App sessions (unlocks) started in `from..to` (µs).
+pub async fn sessions_started(conn: &mut SqliteConnection, from: i64, to: i64) -> StoreResult<i64> {
+    Ok(sqlx::query_scalar!("SELECT count(*) FROM app_sessions WHERE started_at >= ? AND started_at < ?", from, to)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// Weather at `loc` over `from..to` (µs): `(hours with data, total precipitation mm, hours with
+/// precipitation, highest °C, lowest °C)`. Past hours hold the last forecast before the hour.
+pub async fn weather_summary(
+    conn: &mut SqliteConnection,
+    loc: Id,
+    from: i64,
+    to: i64,
+) -> StoreResult<(i64, f64, i64, Option<f64>, Option<f64>)> {
+    let r = sqlx::query!(
+        r#"SELECT count(*) as "hours!: i64",
+             coalesce(sum(CAST(precipitation_mm AS REAL)), 0.0) as "mm!: f64",
+             coalesce(sum(CAST(precipitation_mm AS REAL) > 0), 0) as "wet!: i64",
+             max(CAST(temperature_c AS REAL)) as "hi: f64",
+             min(CAST(temperature_c AS REAL)) as "lo: f64"
+           FROM weather_hourly WHERE weather_location_id = ? AND hour >= ? AND hour < ?"#,
+        loc.0,
+        from,
+        to
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((r.hours, r.mm, r.wet, r.hi, r.lo))
+}
