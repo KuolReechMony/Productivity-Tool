@@ -53,19 +53,16 @@ for productivity reports such as tasks finished late and how late.
 User-entered times (a due date, an event start) are stored as local date-times with the
 record's time zone, so a 9:00 task stays at 9:00 local time across travel and DST changes.
 System times (created, completed) are instants. Dates can be typed loosely: `tomorrow 9`,
-`fri 17:00`, `+2h`, `2026-12-22 17:00`, `12-22`, `+3d`.
+`fri 17:00`, `+2h`, `2026-12-22 17:00`, `12-22`, `+3d`. A short date like `12-22` or `fri`
+means the next one for a due date; for the start of a from/to pair (a budget's period, an
+event's time) it means the nearest one, and for the end it counts from the start (`12-31`,
+`+30d`, `20:00`). A whole range can be typed into the start: `dec`, `this month`,
+`12-01..12-31`, `fri 18:00..20:30`. Until you type an end yourself, moving the start moves the
+end with it.
 
-### Modes
-A **mode** is a named set of windows. Three are created on first run, and Work is active:
-
-| Mode | Windows |
-|---|---|
-| Work | Tasks, Events, Money, Career, Wikis, Lists, Items, Me |
-| Study | Tasks, Events, School, Wikis, Lists, Me |
-| Personal | Tasks, Events, Money, Food, Wikis, Lists, Items, Feeds, Me |
-
-`m` switches mode. Windows outside the active mode are dimmed and can't be opened. Feeds sync
-on their own only while the active mode includes Feeds.
+### Access
+Every window is always available. To keep someone out, lock the app (`L`, or it locks itself
+after `auto_lock_after` idle); nothing can be seen until the password is entered again.
 
 ### Recurrence
 A **series** makes ordinary tasks or events on a pattern (`every 2w mon,wed`, `monthly 1st`,
@@ -77,11 +74,14 @@ generator are built and tested; there is no screen for editing series yet.
 
 ## 3. The windows
 
-Windows have fixed numbers, like tmux windows: `g1` … `g9`, `g0`, `ga`. `[` / `]` switch
-between a window's sub-views. Each window's own keys are shown on the status line.
+Windows have fixed keys, like tmux windows: `gn`, `g1` … `g9`, `g0`, `ga`. `[` / `]` switch
+between a window's sub-views. Each window's own keys are shown on the status line, and the
+window you are in is green in the rail on the right. Every window except Notifications ends
+with a **Stats** sub-view (section 3.2). The app opens on Notifications.
 
 | | Window | Sub-views | What it keeps |
 |---|---|---|---|
+| `gn` | **Notify** | All · Tasks · Events · Money · Career · School · Lists · Items | Section 3.1: everything that needs handling. |
 | `g1` | **Tasks** | Open · Today · Done · Cancelled · All | Tasks with a due date, optional available-from and review dates, estimate, tags, places, links, dependencies on other tasks, and a status: Todo → In progress ⇄ Waiting → Done, or Cancelled. A task isn't available before its available-from date, can't start while a dependency is unfinished, and a finished task can be reopened as a new one. Keys: `s` start, `W` wait, `r` resume, `c` complete, `C` cancel, `R` reviewed, `O` reopen, `p` duplicate. |
 | `g2` | **Events** | Upcoming · Today · Past · Cancelled | Things at a time and place. Attendance is marked after the end; past events not attended show as missed. `a` attended, `A` unmark, `C` cancel, `r` reinstate, `R` reschedule. |
 | `g3` | **Money** | Transactions · Accounts · Budgets · Subscriptions · Institutes | Accounts (checking, savings, credit card, HYSA, HSA, loan, cash) at institutes, with balances computed from completed transactions. Transactions are income, expense or transfer, planned → completed or cancelled. A completed one is corrected by reversing it, not by editing. Budgets for date ranges track spent and remaining. Subscriptions go trial → active ⇄ paused → cancelled, and record payments. Keys: transactions `c` complete, `C` cancel, `r` reinstate, `X` reverse; accounts `R` reviewed, `B` opening balance; subscriptions `$` record payment, `P` pause, `r` resume, `C` cancel, `v` trial → paid. |
@@ -91,8 +91,37 @@ between a window's sub-views. Each window's own keys are shown on the status lin
 | `g7` | **Wikis** | Pages | Markdown pages, edited in `$EDITOR`, rendered with light styling in Details. |
 | `g8` | **Lists** | Templates · Runs | Checklist templates (steps written as `Pack bag \| 10m`, the time until the next step is due) and runs of them. `S` start a run, `Space` check the next step, `U` uncheck, `x` abandon, `r` resume. |
 | `g9` | **Items** | Assets · Documents · Lent | Belongings, documents with expiry dates (expiring first), and things lent out or borrowed. `R` returned, `U` undo return. |
-| `g0` | **Feeds** | Soccer · Following · F1 · Watchlist · Watched · Weather | Section 4. |
-| `ga` | **Me** | Profile · Security · Modes · Tags · Places · Contacts · Links · Integrations · Trash | Your profile and settings; password, two-factor and recovery (section 5); modes; the shared library of tags, places (with coordinates), contacts and links that every form picks from; data-provider keys; and the trash across all windows. |
+| `g0` | **Feeds** | Soccer · Following · F1 · Calendar · Watchlist · Watched · Weather | Section 4. |
+| `ga` | **Me** | Profile · Security · Tags · Places · Contacts · Links · Integrations · Trash | Your profile and settings; password, two-factor and recovery (section 5); the shared library of tags, places (with coordinates), contacts and links that every form picks from; data-provider keys; and the trash across all windows. |
+
+### 3.1 Notifications
+One list of everything that needs handling, from every window: anything overdue (however
+old) and anything due within the next 30 days. Open tasks by due date and review date;
+planned events by start (and, for a week after they end, a reminder to mark attendance);
+planned transactions, subscription bills and trial ends, account reviews; prospects' apply-by
+dates and offers' reply-by dates; pending assignments and upcoming exams; checklist runs'
+next steps; expiring documents and lent or borrowed things due back. Overdue items come
+first. A whole-day item (a review date, a bill) is "today" all day and overdue from the next.
+
+Nothing is stored: the list is worked out from the records each time, so handling an item
+(completing the task, paying the bill) takes it off, and a change that makes it due again
+brings it back. Each row is the module's own row, so that module's keys work on it right
+there (`s` / `c` on a task, `$` on a subscription, …), `e` edits it and `J` opens it in its
+window. The sub-views filter by module. The title shows how many items are left in all, and
+the rail shows the same number next to Notify from any window.
+
+### 3.2 Statistics
+The last sub-view of every other window. The right pane lists the window's statistics
+(scroll with `j` / `k` or the arrows): for example, tasks created, completed, completed on
+time and late, average days late; events attended and missed; income, expenses and net per
+currency; applications, interviews and offers; sessions attended, assignments on time,
+average grade; runs completed; films watched, rain and temperature extremes; changes made and
+sessions. The main pane compares the highlighted statistic, or every one picked with
+`Space`, across up to three periods set with `p`, as numbers and bars. A period can be
+written in any of these forms, and they can be mixed:
+`this month; last month`, `jan..jun; jan..today`, `2025; last year`, `last 30d`,
+`2026-03`, `2026-01-01..2026-06-30`, `jan..now`. Statistics are computed from the records and
+the change history when the view opens.
 
 ## 4. Feeds
 
@@ -109,11 +138,16 @@ Keys are entered in **Me → Integrations** (`K`). They are typed hidden, encryp
 data key, tested at once, and shown afterwards only as a fingerprint (`••••a1b2`). Only the
 path of each request is logged, never the URL with its key or query.
 
+**Each feed stands alone.** Weather needs no key and nothing from the other feeds; soccer and
+F1 each need only their own key. `r` syncs the feed you are looking at; `:sync` syncs every
+feed that is set up and skips the rest. Each provider is set up on its own, so trouble with one
+never keeps another from working.
+
 **Jobs.** Soccer fixtures every 6 h, live scores every 5 min (only while a tracked match is
 on or about to start), the F1 calendar daily at 06:00, the weather every hour plus a
-15-minute nowcast, missing film details every 6 h. A background thread with its own database
-connection runs due jobs every 30 s. `r` (or `:sync`) runs them all at once; `:messages`
-shows what each did. `:feeds check` saves one raw reply per endpoint (never the key) into
+15-minute nowcast, missing film details every 6 h. While the app is unlocked, a background
+thread with its own database connection runs due jobs every 30 s. Its results go to
+`:messages` without interrupting you; Me → Integrations shows each job's last outcome. `:feeds check` saves one raw reply per endpoint (never the key) into
 `feeds-check/` in the data folder, for when a provider's replies don't parse.
 
 **Soccer.** You follow teams and competitions on four lists, in priority order: Favourite,
@@ -123,6 +157,11 @@ add the default competitions, `x` remove. **Soccer** shows the tracked matches g
 list (each match once, under its highest list): live minute, score, competition.
 
 **F1.** The season calendar, one weekend per row with its sessions in local time.
+
+**Calendar.** Every upcoming tracked match and F1 session together, by day (`Today`,
+`Tomorrow`, `Sat 19 Dec`), with what the provider has confirmed: kickoff or session time (the
+live minute and score while a match is on), competition and round, venue or circuit, and
+whether it was postponed. `f` shows soccer or F1 only.
 
 **Films.** A watchlist and a watched list. `n` adds a film by IMDb id, imdb.com link or
 (with the OMDb key) title search. `l` logs a viewing with a rating, `-` removes the last one.
@@ -173,12 +212,13 @@ data key ──XChaCha20-Poly1305──► API keys, the two-factor secret
 
 ### Screen
 ```text
- IDAZMAHAI  [WORK]                                                     3:MONEY · BUDGETS
-┌ list (or graph) ─────────────────────────────────┐┌ Details / Changes ─┐┌ rail ─┐
-│ rows with relative line numbers                   ││ the selected record ││ 1 ✓   │
-│ ── edit form (while editing) ──                   ││ or the pending      ││ Tasks │
-│ ── calendar / list picker (while picking) ──      ││ changes and checks  ││ …     │
-└───────────────────────────────────────────────────┘└─────────────────────┘└───────┘
+ IDAZMAHAI                                                             3:MONEY · BUDGETS
+┌ list (graph, comparison) ────────────────────────┐┌ Details / Changes ─┐┌ rail ──┐
+│ rows with relative line numbers                   ││ the selected record ││ n ! 5  │ ← items left
+│ ── edit form (while editing) ──                   ││ or the pending      ││ Notify │
+│ ── calendar / list picker (while picking) ──      ││ changes and checks  ││ …      │
+│                                                   ││ (Stats: the list)   ││▌3 $    │ ← you are here
+└───────────────────────────────────────────────────┘└─────────────────────┘└────────┘
  › command line (all typing happens here)
  NORMAL  [n] new  [e] edit  …  key hints and messages
 ```
@@ -188,7 +228,7 @@ Keys are always shown as a green `[key]` next to what they do. `?` shows them al
 ### Moving around
 `j` / `k` (with counts: `5j`), `gg` / `G`, `Ctrl-d` / `Ctrl-u`; `/` search; `f` filter; `o`
 sort (again: flip), `O` unsort; `zA` show archived; `Enter` details; `y` copy the title;
-`m` mode; `L` lock; `:q` quit.
+`L` lock; `:q` quit.
 
 ### Editing
 `n` new, `e` edit. In the form, `j` / `k` choose a field and `Enter` types a value in the
@@ -204,7 +244,7 @@ Only purging and throwing away unsaved changes ask, by **pressing the same key a
 
 ### Commands
 `:w`, `:wq`, `:q`, `:q!`, `:new <module>`, `:trash`, `:archive`, `:unarchive`, `:restore`,
-`:mode <name>`, `:passwd`, `:lock`, `:sync`, `:feeds check`, `:messages`, `:help`,
+`:passwd`, `:lock`, `:sync`, `:feeds check`, `:messages`, `:help`,
 `:set nu|rnu|nonu`.
 
 ### Outside the TUI
@@ -256,7 +296,12 @@ an optional one, `CASCADE` a list entry.
 nothing else. Each sub-view is a `View` (`tui/modules/*.rs`): its columns, how it loads
 rows, its keys and actions, and its forms. A form (`tui/form.rs`) is a list of fields plus a
 plan that replays the edit as domain calls; the same plan is run as a dry run for the ✓/✗
-checks and for real on save. A paged view (weather) draws its own picture through `View::canvas`.
+checks and for real on save. Fields can be made a from/to pair (`Form::range`), which is what
+lets the end count from the start and a whole range be typed into the start. A paged view
+(weather) draws its own picture through `View::canvas`; a side-list view (Stats, `tui/stats.rs`)
+lists its rows in the right pane and draws the comparison in the main one. Notifications
+(`modules/notifications.rs`) borrows each module's own rows and passes keys to that module's
+view (`View::keys_for`). Each module's statistics are in `modules/stat_defs.rs`.
 
 ### Feeds
 `feeds/http.rs` is the HTTP client (rustls, no C toolchain needed on Windows) behind a trait

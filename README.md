@@ -63,12 +63,13 @@ idazmahai backup      # snapshot of the database into backups/
 1. Choose a username and a password (8+ characters).
 2. The **24-word recovery key is shown once**: `y` copies it, `s` saves it to a file. Keep it
    safe. If you forget the password, press `Tab` on the login screen and enter it.
-3. `?` lists every key. `g1` … `g0`, `ga` open the windows, `[` / `]` switch sub-views,
-   `n` new, `e` edit, `w` save, `m` switches mode, `L` locks, `:q` quits.
+3. `?` lists every key. `gn` (Notifications, where the app opens), `g1` … `g0`, `ga` open the
+   windows, `[` / `]` switch sub-views (the last one in each window is Stats), `n` new, `e` edit,
+   `w` save, `L` locks, `:q` quits.
 
 ### Feeds
 
-Feeds are in the Personal mode (`m`, Personal, then `g0`). Keys go in **Me → Integrations**
+Feeds are window `g0`; each feed works on its own. Keys go in **Me → Integrations**
 (`ga`, `]` to Integrations, `K` on the provider):
 
 | Provider | For | Key |
@@ -82,6 +83,7 @@ Feeds are in the Personal mode (`m`, Personal, then `g0`). Keys go in **Me → I
 - **Weather:** Me → Places: add a place with coordinates (`52.52, 13.405`), press `W` on it,
   then `r` in Feeds → Weather. `h` / `l` change the day, `t` switches °C/°F.
 - **Films:** Watchlist → `n`: an IMDb id or imdb.com link works without a key; a title needs OMDb.
+- **Calendar:** every upcoming tracked match and F1 session, by day.
 
 If a feed looks empty or wrong, run `:feeds check`. It saves the raw provider replies, without
 your key, to `feeds-check/` in the data folder.
