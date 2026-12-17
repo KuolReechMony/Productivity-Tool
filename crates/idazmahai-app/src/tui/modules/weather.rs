@@ -339,7 +339,7 @@ impl View for Weather {
     }
     fn act(&self, _cx: &Ctx<'_>, key: char, _it: Option<&Item>) -> Act {
         match key {
-            'r' => Act::App(AppCmd::Sync),
+            'r' => Act::App(AppCmd::Sync(Some(crate::feeds::call::Source::Weather))),
             't' => {
                 self.fahrenheit.set(!self.fahrenheit.get());
                 Act::Ok(format!("temperatures in {}", self.units().unit()))

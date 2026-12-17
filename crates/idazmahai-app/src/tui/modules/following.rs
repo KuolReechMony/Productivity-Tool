@@ -153,7 +153,7 @@ impl View for Following {
     }
     fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
         match key {
-            'r' => Act::App(AppCmd::Sync),
+            'r' => Act::App(AppCmd::Sync(Some(crate::feeds::call::Source::Soccer))),
             'n' => Act::Ask(Ask::new("add a team to", Kind::Choice, "team_list").opts(list_opts())),
             'c' => {
                 Act::Ask(Ask::new("add a competition to", Kind::Choice, "comp_list").opts(list_opts()[1..].to_vec()))

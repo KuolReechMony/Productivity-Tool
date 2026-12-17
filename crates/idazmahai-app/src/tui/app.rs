@@ -593,15 +593,16 @@ impl App {
         }
     }
 
-    /// Runs every Feeds job: in the background if the worker runs, else right away.
-    pub fn sync_now(&mut self) {
+    /// Syncs one feed (`Some`) or every feed that is set up (`None`): in the background if the
+    /// worker runs, else right away.
+    pub fn sync_now(&mut self, only: Option<crate::feeds::call::Source>) {
         if let Some(w) = &self.worker {
-            w.run_all();
+            w.run(only);
             self.toast("syncing in the background…", false);
             return;
         }
         let Some(net) = &self.net else { return };
-        let runs = crate::feeds::jobs::run_all(&self.db, net);
+        let runs = crate::feeds::jobs::run_all(&self.db, net, only);
         self.report_runs(&runs, true);
         self.reload();
     }
@@ -615,11 +616,16 @@ impl App {
                 Err(e) => format!("✗ {j}: {e}"),
             });
         }
+        // Background runs only write to :messages (and each integration shows its jobs' last
+        // outcome), so one feed's trouble doesn't interrupt whatever you are doing.
+        if !manual {
+            return;
+        }
         if let Some(first) = errors.first() {
             let more =
                 if errors.len() > 1 { format!(" (+{} more, :messages)", errors.len() - 1) } else { String::new() };
             self.toast(format!("{first}{more}"), true);
-        } else if manual {
+        } else {
             let summary: Vec<String> = runs.iter().filter_map(|(_, o)| o.as_ref().ok().cloned()).collect();
             self.toast(if summary.is_empty() { "nothing to sync".into() } else { summary.join(" · ") }, false);
         }
@@ -1569,7 +1575,7 @@ impl App {
                 }
             }
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
-            AppCmd::Sync => self.sync_now(),
+            AppCmd::Sync(only) => self.sync_now(only),
             AppCmd::Open { module, view, id } => self.open_record(module, view, id),
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
@@ -1662,7 +1668,7 @@ impl App {
                 }
             }
             "lock" => self.lock(),
-            "sync" => self.sync_now(),
+            "sync" => self.sync_now(None),
             "feeds" if arg == "check" => {
                 let Some(net) = &self.net else { return Effect::None };
                 let dir = self.db.path().parent().map(|p| p.join("feeds-check")).unwrap_or_default();

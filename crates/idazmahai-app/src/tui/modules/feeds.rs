@@ -343,7 +343,15 @@ impl View for Feeds {
     }
     fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
         match key {
-            'r' => return Act::App(AppCmd::Sync),
+            'r' => {
+                use crate::feeds::call::Source;
+                let src = match self.which {
+                    Which::Soccer => Source::Soccer,
+                    Which::F1 => Source::F1,
+                    Which::Watchlist | Which::Watched => Source::Films,
+                };
+                return Act::App(AppCmd::Sync(Some(src)));
+            }
             'n' if self.lifecycle() => {
                 return Act::Ask(Ask::new("film title, IMDb id or imdb.com link", Kind::Text, "film_q"));
             }

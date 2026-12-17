@@ -124,7 +124,9 @@ impl View for Integrations {
     }
     fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
         if key == 'r' {
-            return Act::App(AppCmd::Sync);
+            // The selected provider's feed only.
+            let src = it.and_then(|it| integration(cx, it.id)).and_then(|i| Source::of(&i));
+            return Act::App(AppCmd::Sync(src));
         }
         let Some(it) = it else { return Act::Unhandled };
         let Some(i) = integration(cx, it.id) else { return Act::Unhandled };

@@ -12,14 +12,15 @@ use idazmahai_core::time::Clock;
 use idazmahai_vault::DataKey;
 
 use super::call::Net;
+use super::call::Source;
 use super::http::Http;
 use super::jobs::{self, Outcome};
 use crate::data::Db;
 
 /// Requests to the worker.
 pub enum Cmd {
-    /// Run every Feeds job now, whatever the schedule.
-    RunAll,
+    /// Run the jobs of one feed (`Some`) or of all (`None`) now, whatever the schedule.
+    Run(Option<Source>),
     /// Stop the thread.
     Stop,
 }
@@ -54,10 +55,14 @@ impl Worker {
                 loop {
                     let manual = match cmd_rx.recv_timeout(Duration::from_secs(30)) {
                         Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                        Ok(Cmd::RunAll) => true,
-                        Err(RecvTimeoutError::Timeout) => false,
+                        Ok(Cmd::Run(only)) => Some(only),
+                        Err(RecvTimeoutError::Timeout) => None,
                     };
-                    let runs = if manual { jobs::run_all(&db, &net) } else { jobs::run_due(&db, &net) };
+                    let runs = match manual {
+                        Some(only) => jobs::run_all(&db, &net, only),
+                        None => jobs::run_due(&db, &net),
+                    };
+                    let manual = manual.is_some();
                     if (manual || !runs.is_empty()) && report_tx.send(Report { runs, manual }).is_err() {
                         return;
                     }
@@ -67,9 +72,9 @@ impl Worker {
         Self { tx, rx, handle }
     }
 
-    /// Asks for a run of every job now.
-    pub fn run_all(&self) {
-        let _ = self.tx.send(Cmd::RunAll);
+    /// Asks for a run of one feed's jobs (`Some`) or every feed's (`None`) now.
+    pub fn run(&self, only: Option<Source>) {
+        let _ = self.tx.send(Cmd::Run(only));
     }
 
     /// Reports received since the last call.

@@ -214,12 +214,16 @@ fn follow_teams_sync_and_see_matches_and_f1() {
     assert!(comps >= 3, "EPL + UCL (England), UCL + La Liga (Europe): {comps}");
     assert!(!t.app.rows.iter().any(|r| r.title.contains("Women")), "women's leagues aren't defaults");
     key(&mut t, KeyCode::Char('r'));
+    ok(&t);
     sub(&mut t, "Soccer");
     assert_eq!(t.app.rows.len(), 2, "the scheduled EPL match and the live UCL match: {:?}", t.app.messages);
     let live = t.app.rows.iter().find(|r| r.status == "Live").expect("live match");
     assert_eq!(live.cells[0].text, "63'");
     assert_eq!(live.cells[2].text, "1 – 1");
     sub(&mut t, "F1");
+    assert!(t.app.rows.is_empty(), "r on Following synced soccer only");
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
     assert_eq!(t.app.rows.len(), 1);
     assert_eq!(t.app.rows[0].title, "Abu Dhabi Grand Prix");
 }
@@ -243,8 +247,9 @@ fn weather_for_a_place_with_coordinates() {
     key(&mut t, KeyCode::Char('W'));
     ok(&t);
     go(&mut t, '0');
-    key(&mut t, KeyCode::Char('r'));
     sub(&mut t, "Weather");
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
     // One page per day: today and tomorrow.
     let days: Vec<(&str, &str)> = t.app.rows.iter().map(|r| (r.title.as_str(), r.status.as_str())).collect();
     assert_eq!(days, [("Mon 14 Dec", "Thunder"), ("Tue 15 Dec", "Snow")], "{:?}", t.app.messages);
@@ -296,17 +301,56 @@ fn films_by_title_with_omdb() {
 }
 
 #[test]
-fn sync_without_keys_reports_what_is_missing() {
+fn each_feed_syncs_on_its_own() {
     let mut t = fresh();
+    // Soccer without its key: `r` there says so, about soccer only.
     go(&mut t, '0');
     key(&mut t, KeyCode::Char('r'));
     let (msg, err, _) = t.app.toast.clone().unwrap();
-    assert!(err && msg.contains("off"), "{msg}");
+    assert!(err && msg.contains("BigBallsData Soccer isn't set up"), "{msg}");
+    assert!(!t.app.messages.iter().any(|m| m.contains("weather") || m.contains("f1")), "{:?}", t.app.messages);
+    // `:sync` runs whatever is set up and skips the rest quietly: only weather needs no key,
+    // and without a place it just says so.
+    key(&mut t, KeyCode::Char(':'));
+    line(&mut t, "sync");
     assert!(
         t.app.messages.iter().any(|m| m.contains("weather") && m.contains("no weather location")),
         "{:?}",
         t.app.messages
     );
+    assert!(!t.app.messages.iter().any(|m| m.contains("f1.calendar") || m.contains("films")), "{:?}", t.app.messages);
+    let seen = t.http.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|(u, _)| !u.contains("bigballsdata") && !u.contains("omdb")),
+        "no calls for feeds without keys"
+    );
+}
+
+/// Weather needs no key and nothing from the other feeds: with no BigBallsData or OMDb key at
+/// all, a place with coordinates gets its forecast, and no error mentions another feed.
+#[test]
+fn weather_works_without_any_other_feed() {
+    let mut t = fresh();
+    go(&mut t, 'a');
+    sub(&mut t, "Places");
+    key(&mut t, KeyCode::Char('n'));
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "Home");
+    t.app.form.as_mut().unwrap().sel = 1;
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "Alexanderplatz 1");
+    t.app.form.as_mut().unwrap().sel = 3;
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "52.52, 13.41");
+    key(&mut t, KeyCode::Char('w'));
+    key(&mut t, KeyCode::Char('W'));
+    ok(&t);
+    go(&mut t, '0');
+    sub(&mut t, "Weather");
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
+    assert_eq!(t.app.rows.len(), 2, "{:?}", t.app.messages);
+    assert!(t.app.messages.iter().all(|m| !m.contains("BigBallsData") && !m.contains("OMDb")), "{:?}", t.app.messages);
 }
 
 /// Each BigBallsData key is scoped to one sport: soccer calls carry the soccer key, F1 calls
@@ -316,17 +360,16 @@ fn soccer_and_f1_use_their_own_keys() {
     let mut t = fresh();
     set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
     go(&mut t, '0');
-    key(&mut t, KeyCode::Char('r'));
-    assert!(
-        t.app.messages.iter().any(|m| m.contains("f1.calendar") && m.contains("BigBallsData F1")),
-        "{:?}",
-        t.app.messages
-    );
     sub(&mut t, "F1");
+    key(&mut t, KeyCode::Char('r'));
+    let (msg, err, _) = t.app.toast.clone().unwrap();
+    assert!(err && msg.contains("BigBallsData F1"), "F1 asks for its own key: {msg}");
     assert!(t.app.rows.is_empty());
     assert!(t.app.view().empty().contains("F1 key"));
     set_key(&mut t, "BigBallsData F1", "bbs_f1_5678");
     go(&mut t, '0');
+    key(&mut t, KeyCode::Char('r'));
+    sub(&mut t, "F1");
     key(&mut t, KeyCode::Char('r'));
     let seen = t.http.seen.lock().unwrap().clone();
     let key_of =

@@ -56,6 +56,24 @@ const LEGACY_BBS: &str = "BigBallsData";
 /// `BigBallsData Soccer` (its key, if any, stays with it: test it in Me → Integrations), and
 /// its F1 job is archived so the new `f1.calendar` job runs on `BigBallsData F1`.
 pub fn seed(db: &Db) -> Result<(), String> {
+    // Each step stands alone, so one feed's problem never keeps another from being set up.
+    let mut errors = vec![];
+    let mut step = |what: &str, r: Result<(), String>| {
+        if let Err(e) = r {
+            errors.push(format!("{what}: {e}"));
+        }
+    };
+    step("rename", adopt_legacy_bbs(db));
+    for src in Source::ALL {
+        step(src.name(), seed_source(db, src));
+    }
+    step("tracking lists", seed_lists(db));
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+}
+
+/// An install from before the split: `BigBallsData` becomes `BigBallsData Soccer`, and its
+/// F1 job is archived (the F1 integration gets its own).
+fn adopt_legacy_bbs(db: &Db) -> Result<(), String> {
     let c = db.clock();
     let existing = db.read(async |x| live::<Integration>(x, true).await).map_err(err)?;
     let has = |n: &str| existing.iter().any(|i| i.name.as_str().eq_ignore_ascii_case(n));
@@ -68,11 +86,19 @@ pub fn seed(db: &Db) -> Result<(), String> {
             .map_err(|e| crate::tui::form::plain(&e))?;
         db.write(async |tx| tx.save_integration("rename", old, &after).await).map_err(err)?;
     }
+    let jobs = db.read(async |x| live::<FetchJob>(x, false).await).map_err(err)?;
+    if let Some(old) = jobs.iter().find(|j| j.name.as_str() == "f1.schedule") {
+        let id = old.meta.id;
+        db.write(async |tx| tx.archive::<FetchJob>(id).await.map(|_| ())).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// The integration of `src` (enabled at once when it needs no key) and its jobs.
+fn seed_source(db: &Db, src: Source) -> Result<(), String> {
+    let c = db.clock();
     let existing = db.read(async |x| live::<Integration>(x, true).await).map_err(err)?;
-    for src in Source::ALL {
-        if existing.iter().any(|i| Source::of(i) == Some(src)) {
-            continue;
-        }
+    if !existing.iter().any(|i| Source::of(i) == Some(src)) {
         let auth = src.auth();
         let url = url::Url::parse(src.base_url()).map_err(err)?;
         let i = Integration::try_new(c, src.provider(), nes(src.name()), url, auth.clone())
@@ -87,26 +113,27 @@ pub fn seed(db: &Db) -> Result<(), String> {
         })
         .map_err(err)?;
     }
+    let Some(i) = integration(db, src)? else { return Ok(()) };
+    let jobs = db.read(async |x| live::<FetchJob>(x, true).await).map_err(err)?;
+    for (name, s, trigger) in job_specs() {
+        if s != src || jobs.iter().any(|j| j.name.as_str() == name) {
+            continue;
+        }
+        let j = FetchJob::try_new(c, nes(name), &i, Module::Feeds, trigger).map_err(|e| crate::tui::form::plain(&e))?;
+        db.write(async |tx| tx.create_fetch_job(&j).await).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// One tracking list of each kind (**TL1**).
+fn seed_lists(db: &Db) -> Result<(), String> {
+    let c = db.clock();
     let lists = db.read(async |x| tracking_lists(x).await).map_err(err)?;
     for k in TrackingListKind::ALL {
         if !lists.iter().any(|l| l.kind == *k) {
             let l = TrackingList::new(c, *k);
             db.write(async |tx| tx.create_tracking_list(&l).await).map_err(err)?;
         }
-    }
-    let integs = db.read(async |x| live::<Integration>(x, false).await).map_err(err)?;
-    let jobs = db.read(async |x| live::<FetchJob>(x, true).await).map_err(err)?;
-    if let Some(old) = jobs.iter().find(|j| j.name.as_str() == "f1.schedule" && j.meta.archived_at.is_none()) {
-        let id = old.meta.id;
-        db.write(async |tx| tx.archive::<FetchJob>(id).await.map(|_| ())).map_err(err)?;
-    }
-    for (name, src, trigger) in job_specs() {
-        if jobs.iter().any(|j| j.name.as_str() == name) {
-            continue;
-        }
-        let Some(i) = integs.iter().find(|i| Source::of(i) == Some(src)) else { continue };
-        let j = FetchJob::try_new(c, nes(name), i, Module::Feeds, trigger).map_err(|e| crate::tui::form::plain(&e))?;
-        db.write(async |tx| tx.create_fetch_job(&j).await).map_err(err)?;
     }
     Ok(())
 }
@@ -152,19 +179,35 @@ pub fn run_due(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
     out
 }
 
-/// Runs every job of the Feeds module now (`r`), ignoring schedules; jobs of
-/// integrations that are off or have no key are reported, not run.
-pub fn run_all(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
+/// The feed a job belongs to.
+pub fn source_of(job: &str) -> Option<Source> {
+    match job {
+        "f1.schedule" => Some(Source::F1),
+        _ => job_specs().into_iter().find(|(n, _, _)| *n == job).map(|(_, s, _)| s),
+    }
+}
+
+/// Runs the jobs of one feed (`Some`) or of every feed (`None`) now, ignoring schedules.
+/// Each feed stands alone: when one feed is asked for and isn't set up, that is reported;
+/// when all are, the ones not set up are simply skipped.
+pub fn run_all(db: &Db, net: &Net, only: Option<Source>) -> Vec<(String, Outcome)> {
     let jobs = db.read(async |c| live::<FetchJob>(c, false).await).unwrap_or_default();
     let integs = db.read(async |c| live::<Integration>(c, false).await).unwrap_or_default();
     let mut out = vec![];
     for j in jobs.iter().filter(|j| j.enabled) {
+        let src = source_of(j.name.as_str());
+        if only.is_some() && src != only {
+            continue;
+        }
         let i = integs.iter().find(|i| i.meta.id == j.integration_id.id);
         if !i.is_some_and(|i| i.enabled) {
-            out.push((
-                j.name.as_str().to_string(),
-                Err(format!("{} is off (Me → Integrations)", i.map_or("?", |i| i.name.as_str()))),
-            ));
+            if only.is_some() {
+                let name = i.map_or("?", |i| i.name.as_str());
+                out.push((
+                    j.name.as_str().to_string(),
+                    Err(format!("{name} isn't set up: add its key in Me → Integrations")),
+                ));
+            }
             continue;
         }
         out.push((j.name.as_str().to_string(), run(db, net, j)));

@@ -231,8 +231,8 @@ pub enum AppCmd {
     RecoveryKey,
     /// Purge a trashed record after confirmation: `(record, id, title)`.
     Purge(&'static str, Id, String),
-    /// Run every Feeds sync job now (in the background when the worker runs).
-    Sync,
+    /// Sync one feed (`Some`) or all (`None`) now (in the background when the worker runs).
+    Sync(Option<crate::feeds::call::Source>),
     /// Open a record in its module: the window of `module`, its sub-view `view`, the row `id`
     /// selected and its details shown.
     Open {
