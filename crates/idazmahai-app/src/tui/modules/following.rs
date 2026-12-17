@@ -225,7 +225,6 @@ impl View for Following {
             "team_query" => {
                 let Some(kind) = *self.list.borrow() else { return Act::Unhandled };
                 match jobs::search_teams(cx.db, net, text, kind == TrackingListKind::National) {
-                    Ok(c) if c.is_empty() => Act::Err(format!("the provider knows no team called \"{}\"", text.trim())),
                     Ok(c) => {
                         let opts = c
                             .iter()

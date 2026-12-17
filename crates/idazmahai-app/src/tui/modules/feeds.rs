@@ -186,7 +186,8 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
 /// A cached film: IMDb id, title, year, runtime in minutes.
 type FilmRow = (String, String, Option<i64>, Option<i64>);
 
-const NO_PROVIDER: &str = "no matches yet: follow teams in [ ] Following, set the BigBallsData Soccer key in Me → Integrations, then [r] sync";
+const NO_PROVIDER: &str =
+    "no matches yet: [n] follow a team (needs the BigBallsData Soccer key, Me → Integrations), then [r] sync";
 
 fn match_item(m: &Match, teams: &HashMap<Id, String>, comps: &HashMap<Id, String>, c: &dyn Clock) -> Item {
     let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
@@ -457,6 +458,7 @@ impl View for Feeds {
                 vec![("n", "add film"), ("l", "watched again"), ("-", "remove last viewing"), ("r", "sync")]
             }
             Which::Calendar => vec![("f", "soccer or F1 only"), ("r", "sync")],
+            Which::Soccer => vec![("n", "follow a team"), ("r", "sync")],
             _ => vec![("r", "sync")],
         }
     }
@@ -497,6 +499,10 @@ impl View for Feeds {
                     Which::Watchlist | Which::Watched => Source::Films,
                 };
                 return Act::App(AppCmd::Sync(Some(src)));
+            }
+            // Soccer: add a team to follow, right from here (the Following sub-view does it).
+            'n' if self.which == Which::Soccer => {
+                return Act::App(AppCmd::Press { view: "Following", key: 'n' });
             }
             'n' if self.lifecycle() => {
                 return Act::Ask(Ask::new("film title, IMDb id or imdb.com link", Kind::Text, "film_q"));

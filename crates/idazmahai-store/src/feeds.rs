@@ -835,13 +835,19 @@ impl<'s> WriteTx<'s> {
     /// what is kept plus what is new).
     pub async fn replace_spells(&mut self, loc: Id, from: Timestamp, new: &[PrecipitationSpell]) -> StoreResult<()> {
         let f = to_micros(from);
+        // Spells that ended by `from` are history and stay; anything still going at `from`, or
+        // later, is replaced by the new forecast (which covers `from` onwards).
         let mut all: Vec<PrecipitationSpell> =
-            spells(self.conn(), loc).await?.into_iter().filter(|s| s.starts_at < from).collect();
+            spells(self.conn(), loc).await?.into_iter().filter(|s| s.ends_at.is_some_and(|e| e <= from)).collect();
         all.extend(new.iter().cloned());
         check_spells(&all)?;
-        sqlx::query!("DELETE FROM weather_spells WHERE weather_location_id = ? AND starts_at >= ?", loc.0, f)
-            .execute(self.conn())
-            .await?;
+        sqlx::query!(
+            "DELETE FROM weather_spells WHERE weather_location_id = ? AND (ends_at IS NULL OR ends_at > ?)",
+            loc.0,
+            f
+        )
+        .execute(self.conn())
+        .await?;
         for s in new {
             let (st, en, peak, int) = (
                 to_micros(s.starts_at),

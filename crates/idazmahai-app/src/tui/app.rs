@@ -263,6 +263,8 @@ pub struct App {
     pub messages: Vec<String>,
     /// Help overlay visible.
     pub help: bool,
+    /// `:messages` overlay open (the message history, newest last).
+    pub show_messages: bool,
     /// Line-number style.
     pub line_numbers: LineNumbers,
     pending: Option<char>,
@@ -312,6 +314,7 @@ impl App {
             toast: None,
             messages: vec![],
             help: false,
+            show_messages: false,
             line_numbers,
             pending: None,
             count: None,
@@ -706,8 +709,9 @@ impl App {
                 Effect::None
             }
             Screen::Main => {
-                if self.help {
+                if self.help || self.show_messages {
                     self.help = false;
+                    self.show_messages = false;
                     return Effect::None;
                 }
                 if self.form.is_some() { self.form_key(k) } else { self.normal_key(k) }
@@ -1578,6 +1582,15 @@ impl App {
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
             AppCmd::Sync(only) => self.sync_now(only),
             AppCmd::Open { module, view, id } => self.open_record(module, view, id),
+            AppCmd::Press { view, key } => {
+                if let Some(v) = self.module().views.iter().position(|x| x.name() == view) {
+                    self.set_sub(v);
+                    let sel = self.selected().cloned();
+                    let a = self.view().act(&self.cx(), key, sel.as_ref());
+                    let id = sel.map(|s| s.id);
+                    self.apply(a, id);
+                }
+            }
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
                     key: 'D',
@@ -1694,11 +1707,7 @@ impl App {
                 );
             }
             "help" | "h" => self.help = true,
-            "messages" | "mes" => {
-                let last: Vec<_> = self.messages.iter().rev().take(5).cloned().collect();
-                let text = if last.is_empty() { "no messages".to_string() } else { last.join(" · ") };
-                self.toast = Some((text, false, Instant::now()));
-            }
+            "messages" | "mes" => self.show_messages = true,
             "new" => {
                 if let Some(i) = self
                     .modules
@@ -1764,14 +1773,19 @@ impl App {
                 ("q", "discard"),
             ];
         }
+        let own = self.view().keys_for(self.selected());
+        let has = |k: &str| own.iter().any(|(x, _)| *x == k);
         let mut v = vec![];
-        if !self.view().paged() {
-            v.push(("n", "new"));
-            if !self.rows.is_empty() {
+        // The generic record keys, on views of records, unless the view uses the key itself.
+        if self.view().lifecycle() && !self.view().paged() {
+            if !has("n") {
+                v.push(("n", "new"));
+            }
+            if !self.rows.is_empty() && !has("e") {
                 v.push(("e", "edit"));
             }
         }
-        v.extend(self.view().keys_for(self.selected()));
+        v.extend(own);
         if self.view().lifecycle() && !self.rows.is_empty() {
             v.push(("d", "trash"));
         }

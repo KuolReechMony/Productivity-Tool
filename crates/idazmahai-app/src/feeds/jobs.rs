@@ -291,7 +291,7 @@ fn soccer_fixtures(db: &Db, net: &Net, job: &str) -> Outcome {
             .collect()
     };
     if teams.is_empty() {
-        return Ok("no teams on the lists yet (Feeds → Lists)".into());
+        return Ok("no teams followed yet: Feeds → Following, [n] add a team".into());
     }
     let (mut stored, mut skipped, mut failed, mut errors) = (0, 0, 0, vec![]);
     for t in &teams {
@@ -385,7 +385,23 @@ pub fn search_teams(db: &Db, net: &Net, query: &str, national: bool) -> Result<V
         }
     }
     let call = entry.1;
-    Ok(bbs::search(&entry.0, query).iter().take(30).filter_map(|r| bbs::candidate(r, call)).collect())
+    if entry.0.is_empty() {
+        // Nothing could be read from the provider's team list at all: likely its replies have a
+        // shape this version doesn't read yet.
+        return Err(
+            "the provider's team list came back empty: run :feeds check and send feeds-check/bbs-teams.json".into()
+        );
+    }
+    let hits: Vec<TeamCandidate> =
+        bbs::search(&entry.0, query).iter().take(30).filter_map(|r| bbs::candidate(r, call)).collect();
+    if hits.is_empty() {
+        return Err(format!(
+            "no team matching \"{}\" among the provider's {} teams: try a shorter part of the name",
+            query.trim(),
+            entry.0.len()
+        ));
+    }
+    Ok(hits)
 }
 
 /// The provider's football competitions (**TL8**).
@@ -547,8 +563,11 @@ fn weather(db: &Db, net: &Net, job: &str) -> Outcome {
     let now = db.clock().now();
     let rows = openmeteo::hourly(&f.json, loc_id, now, f.call_id);
     let sun = openmeteo::sun(&f.json);
-    let spells = detect_spells(loc_id, &openmeteo::steps(&f.json), now);
-    let from = now - jiff::SignedDuration::from_hours(1);
+    let steps = openmeteo::steps(&f.json);
+    let spells = detect_spells(loc_id, &steps, now);
+    // The new spells cover the time from the first 15-minute step on (yesterday, with
+    // `past_days=1`): everything stored from there is replaced.
+    let from = steps.first().map_or(now, |s| s.0);
     let stored = db
         .write(async |tx| {
             let n = tx.store_hourly(&rows).await?;

@@ -314,6 +314,13 @@ async fn rule_w3_spells_replaced_without_overlap() {
     clash.starts_at = at(1);
     clash.ends_at = Some(at(6));
     assert!(tx.replace_spells(w.meta.id, at(3), &[clash]).await.unwrap_err().has_rule("W3"));
+    // A refresh whose data starts while a stored spell is still going replaces that spell
+    // (the next sync's 15-minute steps start before the last spell ended).
+    let again = detect_spells(w.meta.id, &steps[1..], at(1));
+    tx.replace_spells(w.meta.id, at(1), &again).await.unwrap();
+    let now_stored = spells(tx.conn(), w.meta.id).await.unwrap();
+    assert_eq!(now_stored.len(), 2, "{now_stored:?}");
+    assert_eq!(now_stored[0].starts_at, at(1), "the old spell from at(0) was replaced, not kept beside the new one");
     let e = StoreError::from(
         sqlx::query("UPDATE weather_spells SET ends_at = starts_at").execute(tx.conn()).await.unwrap_err(),
     );

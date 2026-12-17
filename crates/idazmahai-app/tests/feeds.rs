@@ -411,3 +411,55 @@ fn soccer_and_f1_use_their_own_keys() {
     sub(&mut t, "F1");
     assert_eq!(t.app.rows.len(), 2);
 }
+
+/// `n` on Soccer starts adding a team (the Following flow); a search with no match says how
+/// many teams the provider has, and weather syncs twice in a row without spell clashes.
+#[test]
+fn add_teams_from_soccer_and_sync_weather_twice() {
+    let mut t = fresh();
+    set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
+    go(&mut t, '0');
+    sub(&mut t, "Soccer");
+    assert!(t.app.hints().iter().any(|(k, a)| *k == "n" && *a == "follow a team"));
+    assert!(!t.app.hints().iter().any(|(_, a)| *a == "new"), "no generic [n] new here");
+    key(&mut t, KeyCode::Char('n'));
+    assert_eq!(t.app.view().name(), "Following");
+    assert!(t.app.prompt.is_some(), "asks which list");
+    line(&mut t, "Favourite");
+    line(&mut t, "zzz united");
+    let (msg, err, _) = t.app.toast.clone().unwrap();
+    assert!(err && msg.contains("among the provider's 3 teams"), "{msg}");
+    key(&mut t, KeyCode::Char('n'));
+    line(&mut t, "England");
+    line(&mut t, "chel");
+    key(&mut t, KeyCode::Enter);
+    ok(&t);
+    assert!(t.app.rows.iter().any(|r| r.title == "Chelsea"), "added to the England list");
+    // Weather, synced twice.
+    go(&mut t, 'a');
+    sub(&mut t, "Places");
+    key(&mut t, KeyCode::Char('n'));
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "Home");
+    t.app.form.as_mut().unwrap().sel = 1;
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "Alexanderplatz 1");
+    t.app.form.as_mut().unwrap().sel = 3;
+    key(&mut t, KeyCode::Enter);
+    line(&mut t, "52.52, 13.41");
+    key(&mut t, KeyCode::Char('w'));
+    key(&mut t, KeyCode::Char('W'));
+    go(&mut t, '0');
+    sub(&mut t, "Weather");
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
+    assert!(!t.app.messages.iter().any(|m| m.contains("W3")), "{:?}", t.app.messages);
+    // :messages opens the history as a list.
+    key(&mut t, KeyCode::Char(':'));
+    line(&mut t, "messages");
+    assert!(t.app.show_messages);
+    key(&mut t, KeyCode::Esc);
+    assert!(!t.app.show_messages);
+}

@@ -561,3 +561,24 @@ fn every_screen_renders_at_many_sizes() {
     let s = render(&t);
     assert!(s.contains("Keys") && s.contains("[g1]"));
 }
+
+/// A long message on the status line is shortened, keeps its own style (no bold from the
+/// key hints under it), and leaves the hints readable.
+#[test]
+fn long_messages_dont_garble_the_status_line() {
+    let mut t = fresh();
+    setup(&mut t);
+    let long = "weather.hourly: something went wrong ".repeat(8);
+    t.app.toast = Some((long, true, std::time::Instant::now()));
+    let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    term.draw(|f| view::draw(f, &t.app)).unwrap();
+    let buf = term.backend().buffer();
+    let y = 29;
+    let row: String = (0..120).map(|x| buf[(x, y)].symbol()).collect();
+    assert!(row.contains("NORMAL") && row.contains('…'), "{row}");
+    let start = row.find("weather").expect("message shown");
+    let first = row[..start].chars().count() as u16;
+    for x in first..120 {
+        assert!(!buf[(x, y)].modifier.contains(ratatui::style::Modifier::BOLD), "bold leaked at {x}: {row}");
+    }
+}

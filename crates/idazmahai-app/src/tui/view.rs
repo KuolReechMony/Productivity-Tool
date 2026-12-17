@@ -237,6 +237,31 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
     if app.help {
         draw_help(f, area);
     }
+    if app.show_messages {
+        draw_messages(f, app, area);
+    }
+}
+
+/// `:messages`: the message history in a box, newest at the bottom; errors in red.
+fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
+    let w = area.width.saturating_sub(4).min(120);
+    let h = area.height.saturating_sub(4).min(30);
+    let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
+    f.render_widget(Clear, r);
+    let b = block(Line::from(vec![Span::styled(" Messages ", fg(ACCENT)), Span::styled("(any key closes) ", fg(DIM))]))
+        .border_style(fg(ACCENT));
+    let inner = b.inner(r);
+    f.render_widget(b, r);
+    let lines: Vec<Line> = if app.messages.is_empty() {
+        vec![Line::styled("no messages yet", fg(DIM))]
+    } else {
+        app.messages.iter().map(|m| Line::styled(m.clone(), fg(if m.starts_with('✗') { ERROR } else { FG }))).collect()
+    };
+    // Wrapped, and scrolled so the newest message is visible.
+    let width = inner.width.max(1) as usize;
+    let total: usize = lines.iter().map(|l| l.width().div_ceil(width).max(1)).sum();
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false });
+    f.render_widget(p.scroll(((total as u16).saturating_sub(inner.height), 0)), inner);
 }
 
 fn draw_top(f: &mut Frame, app: &App, r: Rect) {
@@ -497,7 +522,8 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
         match d {
             Detail::Heading(h) => lines.push(Line::styled(h.clone(), fg(FG).add_modifier(Modifier::BOLD))),
             Detail::Kv(k, v, t) => lines.push(Line::from(vec![
-                Span::styled(format!("{k:<15}"), fg(DIM)),
+                // At least one space after a long label.
+                Span::styled(if k.chars().count() >= 15 { format!("{k} ") } else { format!("{k:<15}") }, fg(DIM)),
                 Span::styled(v.clone(), fg(tone(*t))),
             ])),
             Detail::Text(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
@@ -537,7 +563,10 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
     }
     if !app.view().paged() {
         lines.push(Line::from(""));
-        lines.push(Line::from(keys(&[("e", "edit"), ("Esc", "close")], DIM)));
+        // `e` is "edit" unless this view uses it for something else (Integrations: on/off).
+        let own_e = app.view().keys_for(Some(it)).iter().any(|(k, _)| *k == "e");
+        let footer: &[(&str, &str)] = if own_e { &[("Esc", "close")] } else { &[("e", "edit"), ("Esc", "close")] };
+        lines.push(Line::from(keys(footer, DIM)));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
@@ -863,19 +892,27 @@ fn draw_status(f: &mut Frame, app: &App, r: Rect, full: Rect) {
     } else {
         format!("row {}/{}", app.cursor + 1, app.rows.len())
     };
+    // The message (or position) on the right gets up to two thirds of the line, shortened with
+    // "…" if longer (the full text is in :messages); the key hints fill what is left.
+    let (text, colour) = match &app.toast {
+        Some((m, err, _)) => (m.clone(), if *err { ERROR } else { OK }),
+        None => (format!("{pos}  {}×{}", full.width, full.height), DIM),
+    };
+    let max = (r.width as usize * 2 / 3).max(10);
+    let text = if text.chars().count() > max.saturating_sub(2) {
+        format!(" {}… ", text.chars().take(max.saturating_sub(3)).collect::<String>())
+    } else {
+        format!(" {text} ")
+    };
+    let w = (Span::raw(text.as_str()).width() as u16).min(r.width);
+    let left = Rect { width: r.width - w, ..r };
     let mut spans =
         vec![Span::styled(format!(" {badge} "), fg(BG).bg(color).add_modifier(Modifier::BOLD)), Span::raw(" ")];
     spans.extend(keys(&app.hints(), FG));
-    f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(SURFACE)), r);
-    let right = match &app.toast {
-        Some((m, err, _)) => Span::styled(format!(" {m} "), fg(if *err { ERROR } else { OK })),
-        None => Span::styled(format!(" {pos}  {}×{} ", full.width, full.height), fg(DIM)),
-    };
-    let w = (right.width() as u16).min(r.width);
-    f.render_widget(
-        Paragraph::new(right).style(Style::new().bg(SURFACE)),
-        Rect { x: r.x + r.width - w, width: w, ..r },
-    );
+    f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(SURFACE)), left);
+    let right = Rect { x: r.x + r.width - w, width: w, ..r };
+    f.render_widget(Clear, right);
+    f.render_widget(Paragraph::new(Span::styled(text, fg(colour))).style(Style::new().bg(SURFACE)), right);
 }
 
 fn draw_help(f: &mut Frame, area: Rect) {

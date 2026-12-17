@@ -233,6 +233,13 @@ pub enum AppCmd {
     Purge(&'static str, Id, String),
     /// Sync one feed (`Some`) or all (`None`) now (in the background when the worker runs).
     Sync(Option<crate::feeds::call::Source>),
+    /// Switch to sub-view `view` of this module and press `key` there.
+    Press {
+        /// The sub-view's name.
+        view: &'static str,
+        /// The key.
+        key: char,
+    },
     /// Open a record in its module: the window of `module`, its sub-view `view`, the row `id`
     /// selected and its details shown.
     Open {
