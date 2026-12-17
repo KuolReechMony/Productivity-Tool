@@ -148,5 +148,7 @@ str_enum! {
         Feeds,
         /// Account and settings.
         Account,
+        /// What needs handling across the other modules (computed, never stored).
+        Notifications,
     }
 }

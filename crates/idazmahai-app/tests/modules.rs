@@ -396,7 +396,7 @@ fn feeds_title_search_needs_a_key() {
 #[test]
 fn every_module_and_sub_view_renders() {
     let mut t = fresh();
-    for w in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a'] {
+    for w in ['n', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a'] {
         go(&mut t, w);
         let n = t.app.module().views.len();
         for _ in 0..n {

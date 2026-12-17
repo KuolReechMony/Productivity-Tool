@@ -1,0 +1,341 @@
+//! Notifications (window `n`): everything that needs handling, across the modules, in one
+//! list. An item is anything overdue (however old) or coming up within [`HORIZON_DAYS`]:
+//!
+//! | Module | Item | When |
+//! |---|---|---|
+//! | Tasks | open task | its due date; its review date |
+//! | Events | planned event | its start; not marked attended within 7 days of its end |
+//! | Money | planned transaction | the date it is planned for |
+//! | Money | subscription (trial or active) | next billing; end of the trial |
+//! | Money | account | its review date |
+//! | Career | prospect being researched or ready | apply-by date |
+//! | Career | application with an offer | the date a reply is required by |
+//! | School | pending assignment | its due date |
+//! | School | scheduled exam | its start |
+//! | Lists | checklist run in progress | when its next step is due |
+//! | Items | document | its expiry date |
+//! | Items | lent or borrowed item not returned | its due date |
+//!
+//! Nothing is stored: the list is worked out from the records each time, so handling an item
+//! (completing the task, paying the bill, …) takes it off the list, and a change that makes it
+//! due again brings it back. Each row is the module's own row, so the module's keys work on
+//! it here, `e` edits it, and `J` opens it in its module. Sub-views filter by module; the
+//! title shows how many items are left in all.
+
+use std::cell::{Cell as Slot, RefCell};
+use std::collections::HashMap;
+
+use idazmahai_core::Id;
+use idazmahai_core::career::{JobApplicationData, JobApplicationStatus, JobProspectData, JobProspectStatus};
+use idazmahai_core::checklists::{ChecklistRunData, ChecklistRunStatus};
+use idazmahai_core::college::{AssignmentData, AssignmentStatus, CourseSessionData, SessionKind, SessionStatus};
+use idazmahai_core::events::{EventData, EventStatus};
+use idazmahai_core::finance::{
+    FinanceAccount, FinanceTransactionData, FinanceTransactionStatus, SubscriptionData, SubscriptionStatus,
+};
+use idazmahai_core::inventory::{Document, LentItemData};
+use idazmahai_core::settings::Module;
+use idazmahai_core::tasks::{TaskData, TaskStatus};
+use idazmahai_core::time::{Clock, Date, DateTime, Timestamp, instant};
+use idazmahai_store::StoreResult;
+
+use super::common::all;
+use crate::tui::screen::*;
+
+/// How far ahead items are shown, in days.
+pub const HORIZON_DAYS: i64 = 30;
+/// How long after its end a planned event asks whether you attended, in days.
+const ATTENDED_DAYS: i64 = 7;
+
+/// One thing that needs handling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// The module it belongs to.
+    pub module: Module,
+    /// The module's sub-view that lists it.
+    pub view: &'static str,
+    /// The record.
+    pub id: Id,
+    /// When it is due (or starts, bills, expires, …).
+    pub when: Timestamp,
+    /// What is due, in a few words ("due", "review", "bills").
+    pub what: &'static str,
+    /// Due on a day rather than at a time (review dates, billing, expiry): it is "today" for
+    /// the whole day and overdue only from the next day.
+    pub all_day: bool,
+}
+
+/// The modules that can have items, in sub-view order, with their window names.
+pub const MODULES: [(Module, &str); 7] = [
+    (Module::Tasks, "Tasks"),
+    (Module::Events, "Events"),
+    (Module::Finance, "Money"),
+    (Module::Career, "Career"),
+    (Module::College, "School"),
+    (Module::Checklists, "Lists"),
+    (Module::Inventory, "Items"),
+];
+
+fn day_start(c: &dyn Clock, d: Date) -> Timestamp {
+    instant(d.to_datetime(jiff::civil::Time::midnight()), &c.tz())
+}
+
+/// Everything that needs handling now: overdue, or due before the end of the day
+/// [`HORIZON_DAYS`] from today. Sorted by when it is due, oldest first.
+pub fn pending(cx: &Ctx<'_>) -> StoreResult<Vec<Pending>> {
+    let c = cx.clock;
+    let now = c.now();
+    let horizon = day_start(c, c.today().saturating_add(jiff::Span::new().days(HORIZON_DAYS + 1)));
+    let mut out = vec![];
+    let mut push = |module, view, id, when: Timestamp, what, all_day| {
+        if when < horizon {
+            out.push(Pending { module, view, id, when, what, all_day });
+        }
+    };
+    let at = |dt: DateTime, tz: &idazmahai_core::tasks::TzName| instant(dt, &tz.tz());
+
+    for t in all::<TaskData>(cx, false)? {
+        if matches!(t.status, TaskStatus::Todo | TaskStatus::InProgress | TaskStatus::Waiting) {
+            push(Module::Tasks, "Open", t.meta.id, t.due_at(), "due", false);
+            if let Some(r) = t.review_date {
+                push(Module::Tasks, "Open", t.meta.id, day_start(c, r), "review", true);
+            }
+        }
+    }
+    for e in all::<EventData>(cx, false)? {
+        if e.status != EventStatus::Planned {
+            continue;
+        }
+        if e.end_at() > now {
+            push(Module::Events, "Upcoming", e.meta.id, e.start_at(), "starts", false);
+        } else if !e.attended && now.as_second() - e.end_at().as_second() < ATTENDED_DAYS * 86_400 {
+            push(Module::Events, "Past", e.meta.id, e.end_at(), "attended?", false);
+        }
+    }
+    for t in all::<FinanceTransactionData>(cx, false)? {
+        if t.status == FinanceTransactionStatus::Planned {
+            push(Module::Finance, "Transactions", t.meta.id, at(t.planned_for, &t.tz), "planned", false);
+        }
+    }
+    for s in all::<SubscriptionData>(cx, false)? {
+        if matches!(s.status, SubscriptionStatus::Trial | SubscriptionStatus::Active) {
+            push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, s.next_billing_date), "bills", true);
+            if let (SubscriptionStatus::Trial, Some(end)) = (s.status, s.trial_end_date) {
+                push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, end), "trial ends", true);
+            }
+        }
+    }
+    for a in all::<FinanceAccount>(cx, false)? {
+        push(Module::Finance, "Accounts", a.meta.id, day_start(c, a.review_date), "review", true);
+    }
+    for p in all::<JobProspectData>(cx, false)? {
+        if let (JobProspectStatus::Researching | JobProspectStatus::ReadyToApply, Some(by)) = (p.status, p.apply_by) {
+            push(Module::Career, "Prospects", p.meta.id, at(by, &p.tz), "apply by", false);
+        }
+    }
+    for a in all::<JobApplicationData>(cx, false)? {
+        if let (JobApplicationStatus::Offer, Some(by)) = (a.application_status, a.response_required_by) {
+            push(Module::Career, "Applications", a.meta.id, at(by, &a.tz), "reply to offer", false);
+        }
+    }
+    for a in all::<AssignmentData>(cx, false)? {
+        if a.status == AssignmentStatus::Pending {
+            push(Module::College, "Assignments", a.meta.id, a.due_at(), "due", false);
+        }
+    }
+    for s in all::<CourseSessionData>(cx, false)? {
+        if s.status == SessionStatus::Scheduled && s.kind == SessionKind::Exam && s.end_at() > now {
+            push(Module::College, "Sessions", s.meta.id, at(s.start, &s.tz), "exam", false);
+        }
+    }
+    for r in all::<ChecklistRunData>(cx, false)? {
+        if r.status == ChecklistRunStatus::InProgress
+            && let Some(when) = r.next_step().and_then(|i| r.due_at(i))
+        {
+            push(Module::Checklists, "Runs", r.meta.id, when, "next step", false);
+        }
+    }
+    for d in all::<Document>(cx, false)? {
+        if let Some(exp) = d.expires {
+            push(Module::Inventory, "Documents", d.meta.id, day_start(c, exp), "expires", true);
+        }
+    }
+    for l in all::<LentItemData>(cx, false)? {
+        if let (None, Some(due)) = (l.returned_at, l.due_date) {
+            push(Module::Inventory, "Lent", l.meta.id, at(due, &l.tz), "due back", false);
+        }
+    }
+    out.sort_by_key(|p| (p.when, p.module as u8));
+    Ok(out)
+}
+
+/// "overdue 3d", "today 17:00", "tomorrow 09:00", "Fri 19 Dec 09:00" (without the time for
+/// a whole-day item), with a tone.
+pub fn when_text(c: &dyn Clock, when: Timestamp, all_day: bool) -> (String, Tone) {
+    let now = c.now();
+    let z = when.to_zoned(c.tz());
+    let hm = if all_day { String::new() } else { format!(" {:02}:{:02}", z.hour(), z.minute()) };
+    if all_day {
+        let days = (z.date() - c.today()).get_days();
+        if days < 0 {
+            return (format!("overdue {}d", -days), Tone::Error);
+        }
+    } else if when < now {
+        let secs = now.as_second() - when.as_second();
+        let ago = if secs >= 86_400 { format!("{}d", secs / 86_400) } else { format!("{}h", (secs / 3600).max(1)) };
+        return (format!("overdue {ago}"), Tone::Error);
+    }
+    let days = (z.date() - c.today()).get_days();
+    match days {
+        0 => (format!("today{hm}"), Tone::Warn),
+        1 => (format!("tomorrow{hm}"), Tone::Fg),
+        _ => (format!("{}{hm}", z.date().strftime("%a %-d %b")), Tone::Fg),
+    }
+}
+
+/// One module's views, built once, that the rows are borrowed from and actions go to.
+struct Source {
+    module: Module,
+    views: Vec<Box<dyn View>>,
+}
+
+/// A Notifications sub-view: all modules (`None`) or one.
+pub struct Notifications {
+    only: Option<(Module, &'static str)>,
+    sources: Vec<Source>,
+    /// Row id → (source index, the module view's name) for the last load.
+    owner: RefCell<HashMap<Id, (usize, &'static str)>>,
+    /// The module's own rows, by id, for the last load (what actions receive).
+    originals: RefCell<HashMap<Id, Item>>,
+    /// Items left in all modules at the last load.
+    left: Slot<usize>,
+}
+
+/// The sub-views: All, then one per module.
+pub fn views() -> Vec<Box<dyn View>> {
+    std::iter::once(None)
+        .chain(MODULES.iter().map(|m| Some(*m)))
+        .map(|only| Box::new(Notifications::new(only)) as Box<dyn View>)
+        .collect()
+}
+
+impl Notifications {
+    fn new(only: Option<(Module, &'static str)>) -> Self {
+        use super::*;
+        let sources = vec![
+            Source { module: Module::Tasks, views: tasks::views() },
+            Source { module: Module::Events, views: events::views() },
+            Source { module: Module::Finance, views: finance::views() },
+            Source { module: Module::Career, views: career::views() },
+            Source { module: Module::College, views: college::views() },
+            Source { module: Module::Checklists, views: checklists::views() },
+            Source { module: Module::Inventory, views: inventory::views() },
+        ];
+        Self { only, sources, owner: RefCell::default(), originals: RefCell::default(), left: Slot::new(0) }
+    }
+
+    /// The module view a row belongs to, and the module's own row.
+    fn source(&self, it: Option<&Item>) -> Option<(&dyn View, Item)> {
+        let it = it?;
+        let (s, view) = *self.owner.borrow().get(&it.id)?;
+        let v = self.sources[s].views.iter().find(|v| v.name() == view)?;
+        Some((v.as_ref(), self.originals.borrow().get(&it.id)?.clone()))
+    }
+}
+
+impl View for Notifications {
+    fn name(&self) -> &'static str {
+        self.only.map_or("All", |(_, n)| n)
+    }
+    fn columns(&self) -> Vec<Col> {
+        vec![
+            col("WHEN", W::Fixed(18), 0),
+            col("MODULE", W::Fixed(8), 70),
+            col("WHAT", W::Fixed(14), 0),
+            col("TITLE", W::Flex(20), 0),
+        ]
+    }
+    fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
+        let all = pending(cx)?;
+        self.left.set(all.len());
+        let mine: Vec<&Pending> = all.iter().filter(|p| self.only.is_none_or(|(m, _)| p.module == m)).collect();
+        // The module rows, loaded once per (module, view) that has items.
+        let mut rows: HashMap<(usize, &'static str), HashMap<Id, Item>> = HashMap::new();
+        let mut owner = HashMap::new();
+        let mut originals = HashMap::new();
+        let mut out = vec![];
+        for p in mine {
+            let Some(s) = self.sources.iter().position(|s| s.module == p.module) else { continue };
+            if let std::collections::hash_map::Entry::Vacant(e) = rows.entry((s, p.view)) {
+                let loaded = match self.sources[s].views.iter().find(|v| v.name() == p.view) {
+                    Some(v) => v.load(cx, false)?,
+                    None => vec![],
+                };
+                e.insert(loaded.into_iter().map(|i| (i.id, i)).collect());
+            }
+            let Some(orig) = rows[&(s, p.view)].get(&p.id) else { continue };
+            let label = MODULES.iter().find(|(m, _)| *m == p.module).map_or("", |(_, n)| n);
+            let (when, tone) = when_text(cx.clock, p.when, p.all_day);
+            let mut details = vec![Detail::Kv("Needs".into(), format!("{} · {when}", p.what), tone), Detail::Gap];
+            details.extend(orig.details.iter().cloned());
+            out.push(Item {
+                id: p.id,
+                record: orig.record,
+                glyph: orig.glyph,
+                cells: vec![
+                    Cell::keyed(when, Key::Num(p.when.as_second() as f64)).tone(tone),
+                    Cell::text(label).dim(),
+                    Cell::text(p.what),
+                    Cell::text(orig.title.clone()),
+                ],
+                status: label.to_string(),
+                title: orig.title.clone(),
+                details,
+                archived: false,
+            });
+            owner.insert(p.id, (s, p.view));
+            originals.insert(p.id, orig.clone());
+        }
+        *self.owner.borrow_mut() = owner;
+        *self.originals.borrow_mut() = originals;
+        Ok(out)
+    }
+    fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        vec![("J", "open in its module")]
+    }
+    fn keys_for(&self, it: Option<&Item>) -> Vec<(&'static str, &'static str)> {
+        let mut k = self.source(it).map(|(v, _)| v.keys()).unwrap_or_default();
+        k.extend(self.keys());
+        k
+    }
+    fn title_extra(&self) -> Option<String> {
+        Some(format!("{} left", self.left.get()))
+    }
+    fn empty(&self) -> &'static str {
+        "nothing needs handling"
+    }
+    fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<crate::tui::form::Form>> {
+        match self.source(Some(it)) {
+            Some((v, orig)) => v.edit_form(cx, &orig),
+            None => Ok(None),
+        }
+    }
+    fn act(&self, cx: &Ctx<'_>, key: char, it: Option<&Item>) -> Act {
+        if key == 'J' {
+            return match (it, it.and_then(|i| self.owner.borrow().get(&i.id).copied())) {
+                (Some(i), Some((s, view))) => Act::App(AppCmd::Open { module: self.sources[s].module, view, id: i.id }),
+                _ => Act::Unhandled,
+            };
+        }
+        match self.source(it) {
+            Some((v, orig)) => v.act(cx, key, Some(&orig)),
+            None => Act::Unhandled,
+        }
+    }
+    fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
+        match self.source(it) {
+            Some((v, orig)) => v.answer(cx, tag, Some(&orig), text),
+            None => Act::Unhandled,
+        }
+    }
+}

@@ -277,10 +277,21 @@ fn draw_rail(f: &mut Frame, app: &App, r: Rect) {
             let w = (inner.width as usize).saturating_sub(1);
             if active { format!("{text:<w$}") } else { text }
         };
+        // Notifications shows how many items are left next to its icon.
+        let icon = if m.module == Module::Notifications && app.left > 0 {
+            format!(" {} {}", m.icon, app.left)
+        } else {
+            format!(" {}", m.icon)
+        };
+        let icon_style = if m.module == Module::Notifications && app.left > 0 && !active {
+            fg(WARN).add_modifier(Modifier::BOLD)
+        } else {
+            style
+        };
         lines.push(Line::from(vec![
             bar.clone(),
             Span::styled(m.key.to_string(), num),
-            Span::styled(pad(format!(" {}", m.icon)), style),
+            Span::styled(pad(icon), icon_style),
         ]));
         lines.push(Line::from(vec![bar, Span::styled(pad(m.name.to_string()), style)]));
         if tall {
@@ -322,6 +333,9 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
         && let Some(col) = view.columns().get(c)
     {
         extra.push(format!("sort: {} {}", col.name.to_lowercase(), if asc { "↑" } else { "↓" }));
+    }
+    if let Some(t) = view.title_extra() {
+        extra.push(t);
     }
     if let Some(s) = &app.status_filter {
         extra.push(format!("show: {s}"));

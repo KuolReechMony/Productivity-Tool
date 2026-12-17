@@ -1,5 +1,5 @@
-//! The module screens. [`all`] lists them in rail order with their window numbers
-//! (`g1`…`g9`, `g0`; Account is `ga`, pinned at the bottom of the rail).
+//! The module screens. [`all`] lists them in rail order with their window keys
+//! (`gn` Notifications, `g1`…`g9`, `g0`; Account is `ga`, pinned at the bottom of the rail).
 
 pub mod account;
 pub mod career;
@@ -12,6 +12,7 @@ pub mod finance;
 pub mod following;
 pub mod integrations;
 pub mod inventory;
+pub mod notifications;
 pub mod nutrition;
 pub mod tasks;
 pub mod weather;
@@ -24,6 +25,7 @@ use idazmahai_core::settings::Module;
 pub fn all() -> Vec<ModuleDef> {
     let m = |module, key, name, icon, views| ModuleDef { module, key, name, icon, views };
     vec![
+        m(Module::Notifications, 'n', "Notify", "!", notifications::views()),
         m(Module::Tasks, '1', "Tasks", "✓", tasks::views()),
         m(Module::Events, '2', "Events", "◷", events::views()),
         m(Module::Finance, '3', "Money", "$", finance::views()),

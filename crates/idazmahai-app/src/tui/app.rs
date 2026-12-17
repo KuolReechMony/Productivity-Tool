@@ -213,6 +213,8 @@ pub struct App {
     /// The background sync worker, while unlocked (only when enabled).
     worker: Option<crate::feeds::worker::Worker>,
     /// Start the background worker on unlock (the binary turns this on; tests don't).
+    /// How many items Notifications lists (shown in the rail), as of the last reload.
+    pub left: usize,
     background_sync: bool,
     /// Draw Nerd Font glyphs (weather icons); plain Unicode when off.
     nerd_font: bool,
@@ -283,6 +285,7 @@ impl App {
             net: None,
             http: std::sync::Arc::new(crate::feeds::http::Ureq::new()),
             worker: None,
+            left: 0,
             background_sync: false,
             nerd_font: false,
             enrollment: None,
@@ -427,6 +430,7 @@ impl App {
 
     /// Reloads the current list, keeping the selection on the same record when possible.
     pub fn reload(&mut self) {
+        self.left = super::modules::notifications::pending(&self.cx()).map_or(0, |v| v.len());
         let keep = self.selected().map(|i| i.id);
         let r = self.view().load(&self.cx(), self.show_archived);
         self.all_rows = match r {
@@ -504,6 +508,21 @@ impl App {
         }
         self.cur = idx;
         self.reset_list();
+    }
+
+    /// Opens record `id` in sub-view `view` of `module`, selected, with its details showing.
+    pub fn open_record(&mut self, module: Module, view: &str, id: Id) {
+        let Some(m) = self.modules.iter().position(|d| d.module == module) else { return };
+        self.goto(m);
+        if self.cur != m {
+            return;
+        }
+        if let Some(v) = self.modules[m].views.iter().position(|v| v.name() == view) {
+            self.subs[m] = v;
+            self.reset_list();
+        }
+        self.select(id);
+        self.details = self.selected().is_some_and(|i| i.id == id);
     }
 
     /// Goes to the module with window key `k` (`1`…`9`, `0`, `a`).
@@ -1551,6 +1570,7 @@ impl App {
             }
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
             AppCmd::Sync => self.sync_now(),
+            AppCmd::Open { module, view, id } => self.open_record(module, view, id),
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
                     key: 'D',
@@ -1742,7 +1762,7 @@ impl App {
                 v.push(("e", "edit"));
             }
         }
-        v.extend(self.view().keys());
+        v.extend(self.view().keys_for(self.selected()));
         if self.view().lifecycle() && !self.rows.is_empty() {
             v.push(("d", "trash"));
         }

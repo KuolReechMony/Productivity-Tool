@@ -69,6 +69,8 @@ fn setup(t: &mut T) {
     key(t, KeyCode::Enter);
     assert!(matches!(t.app.screen, Screen::Main));
     assert!(t.app.unlocked());
+    assert_eq!(t.app.module().module, Module::Notifications, "the app opens on what needs handling");
+    go(t, '1');
 }
 
 fn render_at(t: &T, w: u16, h: u16) -> String {

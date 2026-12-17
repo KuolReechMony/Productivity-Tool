@@ -233,6 +233,16 @@ pub enum AppCmd {
     Purge(&'static str, Id, String),
     /// Run every Feeds sync job now (in the background when the worker runs).
     Sync,
+    /// Open a record in its module: the window of `module`, its sub-view `view`, the row `id`
+    /// selected and its details shown.
+    Open {
+        /// The window.
+        module: idazmahai_core::settings::Module,
+        /// The sub-view's name.
+        view: &'static str,
+        /// The record.
+        id: Id,
+    },
 }
 
 impl Act {
@@ -297,6 +307,15 @@ pub trait View {
     /// and `←` / `→` move between them, and the Details pane is always open.
     fn paged(&self) -> bool {
         false
+    }
+    /// The keys for the selected row, shown on the status line. Most views have the same keys
+    /// for every row ([`View::keys`]); Notifications shows the row's own module's keys.
+    fn keys_for(&self, _it: Option<&Item>) -> Vec<(&'static str, &'static str)> {
+        self.keys()
+    }
+    /// Extra text for the list title (Notifications: how many items are left in all).
+    fn title_extra(&self) -> Option<String> {
+        None
     }
     /// The drawing for the selected row, shown instead of the table.
     fn canvas(&self, _it: &Item) -> Option<std::rc::Rc<dyn Canvas>> {
