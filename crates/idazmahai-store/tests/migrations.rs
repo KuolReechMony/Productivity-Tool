@@ -46,3 +46,16 @@ fn released_migrations_are_unchanged() {
         "a new migration: add its checksum to RELEASED (PRINT_CHECKSUMS=1 prints them)"
     );
 }
+
+/// The checksums are of the files' bytes, so a checkout that turned `\n` into `\r\n` (Git on
+/// Windows) would change them all: `.gitattributes` keeps `*.sql` at LF on every OS.
+#[test]
+fn migrations_keep_lf_line_endings() {
+    for m in MIGRATOR.iter() {
+        assert!(
+            !m.sql.as_str().contains('\r'),
+            "migration {} has CRLF line endings: check that .gitattributes keeps *.sql at LF",
+            m.version
+        );
+    }
+}
