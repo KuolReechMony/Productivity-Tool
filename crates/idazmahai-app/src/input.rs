@@ -81,9 +81,28 @@ fn weekday(s: &str) -> Option<Weekday> {
     })
 }
 
-/// Parses a date: `2026-12-22`, `12-22` (this year, or next if already past), `today`,
-/// `tomorrow`, a weekday (`fri`: the next one, today excluded), `+3d`, `+2w`.
+/// How short dates (`12-22`, `fri`, `+3d`) are resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateMode {
+    /// The next such day, from today on: what a due date or a plan means. `12-01` typed on
+    /// 17 December is next December.
+    Next,
+    /// The nearest such day, before or after today: the start of a range. `12-01` typed on
+    /// 17 December is this December; `mon` on a Thursday is this week's Monday.
+    Nearest,
+    /// Counted from the start of a range: the first such day on or after the anchor, and
+    /// `+3d` (or `+2h` for a date-time) is that long after it.
+    From(DateTime),
+}
+
+/// Parses a date as [`DateMode::Next`]: `2026-12-22`, `12-22`, `today`, `tomorrow`, a weekday
+/// (`fri`, the next one), or `+3d` / `+2w` from today.
 pub fn parse_date(s: &str, now: DateTime) -> Result<Date> {
+    parse_date_in(s, now, DateMode::Next)
+}
+
+/// Parses a date, resolving short forms by `mode`.
+pub fn parse_date_in(s: &str, now: DateTime, mode: DateMode) -> Result<Date> {
     let t = s.trim().to_lowercase();
     let today = now.date();
     if t == "today" {
@@ -93,15 +112,27 @@ pub fn parse_date(s: &str, now: DateTime) -> Result<Date> {
         return Ok(today.tomorrow()?);
     }
     if let Some(w) = weekday(&t) {
-        let mut d = today.tomorrow()?;
-        while d.weekday() != w {
-            d = d.tomorrow()?;
-        }
-        return Ok(d);
+        let on_or_after = |d: Date| -> Result<Date> {
+            let mut d = d;
+            while d.weekday() != w {
+                d = d.tomorrow()?;
+            }
+            Ok(d)
+        };
+        return match mode {
+            DateMode::Next => on_or_after(today.tomorrow()?),
+            DateMode::From(a) => on_or_after(a.date()),
+            DateMode::Nearest => {
+                let ahead = on_or_after(today)?;
+                let back = ahead.checked_sub(Span::new().weeks(1))?;
+                Ok(if (today - back).get_days() < (ahead - today).get_days() { back } else { ahead })
+            }
+        };
     }
     if let Some(rel) = t.strip_prefix('+') {
         let span = parse_span(rel)?;
-        return Ok(today.checked_add(span)?);
+        let base = if let DateMode::From(a) = mode { a.date() } else { today };
+        return Ok(base.checked_add(span)?);
     }
     if let Ok(d) = t.parse::<Date>() {
         return Ok(d);
@@ -109,35 +140,63 @@ pub fn parse_date(s: &str, now: DateTime) -> Result<Date> {
     if let Some((m, d)) = t.split_once('-')
         && let (Ok(m), Ok(d)) = (m.parse::<i8>(), d.parse::<i8>())
     {
-        let this = Date::new(today.year(), m, d)?;
-        return Ok(if this < today { Date::new(today.year() + 1, m, d)? } else { this });
+        let in_year = |y: i16| Date::new(y, m, d);
+        return Ok(match mode {
+            DateMode::Next => {
+                let this = in_year(today.year())?;
+                if this < today { in_year(today.year() + 1)? } else { this }
+            }
+            DateMode::From(a) => {
+                let this = in_year(a.date().year())?;
+                if this < a.date() { in_year(a.date().year() + 1)? } else { this }
+            }
+            DateMode::Nearest => [today.year() - 1, today.year(), today.year() + 1]
+                .into_iter()
+                .filter_map(|y| in_year(y).ok())
+                .min_by_key(|x| (*x - today).get_days().abs())
+                .ok_or_else(|| anyhow!("{DATETIME_HELP}"))?,
+        });
     }
     bail!("{DATETIME_HELP}")
 }
 
-/// Parses a date-time: a date (as [`parse_date`]) optionally followed by a time
-/// (`2026-12-22 17:00`, `tomorrow 9`, `fri 5pm`), `+2h`/`+30m` from now, or a date-time with `T`.
-/// A date without a time gets `default_time`.
+/// Parses a date-time as [`DateMode::Next`]: a date (as [`parse_date`]) optionally followed by
+/// a time (`2026-12-22 17:00`, `tomorrow 9`, `fri 5pm`), `+2h`/`+30m` from now, or a date-time
+/// with `T`. A date without a time gets `default_time`.
 pub fn parse_datetime(s: &str, now: DateTime, default_time: Time) -> Result<DateTime> {
+    parse_datetime_in(s, now, default_time, DateMode::Next)
+}
+
+/// Parses a date-time, resolving short forms by `mode`. Counted from a start
+/// ([`DateMode::From`]), a time alone (`20:00`) is on the start's day, or the next day if that
+/// would be before the start.
+pub fn parse_datetime_in(s: &str, now: DateTime, default_time: Time, mode: DateMode) -> Result<DateTime> {
     let t = s.trim().to_lowercase();
     if t.is_empty() {
         bail!("{DATETIME_HELP}");
     }
+    let base = if let DateMode::From(a) = mode { a } else { now };
     if let Some(rel) = t.strip_prefix('+') {
         let span = parse_span(rel)?;
         let has_clock_unit = rel.contains('h') || (rel.contains('m') && !rel.ends_with("mo"));
         if has_clock_unit {
-            return Ok(now.checked_add(span)?);
+            return Ok(base.checked_add(span)?);
         }
-        return Ok(now.date().checked_add(span)?.to_datetime(default_time));
+        return Ok(base.date().checked_add(span)?.to_datetime(default_time));
     }
     if let Ok(dt) = t.replace(' ', "T").parse::<DateTime>() {
         return Ok(dt);
     }
+    if let DateMode::From(a) = mode
+        && let Ok(time) = parse_time(&t)
+    {
+        let same_day = a.date().to_datetime(time);
+        return Ok(if same_day < a { same_day.checked_add(Span::new().days(1))? } else { same_day });
+    }
     let mut parts = t.split_whitespace();
     let first = parts.next().unwrap_or_default();
     let rest: Vec<&str> = parts.collect();
-    let date = parse_date(first, now).map_err(|_| anyhow!("{DATETIME_HELP}"))?;
+    let date = parse_date_in(first, now, mode).map_err(|_| anyhow!("{DATETIME_HELP}"))?;
     let time = if rest.is_empty() { default_time } else { parse_time(&rest.join(" "))? };
     Ok(date.to_datetime(time))
 }
@@ -355,5 +414,29 @@ mod tests {
         assert!(parse_period("jun..jan", now).unwrap_err().to_string().contains("ends before"));
         assert!(parse_period("someday", now).is_err());
         assert!(parse_period("..jun", now).is_err());
+    }
+
+    #[test]
+    fn date_modes_for_ranges() {
+        let now: DateTime = "2026-12-17T15:30".parse().unwrap(); // a Thursday
+        let d = |s: &str, m| parse_date_in(s, now, m).unwrap().to_string();
+        // A due date moves forward; the start of a range takes the nearest day.
+        assert_eq!(d("12-01", DateMode::Next), "2027-12-01");
+        assert_eq!(d("12-01", DateMode::Nearest), "2026-12-01");
+        assert_eq!(d("01-05", DateMode::Nearest), "2027-01-05");
+        assert_eq!(d("mon", DateMode::Nearest), "2026-12-14");
+        assert_eq!(d("sat", DateMode::Nearest), "2026-12-19");
+        // The end of a range counts from its start.
+        let start: DateTime = "2026-12-01T00:00".parse().unwrap();
+        assert_eq!(d("12-31", DateMode::From(start)), "2026-12-31");
+        assert_eq!(d("11-30", DateMode::From(start)), "2027-11-30");
+        assert_eq!(d("+30d", DateMode::From(start)), "2026-12-31");
+        assert_eq!(d("fri", DateMode::From(start)), "2026-12-04");
+        let t = |s: &str, m| parse_datetime_in(s, now, Time::constant(9, 0, 0, 0), m).unwrap().to_string();
+        let evening: DateTime = "2026-12-18T18:00".parse().unwrap();
+        assert_eq!(t("20:00", DateMode::From(evening)), "2026-12-18T20:00:00");
+        assert_eq!(t("01:00", DateMode::From(evening)), "2026-12-19T01:00:00", "past midnight");
+        assert_eq!(t("+2h", DateMode::From(evening)), "2026-12-18T20:00:00");
+        assert_eq!(t("12-01 10:00", DateMode::Nearest), "2026-12-01T10:00:00");
     }
 }

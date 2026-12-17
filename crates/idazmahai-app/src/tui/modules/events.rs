@@ -203,6 +203,7 @@ fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
     .field(Field::new("Description", Kind::Long).saved(g(|d| d.description.as_ref().map(|x| x.as_str().into()))))
     .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
     .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
+    .range(2, 3)
     .field(
         Field::new("Location", Kind::Choice)
             .opts(location_opts(cx)?)

@@ -566,6 +566,7 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
     .field(Field::new("Term", Kind::Text).req().saved(g(|x| Some(x.term.as_str().into()))))
     .field(Field::new("Start", Kind::Date).req().saved(g(|x| Some(x.start.to_string()))))
     .field(Field::new("End", Kind::Date).req().saved(g(|x| Some(x.end.to_string()))))
+    .range(3, 4)
     .field(Field::new("Syllabus", Kind::Long).saved(g(|x| x.syllabus.as_ref().map(|s| s.as_str().into()))))
     .field(
         Field::new("Instructors", Kind::Multi)
@@ -673,6 +674,7 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
         .field(Field::new("Title", Kind::Text).saved(g(|d| d.title.as_ref().map(|t| t.as_str().into()))))
         .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
         .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
+        .range(3, 4)
         .field(
             Field::new("Location", Kind::Choice)
                 .opts(location_opts(cx)?)

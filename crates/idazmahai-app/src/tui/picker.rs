@@ -6,7 +6,7 @@
 use idazmahai_core::time::{Date, DateTime, Time};
 
 use super::form::{Field, Kind, Opt};
-use crate::input::{fmt_dt, parse_date, parse_datetime};
+use crate::input::{DateMode, fmt_dt, parse_date_in, parse_datetime_in};
 
 /// The calendar cursor (and the time, for date-time fields).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct Calendar {
     pub time: Option<Time>,
     /// The saved value's day, marked `·`.
     pub saved: Option<Date>,
+    /// How typed short dates are read (the end of a range counts from its start).
+    pub mode: DateMode,
 }
 
 impl Calendar {
@@ -131,25 +133,37 @@ pub enum Picker {
 impl Picker {
     /// The picker for a field, initialised from its current value, or `None` for kinds without one.
     pub fn for_field(f: &Field, now: DateTime) -> Option<Self> {
+        Self::for_field_in(f, now, DateMode::Next)
+    }
+
+    /// Like [`Picker::for_field`], reading dates by `mode`. An empty end of a range opens at its
+    /// start.
+    pub fn for_field_in(f: &Field, now: DateTime, mode: DateMode) -> Option<Self> {
         let value = f.value();
+        let anchor = if let DateMode::From(a) = mode { a } else { now };
         match f.kind {
             Kind::Date => {
-                let d = value.and_then(|v| parse_date(v, now).ok());
+                let d = value.and_then(|v| parse_date_in(v, now, mode).ok());
                 Some(Picker::Calendar(Calendar {
-                    cursor: d.unwrap_or(now.date()),
+                    cursor: d.unwrap_or(anchor.date()),
                     time: None,
-                    saved: f.saved.as_deref().and_then(|v| parse_date(v, now).ok()),
+                    saved: f.saved.as_deref().and_then(|v| parse_date_in(v, now, mode).ok()),
+                    mode,
                 }))
             }
             Kind::DateTime => {
-                let dt = value.and_then(|v| parse_datetime(v, now, super::form::END_OF_DAY).ok());
+                let dt = value.and_then(|v| parse_datetime_in(v, now, super::form::END_OF_DAY, mode).ok());
                 let saved = f
                     .saved
                     .as_deref()
-                    .and_then(|v| parse_datetime(v, now, super::form::END_OF_DAY).ok())
+                    .and_then(|v| parse_datetime_in(v, now, super::form::END_OF_DAY, mode).ok())
                     .map(|d| d.date());
-                let dt = dt.unwrap_or(now.date().to_datetime(super::form::END_OF_DAY));
-                Some(Picker::Calendar(Calendar { cursor: dt.date(), time: Some(dt.time()), saved }))
+                let dt = dt.unwrap_or(anchor.date().to_datetime(if value.is_none() && anchor != now {
+                    anchor.time()
+                } else {
+                    super::form::END_OF_DAY
+                }));
+                Some(Picker::Calendar(Calendar { cursor: dt.date(), time: Some(dt.time()), saved, mode }))
             }
             Kind::Choice | Kind::Multi => Some(Picker::List(List {
                 opts: f.opts.clone(),
@@ -184,11 +198,11 @@ impl Picker {
         match self {
             Picker::Calendar(c) => {
                 if c.time.is_some() {
-                    if let Ok(dt) = parse_datetime(text, now, c.time.unwrap_or(super::form::END_OF_DAY)) {
+                    if let Ok(dt) = parse_datetime_in(text, now, c.time.unwrap_or(super::form::END_OF_DAY), c.mode) {
                         c.cursor = dt.date();
                         c.time = Some(dt.time());
                     }
-                } else if let Ok(d) = parse_date(text, now) {
+                } else if let Ok(d) = parse_date_in(text, now, c.mode) {
                     c.cursor = d;
                 }
             }

@@ -954,7 +954,8 @@ impl App {
                 if fl.kind.multiline() && fl.value().is_some_and(|v| v.contains('\n')) {
                     return self.editor_for_field();
                 }
-                let picker = Picker::for_field(fl, clock.now_civil());
+                let mode = super::form::date_mode(&f.fields, f.sel, clock.now_civil());
+                let picker = Picker::for_field_in(fl, clock.now_civil(), mode);
                 let buf = if matches!(picker, Some(Picker::List(_))) {
                     String::new()
                 } else {

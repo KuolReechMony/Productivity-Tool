@@ -15,7 +15,7 @@ use idazmahai_core::{DomainError, DomainResult, Id};
 use idazmahai_store::{StoreResult, WriteTx};
 use rust_decimal::Decimal;
 
-use crate::input::{parse_date, parse_datetime, parse_span};
+use crate::input::{DateMode, fmt_dt, parse_date_in, parse_datetime_in, parse_period, parse_span};
 
 /// The future a [`SaveFn`] returns; resolves to the id to select afterwards.
 pub type SaveFut<'a> = Pin<Box<dyn Future<Output = StoreResult<Option<Id>>> + 'a>>;
@@ -202,12 +202,53 @@ pub struct Field {
     pub creates: Option<Creates>,
     /// Shown but not editable (derived or changed through an action).
     pub read_only: bool,
+    /// Part of a from/to pair (set with [`Form::range`]).
+    pub range: Option<RangeRole>,
+    /// The user has typed into this field (a pre-filled default hasn't been touched).
+    pub touched: bool,
+}
+
+/// A field's part in a from/to pair of dates or date-times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeRole {
+    /// The start; the end is the field at this index. Short dates take the nearest day, and a
+    /// whole range can be typed here (`dec`, `12-01..12-31`, `fri 18:00..20:00`), which sets both.
+    Start(usize),
+    /// The end; the start is the field at this index. Short dates and `+3d` / `+2h` count from it.
+    End(usize),
+}
+
+/// How short dates in field `i` are read: the end of a range counts from its start, the start
+/// takes the nearest day, anything else the next one.
+pub fn date_mode(fields: &[Field], i: usize, now: DateTime) -> DateMode {
+    match fields[i].range {
+        Some(RangeRole::Start(_)) => DateMode::Nearest,
+        Some(RangeRole::End(s)) => {
+            let start = fields[s].value().and_then(|v| match fields[s].kind {
+                Kind::Date => parse_date_in(v, now, DateMode::Nearest).ok().map(|d| d.to_datetime(Time::midnight())),
+                _ => parse_datetime_in(v, now, START_OF_DAY, DateMode::Nearest).ok(),
+            });
+            start.map_or(DateMode::Next, DateMode::From)
+        }
+        None => DateMode::Next,
+    }
 }
 
 impl Field {
     /// A field with no saved value.
     pub fn new(label: &'static str, kind: Kind) -> Self {
-        Self { label, kind, required: false, saved: None, pending: None, opts: vec![], creates: None, read_only: false }
+        Self {
+            label,
+            kind,
+            required: false,
+            saved: None,
+            pending: None,
+            opts: vec![],
+            creates: None,
+            read_only: false,
+            range: None,
+            touched: false,
+        }
     }
     /// Marks the field required.
     pub fn req(mut self) -> Self {
@@ -365,12 +406,14 @@ impl<'a> Vals<'a> {
     /// Date and time; a bare date gets `default`.
     pub fn datetime(&mut self, i: usize, default: Time) -> Option<DateTime> {
         let now = self.clock.now_civil();
-        self.parse(i, |s| parse_datetime(s, now, default).map_err(|e| e.to_string()))
+        let mode = date_mode(self.fields, i, now);
+        self.parse(i, |s| parse_datetime_in(s, now, default, mode).map_err(|e| e.to_string()))
     }
     /// Date.
     pub fn date(&mut self, i: usize) -> Option<Date> {
         let now = self.clock.now_civil();
-        self.parse(i, |s| parse_date(s, now).map_err(|e| e.to_string()))
+        let mode = date_mode(self.fields, i, now);
+        self.parse(i, |s| parse_date_in(s, now, mode).map_err(|e| e.to_string()))
     }
     /// Time of day.
     pub fn time(&mut self, i: usize) -> Option<Time> {
@@ -526,6 +569,12 @@ impl Form {
         self.fields.push(f);
         self
     }
+    /// Makes fields `start` and `end` a from/to pair (see [`RangeRole`]).
+    pub fn range(mut self, start: usize, end: usize) -> Self {
+        self.fields[start].range = Some(RangeRole::Start(end));
+        self.fields[end].range = Some(RangeRole::End(start));
+        self
+    }
     /// Which field a violation belongs to when a core method checks several fields at once:
     /// `(rule ID or core field name, field index)`.
     pub fn rules(mut self, r: &[(&'static str, usize)]) -> Self {
@@ -581,9 +630,81 @@ impl Form {
     /// Stages `value` for the selected field (blank = clear).
     pub fn stage(&mut self, value: &str, clock: &dyn Clock) {
         let v = value.trim_end_matches(['\n', '\r']);
+        let now = clock.now_civil();
+        self.fields[self.sel].touched = true;
+        if let Some((start, end)) = self.split_range(v, now) {
+            let RangeRole::Start(e) = self.fields[self.sel].range.expect("a range start") else { unreachable!() };
+            self.fields[self.sel].pending = Some(Some(start));
+            self.fields[e].pending = Some(Some(end));
+            self.fields[e].touched = true;
+            self.revalidate(clock);
+            return;
+        }
+        let before = self.range_bounds(now);
         let v = if v.trim().is_empty() { None } else { Some(v.to_string()) };
         self.fields[self.sel].pending = Some(v);
+        // Moving the start moves an end the user hasn't typed, keeping the same length (an
+        // event's default end stays an hour after its start).
+        if let (Some(RangeRole::Start(e)), Some((old_start, old_end))) = (self.fields[self.sel].range, before)
+            && !self.fields[e].touched
+            && let Some((new_start, _)) = self.range_bounds(now)
+            && new_start != old_start
+            && let Ok(len) = old_start.until(old_end)
+            && let Ok(new_end) = new_start.checked_add(len)
+        {
+            self.fields[e].pending = Some(Some(match self.fields[e].kind {
+                Kind::Date => new_end.date().to_string(),
+                _ => fmt_dt(new_end),
+            }));
+        }
         self.revalidate(clock);
+    }
+
+    /// The selected range start and its end, if both parse.
+    fn range_bounds(&self, now: DateTime) -> Option<(DateTime, DateTime)> {
+        let Some(RangeRole::Start(e)) = self.fields[self.sel].range else { return None };
+        let read = |i: usize| {
+            let f = &self.fields[i];
+            let v = f.value()?;
+            let mode = date_mode(&self.fields, i, now);
+            match f.kind {
+                Kind::Date => parse_date_in(v, now, mode).ok().map(|d| d.to_datetime(Time::midnight())),
+                _ => parse_datetime_in(v, now, START_OF_DAY, mode).ok(),
+            }
+        };
+        Some((read(self.sel)?, read(e)?))
+    }
+
+    /// A whole range typed into the start of a from/to pair, as `(start, end)` text: for
+    /// dates, any period (`dec`, `this month`, `12-01..12-31`, `2026-01-01..2026-06-30`; the
+    /// end is the last day); for date-times, `A..B` where `B` counts from `A`
+    /// (`fri 18:00..20:00`, `2026-12-20 10:00..+90m`). `None` for anything else.
+    fn split_range(&self, v: &str, now: DateTime) -> Option<(String, String)> {
+        let f = &self.fields[self.sel];
+        let Some(RangeRole::Start(_)) = f.range else { return None };
+        let t = v.trim();
+        let ranged = t.contains("..") || t.to_lowercase().contains(" to ");
+        match f.kind {
+            Kind::Date => {
+                // A single date stays a single date; a period word or a range fills both.
+                if !ranged && parse_date_in(t, now, DateMode::Nearest).is_ok() {
+                    return None;
+                }
+                let p = parse_period(t, now).ok()?;
+                let last = if p.to.time() == Time::midnight() { p.to.date().yesterday().ok()? } else { p.to.date() };
+                Some((p.from.date().to_string(), last.to_string()))
+            }
+            Kind::DateTime if ranged => {
+                let (a, b) = t.split_once("..").or_else(|| {
+                    let i = t.to_lowercase().find(" to ")?;
+                    Some((&t[..i], &t[i + 4..]))
+                })?;
+                let start = parse_datetime_in(a, now, START_OF_DAY, DateMode::Nearest).ok()?;
+                let end = parse_datetime_in(b, now, END_OF_DAY, DateMode::From(start)).ok()?;
+                Some((fmt_dt(start), fmt_dt(end)))
+            }
+            _ => None,
+        }
     }
     /// Drops the selected field's staged value.
     pub fn undo_field(&mut self, clock: &dyn Clock) {

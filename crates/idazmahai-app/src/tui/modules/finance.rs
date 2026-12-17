@@ -937,6 +937,7 @@ fn budget_form(cx: &Ctx<'_>, b: Option<FinanceBudget>) -> StoreResult<Form> {
     .field(Field::new("Amount", Kind::Money).req().saved(g(|b| Some(money_input(&b.money)))))
     .field(Field::new("Start", Kind::Date).req().saved(g(|b| Some(b.start.to_string()))))
     .field(Field::new("End", Kind::Date).req().saved(g(|b| Some(b.end.to_string()))))
+    .range(3, 4)
     .field(
         Field::new("Roll over unused", Kind::Bool)
             .saved(g(|b| Some(if b.rollover_unused { "yes" } else { "no" }.into()))),
