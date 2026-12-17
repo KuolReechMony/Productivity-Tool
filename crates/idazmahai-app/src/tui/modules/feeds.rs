@@ -1,7 +1,9 @@
 //! Feeds: Soccer · F1 · Watchlist · Watched (Following and Weather
 //! are in their own files).
 //!
-//! Soccer and F1 are fetched caches (keys in Me → Integrations, `r` syncs). The film
+//! Soccer and F1 are fetched caches (keys in Me → Integrations, `r` syncs), read from the
+//! database so they work offline: Soccer lists this season's matches (`v` cycles all, the
+//! favourite's, the others'), F1 this season's weekends with their stored results. The film
 //! lists are your own records and work offline: `n` adds a film by IMDb id, `l` logs a viewing,
 //! `-` removes the last one, `e` sets rating, notes and tags.
 
@@ -9,13 +11,18 @@ use std::cell::Cell as Slot;
 use std::collections::HashMap;
 
 use idazmahai_core::feeds::{
-    AnyFilmEntry, F1WeekendStatus, FilmEntry, FilmEntryData, FilmEntryStatus, Match, MatchStatus, Watched,
+    AnyFilmEntry, F1Session, F1SessionKind, F1Weekend, F1WeekendStatus, FilmEntry, FilmEntryData, FilmEntryStatus,
+    Match, MatchStatus, ResultKind, SessionResults, TrackingListKind, Watched,
 };
 use idazmahai_core::time::{Clock, Date, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainError, DomainResult, Id};
 use idazmahai_store::StoreResult;
-use idazmahai_store::queries::{competition_names, f1_weekend_ids, film_titles, match_ids, team_names};
+use idazmahai_store::queries::{
+    competition_names, f1_weekend_ids, film_titles, match_ids, matches_with_details, team_short_names,
+};
+
+use super::match_view::{TeamName, is_over, match_item, team_names};
 
 use super::common::*;
 use crate::save_steps;
@@ -38,14 +45,80 @@ pub struct Feeds {
     watched_on: Slot<Option<Date>>,
     /// Film search results offered in the picker.
     hits: std::cell::RefCell<Vec<crate::feeds::omdb::Hit>>,
+    /// Soccer: which matches are listed (`v`).
+    filter: Slot<MatchFilter>,
+}
+
+/// Which soccer matches are listed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MatchFilter {
+    /// Every tracked match.
+    All,
+    /// The favourite's.
+    Favourite,
+    /// Every other tracked match.
+    Others,
+}
+
+impl MatchFilter {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Favourite,
+            Self::Favourite => Self::Others,
+            Self::Others => Self::All,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "all matches",
+            Self::Favourite => "favourite",
+            Self::Others => "other matches",
+        }
+    }
+    fn keeps(self, m: &Match) -> bool {
+        let fav = m.tracked_by.contains(&TrackingListKind::Favourite);
+        match self {
+            Self::All => !m.tracked_by.is_empty(),
+            Self::Favourite => fav,
+            Self::Others => !fav && !m.tracked_by.is_empty(),
+        }
+    }
+}
+
+/// Stored soccer data for this season: matches, team names, competition names, details.
+type Season =
+    (Vec<Match>, HashMap<Id, TeamName>, HashMap<Id, String>, HashMap<Id, idazmahai_core::feeds::MatchDetails>);
+
+fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
+    let (ms, teams, comps, details) = cx.db.read(async |conn| {
+        let mut ms = vec![];
+        for id in match_ids(conn, from).await? {
+            ms.extend(idazmahai_store::feeds::get_match(conn, id).await?);
+        }
+        let mut details = HashMap::new();
+        for id in matches_with_details(conn).await? {
+            if let Some(d) = idazmahai_store::feeds::match_details(conn, id).await? {
+                details.insert(id, d);
+            }
+        }
+        Ok((ms, team_short_names(conn).await?, competition_names(conn).await?, details))
+    })?;
+    Ok((ms, team_names(teams), comps.into_iter().collect(), details))
 }
 
 /// The Feeds sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
-    let v = |w| Box::new(Feeds { which: w, watched_on: Slot::new(None), hits: Default::default() }) as Box<dyn View>;
+    let v = |w| {
+        Box::new(Feeds {
+            which: w,
+            watched_on: Slot::new(None),
+            hits: Default::default(),
+            filter: Slot::new(MatchFilter::All),
+        }) as Box<dyn View>
+    };
     vec![
         v(Which::Soccer),
-        Box::new(super::following::Following::default()),
+        Box::new(super::following::Following),
         v(Which::F1),
         v(Which::Calendar),
         v(Which::Watchlist),
@@ -67,18 +140,8 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
     let c = cx.clock;
     let now = c.now();
     let from = now.as_microsecond() - 3 * 3600 * 1_000_000;
-    let (ms, teams, comps, ws) = cx.db.read(async |conn| {
-        let mut ms = vec![];
-        for id in match_ids(conn, from).await? {
-            ms.extend(idazmahai_store::feeds::get_match(conn, id).await?);
-        }
-        let mut ws = vec![];
-        for id in f1_weekend_ids(conn).await? {
-            ws.extend(idazmahai_store::feeds::get_f1_weekend(conn, id).await?);
-        }
-        Ok((ms, team_names(conn).await?, competition_names(conn).await?, ws))
-    })?;
-    let (teams, comps): (HashMap<_, _>, HashMap<_, _>) = (teams.into_iter().collect(), comps.into_iter().collect());
+    let (ms, teams, comps, _) = season(cx, from)?;
+    let ws: Vec<F1Weekend> = weekends(cx)?.into_iter().map(|(w, _)| w).collect();
     let hm = |t: Timestamp| {
         let z = t.to_zoned(c.tz());
         format!("{:02}:{:02}", z.hour(), z.minute())
@@ -88,8 +151,8 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
         if matches!(m.status, MatchStatus::FullTime | MatchStatus::Abandoned) {
             continue;
         }
-        let base = match_item(m, &teams, &comps, c);
-        let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
+        let base = match_item(m, &teams, &comps, None, c);
+        let name = |id: &Id| teams.get(id).map_or_else(|| "?".to_string(), |t| t.name.clone());
         let what = match m.score.filter(|_| matches!(m.status, MatchStatus::Live | MatchStatus::HalfTime)) {
             Some(s) => format!("{} {}–{} {}", name(&m.home_team_id), s.home, s.away, name(&m.away_team_id)),
             None => format!("{} – {}", name(&m.home_team_id), name(&m.away_team_id)),
@@ -186,62 +249,92 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
 /// A cached film: IMDb id, title, year, runtime in minutes.
 type FilmRow = (String, String, Option<i64>, Option<i64>);
 
-const NO_PROVIDER: &str =
-    "no matches yet: [n] follow a team (needs the BigBallsData Soccer key, Me → Integrations), then [r] sync";
+const NO_PROVIDER: &str = "no matches yet: set the BigBallsData Soccer key in Me → Integrations, then [r] sync (the teams are built in: see Following)";
 
-fn match_item(m: &Match, teams: &HashMap<Id, String>, comps: &HashMap<Id, String>, c: &dyn Clock) -> Item {
-    let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
-    let (home, away) = (name(&m.home_team_id), name(&m.away_team_id));
-    let live = matches!(m.status, MatchStatus::Live | MatchStatus::HalfTime);
-    let time = match m.status {
-        MatchStatus::Live => m.minute.map(|x| format!("{x}'")).unwrap_or_else(|| "LIVE".into()),
-        MatchStatus::HalfTime => "HT".into(),
-        MatchStatus::FullTime => "FT".into(),
-        MatchStatus::Postponed => "PP".into(),
-        MatchStatus::Cancelled => "CANC".into(),
-        MatchStatus::Abandoned => "ABD".into(),
-        MatchStatus::Scheduled => ts(c, m.kickoff)[5..].to_string(),
+fn weekends(cx: &Ctx<'_>) -> StoreResult<Vec<(F1Weekend, Vec<SessionResults>)>> {
+    cx.db.read(async |conn| {
+        let mut ws = vec![];
+        for id in f1_weekend_ids(conn).await? {
+            if let Some(w) = idazmahai_store::feeds::get_f1_weekend(conn, id).await? {
+                let r = idazmahai_store::feeds::session_results(conn, id).await?;
+                ws.push((w, r));
+            }
+        }
+        Ok(ws)
+    })
+}
+
+/// A session's results as lines: `1  Max Verstappen  Red Bull  +0.000`.
+fn result_lines(r: &SessionResults, race: bool) -> Vec<Detail> {
+    r.rows
+        .iter()
+        .map(|x| {
+            let pos = x.position.map_or("–".to_string(), |p| p.to_string());
+            let extra = if x.dnf {
+                "DNF".to_string()
+            } else if race {
+                match (x.position, x.gap_seconds) {
+                    (Some(1), _) => x.laps.map(|l| format!("{l} laps")).unwrap_or_default(),
+                    (_, Some(g)) => format!("+{g}s"),
+                    _ => String::new(),
+                }
+            } else {
+                x.best_lap_seconds.map(lap).unwrap_or_default()
+            };
+            let tone = if x.position == Some(1) { Tone::Accent } else { Tone::Fg };
+            Detail::Spans(vec![
+                (format!("{pos:>3}  "), Tone::Dim, false),
+                (format!("{:<22}", x.driver), tone, x.position == Some(1)),
+                (format!("{:<16}", x.team.clone().unwrap_or_default()), Tone::Dim, false),
+                (extra, if x.dnf { Tone::Error } else { Tone::Fg }, false),
+            ])
+        })
+        .collect()
+}
+
+/// `83.456` seconds as `1:23.456`.
+fn lap(s: rust_decimal::Decimal) -> String {
+    let total = s.round_dp(3);
+    let mins = (total / rust_decimal::Decimal::from(60)).trunc();
+    let rest = total - mins * rust_decimal::Decimal::from(60);
+    if mins.is_zero() { format!("{rest:.3}") } else { format!("{mins}:{:06.3}", rest) }
+}
+
+/// The F1 weekend's details: sessions, then the stored results of each (**F1-2**), the race's
+/// classification and finish order first.
+fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> Vec<Detail> {
+    let mut d =
+        vec![Detail::Heading(format!("{} {} — {}", w.season, w.name.as_str(), w.country.as_str())), Detail::Gap];
+    d.push(kv("Circuit", w.circuit.as_str()));
+    d.push(kv("Status", format!("{:?}", w.status)));
+    d.push(Detail::Gap);
+    d.push(Detail::Heading("Sessions (your time)".into()));
+    let label = |s: &F1Session| split_camel(&format!("{:?}", s.kind));
+    d.push(Detail::Text(
+        w.sessions.iter().map(|s| format!("{:<18} {}", label(s), ts(c, s.start))).collect::<Vec<_>>().join("\n"),
+    ));
+    let get =
+        |s: F1SessionKind, k: ResultKind| results.iter().find(|r| r.session == s && r.kind == k && !r.rows.is_empty());
+    let mut block = |title: String, r: &SessionResults, race: bool| {
+        d.push(Detail::Gap);
+        d.push(Detail::Spans(vec![
+            (title, Tone::Fg, true),
+            (format!("  fetched {}", ts(c, r.fetched_at)), Tone::Dim, false),
+        ]));
+        d.extend(result_lines(r, race));
     };
-    let score = m.score.map(|s| format!("{} – {}", s.home, s.away)).unwrap_or_else(|| "–".into());
-    let list = m.shown_under().map(|k| format!("{k:?}").to_uppercase()).unwrap_or_default();
-    let comp = comps.get(&m.competition_id).cloned().unwrap_or_default();
-    let mut d = vec![Detail::Heading(format!("{home} – {away}")), Detail::Gap];
-    d.push(Detail::Kv(
-        "Status".into(),
-        split_camel(&format!("{:?}", m.status)),
-        if live { Tone::Ok } else { Tone::Fg },
-    ));
-    d.push(kv("Score", score.clone()));
-    if let Some((h, a)) = m.score.and_then(|s| s.penalties) {
-        d.push(kv("Penalties", format!("{h} – {a}")));
+    if let Some(r) = get(F1SessionKind::Race, ResultKind::Classification) {
+        block("Race · final classification".into(), r, true);
     }
-    d.push(kv("Kickoff", ts(c, m.kickoff)));
-    d.push(kv(
-        "Competition",
-        format!("{comp}{}", m.stage.as_ref().map(|s| format!(" · {}", s.as_str())).unwrap_or_default()),
-    ));
-    if let Some(v) = &m.venue {
-        d.push(kv("Venue", v.as_str()));
+    if let Some(r) = get(F1SessionKind::Race, ResultKind::FinishOrder) {
+        block("Race · finish order".into(), r, true);
     }
-    d.push(kv("Shown under", list.clone()));
-    d.push(kv("Last sync", ts(c, m.source.fetched_at)));
-    Item {
-        id: m.id,
-        record: "",
-        glyph: (if live { "●" } else { "○" }, if live { Tone::Ok } else { Tone::Fg }),
-        cells: vec![
-            Cell::keyed(time, Key::Num(m.kickoff.as_second() as f64)).tone(if live { Tone::Ok } else { Tone::Fg }),
-            Cell::text(home),
-            Cell::text(score),
-            Cell::text(away),
-            Cell::text(comp).dim(),
-            Cell::text(list).dim(),
-        ],
-        status: split_camel(&format!("{:?}", m.status)),
-        title: format!("{} – {}", name(&m.home_team_id), name(&m.away_team_id)),
-        details: d,
-        archived: false,
+    for s in w.sessions.iter().rev().filter(|s| s.kind != F1SessionKind::Race) {
+        if let Some(r) = get(s.kind, ResultKind::Session) {
+            block(label(s), r, s.kind == F1SessionKind::Sprint);
+        }
     }
+    d
 }
 
 fn film_item(e: &FilmEntryData, titles: &HashMap<String, FilmRow>, n: &Names, c: &dyn Clock) -> Item {
@@ -328,7 +421,8 @@ impl View for Feeds {
                 col("RND", W::Fixed(4), 0),
                 col("GRAND PRIX", W::Flex(14), 0),
                 col("RACE", W::Fixed(16), 0),
-                col("CIRCUIT", W::Fixed(18), 80),
+                col("WINNER", W::Flex(10), 60),
+                col("CIRCUIT", W::Fixed(18), 90),
             ],
             Which::Calendar => vec![
                 col("DAY", W::Fixed(10), 0),
@@ -350,35 +444,26 @@ impl View for Feeds {
         let c = cx.clock;
         match self.which {
             Which::Soccer => {
-                // From 3 hours ago, so live and just-finished matches stay visible.
-                let from = c.now().as_microsecond() - 3 * 3600 * 1_000_000;
-                let (ms, teams, comps) = cx.db.read(async |conn| {
-                    let mut ms = vec![];
-                    for id in match_ids(conn, from).await? {
-                        ms.extend(idazmahai_store::feeds::get_match(conn, id).await?);
-                    }
-                    Ok((ms, team_names(conn).await?, competition_names(conn).await?))
-                })?;
-                let (teams, comps): (HashMap<_, _>, HashMap<_, _>) =
-                    (teams.into_iter().collect(), comps.into_iter().collect());
-                let mut ms: Vec<Match> = ms.into_iter().filter(|m| m.shown_under().is_some()).collect();
-                // Grouped by list in priority order (TL5), then by kickoff.
-                ms.sort_by_key(|m| (m.shown_under().map(|k| k.rank()).unwrap_or(u8::MAX), m.kickoff));
-                Ok(ms.iter().map(|m| match_item(m, &teams, &comps, c)).collect())
+                // This season's matches, live and coming first, then the finished ones, latest first.
+                let from = crate::feeds::jobs::season_start(cx.db).as_microsecond();
+                let (ms, teams, comps, details) = season(cx, from)?;
+                let f = self.filter.get();
+                let mut ms: Vec<&Match> = ms.iter().filter(|m| f.keeps(m)).collect();
+                ms.sort_by_key(|m| {
+                    let t = m.kickoff.as_second();
+                    if is_over(m.status) { (1, -t) } else { (0, t) }
+                });
+                Ok(ms.iter().map(|m| match_item(m, &teams, &comps, details.get(&m.id), c)).collect())
             }
             Which::F1 => {
-                let ws = cx.db.read(async |conn| {
-                    let mut ws = vec![];
-                    for id in f1_weekend_ids(conn).await? {
-                        ws.extend(idazmahai_store::feeds::get_f1_weekend(conn, id).await?);
-                    }
-                    Ok(ws)
-                })?;
+                let ws = weekends(cx)?;
                 let now = c.now();
+                let year = c.today().year();
                 Ok(ws
                     .iter()
-                    .map(|w| {
-                        let race = w.sessions.iter().find(|s| s.kind == idazmahai_core::feeds::F1SessionKind::Race);
+                    .filter(|(w, _)| i32::from(w.season) == i32::from(year))
+                    .map(|(w, results)| {
+                        let race = w.sessions.iter().find(|s| s.kind == F1SessionKind::Race);
                         let next = w.sessions.iter().filter(|s| s.start > now).min_by_key(|s| s.start);
                         let cancelled = w.status == F1WeekendStatus::Cancelled;
                         let done = race.is_some_and(|r| r.start < now);
@@ -389,21 +474,16 @@ impl View for Feeds {
                         } else {
                             Tone::Accent
                         };
-                        let mut d = vec![
-                            Detail::Heading(format!("{} {} — {}", w.season, w.name.as_str(), w.country.as_str())),
-                            Detail::Gap,
-                        ];
-                        d.push(kv("Circuit", w.circuit.as_str()));
-                        d.push(kv("Status", format!("{:?}", w.status)));
-                        d.push(Detail::Gap);
-                        d.push(Detail::Heading("Sessions (your time)".into()));
-                        d.push(Detail::Text(
-                            w.sessions
-                                .iter()
-                                .map(|s| format!("{:<18} {}", split_camel(&format!("{:?}", s.kind)), ts(c, s.start)))
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        ));
+                        let winner = [ResultKind::Classification, ResultKind::FinishOrder]
+                            .iter()
+                            .find_map(|k| {
+                                results
+                                    .iter()
+                                    .find(|r| r.session == F1SessionKind::Race && r.kind == *k && !r.rows.is_empty())
+                            })
+                            .and_then(|r| r.rows.first())
+                            .map(|x| x.driver.clone())
+                            .unwrap_or_default();
                         Item {
                             id: w.id,
                             record: "",
@@ -424,11 +504,12 @@ impl View for Feeds {
                                     race.map(|r| ts(c, r.start)).unwrap_or_default(),
                                     Key::Num(race.map_or(0.0, |r| r.start.as_second() as f64)),
                                 ),
+                                Cell::text(winner),
                                 Cell::text(w.circuit.as_str()).dim(),
                             ],
                             status: format!("{:?}", w.status),
                             title: w.name.as_str().into(),
-                            details: d,
+                            details: weekend_details(w, results, c),
                             archived: false,
                         }
                     })
@@ -458,7 +539,7 @@ impl View for Feeds {
                 vec![("n", "add film"), ("l", "watched again"), ("-", "remove last viewing"), ("r", "sync")]
             }
             Which::Calendar => vec![("f", "soccer or F1 only"), ("r", "sync")],
-            Which::Soccer => vec![("n", "follow a team"), ("r", "sync")],
+            Which::Soccer => vec![("v", "all / favourite / others"), ("r", "sync")],
             _ => vec![("r", "sync")],
         }
     }
@@ -467,14 +548,15 @@ impl View for Feeds {
             Which::Watchlist => "watchlist empty: [n] add a film by title (OMDb key) or IMDb id",
             Which::Watched => "nothing watched yet: [l] on a watchlist film, or [n]",
             Which::F1 => "no F1 calendar yet: set the BigBallsData F1 key in Me → Integrations, then [r] sync",
-            Which::Calendar => {
-                "nothing coming up: follow teams in Following (Soccer key) or set the F1 key, then [r] sync"
-            }
+            Which::Calendar => "nothing coming up: set the Soccer or F1 key in Me → Integrations, then [r] sync",
             _ => NO_PROVIDER,
         }
     }
     fn lifecycle(&self) -> bool {
         matches!(self.which, Which::Watchlist | Which::Watched)
+    }
+    fn title_extra(&self) -> Option<String> {
+        (self.which == Which::Soccer).then(|| self.filter.get().label().to_string())
     }
     fn new_form(&self, _cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
         // `n` asks for a title or IMDb id instead (see `act`).
@@ -500,9 +582,10 @@ impl View for Feeds {
                 };
                 return Act::App(AppCmd::Sync(Some(src)));
             }
-            // Soccer: add a team to follow, right from here (the Following sub-view does it).
-            'n' if self.which == Which::Soccer => {
-                return Act::App(AppCmd::Press { view: "Following", key: 'n' });
+            'v' if self.which == Which::Soccer => {
+                let f = self.filter.get().next();
+                self.filter.set(f);
+                return Act::Ok(format!("showing {}", f.label()));
             }
             'n' if self.lifecycle() => {
                 return Act::Ask(Ask::new("film title, IMDb id or imdb.com link", Kind::Text, "film_q"));

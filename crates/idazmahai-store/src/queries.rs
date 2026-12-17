@@ -192,6 +192,72 @@ pub async fn match_ids(conn: &mut SqliteConnection, from: i64) -> StoreResult<Ve
     .await?))
 }
 
+/// A stored match with the provider ids and names of its teams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchLine {
+    /// Local id.
+    pub id: Id,
+    /// The provider's match id.
+    pub ext: String,
+    /// Kickoff (µs).
+    pub kickoff: i64,
+    /// Home team provider id and name.
+    pub home: (String, String),
+    /// Away team provider id and name.
+    pub away: (String, String),
+}
+
+/// Matches with `status` that a list `kind` tracks (`None`: any list), kicked off in
+/// `from..to` (µs), latest first.
+pub async fn match_lines(
+    conn: &mut SqliteConnection,
+    status: &str,
+    kind: Option<&str>,
+    from: i64,
+    to: i64,
+) -> StoreResult<Vec<MatchLine>> {
+    Ok(sqlx::query!(
+        r#"SELECT m.id as "id: uuid::Uuid", m.source_external_id as ext, m.kickoff,
+             h.source_external_id as home_ext, h.name as home, a.source_external_id as away_ext, a.name as away
+           FROM soccer_matches m JOIN soccer_teams h ON h.id = m.home_team_id JOIN soccer_teams a ON a.id = m.away_team_id
+           WHERE m.status = ?1 AND m.kickoff >= ?3 AND m.kickoff < ?4
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM soccer_match_tracked_by t WHERE t.match_id = m.id AND t.list_kind = ?2))
+           ORDER BY m.kickoff DESC"#,
+        status,
+        kind,
+        from,
+        to
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| MatchLine {
+        id: Id(r.id),
+        ext: r.ext,
+        kickoff: r.kickoff,
+        home: (r.home_ext, r.home),
+        away: (r.away_ext, r.away),
+    })
+    .collect())
+}
+
+/// Ids of the matches that have stored details (**MD1**).
+pub async fn matches_with_details(conn: &mut SqliteConnection) -> StoreResult<Vec<Id>> {
+    Ok(ids(sqlx::query_scalar!(r#"SELECT match_id as "id: uuid::Uuid" FROM soccer_match_details"#)
+        .fetch_all(&mut *conn)
+        .await?))
+}
+
+/// Soccer teams: local id, name and short name.
+pub async fn team_short_names(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, String, Option<String>)>> {
+    Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name, short_name FROM soccer_teams"#)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (Id(r.id), r.name, r.short_name))
+        .collect())
+}
+
 /// Soccer team names by id.
 pub async fn team_names(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, String)>> {
     Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name FROM soccer_teams"#)

@@ -119,7 +119,8 @@ pub struct Net {
     /// The data key (decrypts API keys at call time only).
     pub key: DataKey,
     /// The provider's team listing per kind (national or not) and the call that fetched it:
-    /// there is no search endpoint, so the listing is fetched once per session.
+    /// there is no search endpoint, so built-in teams are found in the listing, fetched once per
+    /// session.
     pub team_cache: std::sync::Mutex<std::collections::HashMap<bool, (Vec<super::bbs::TeamRow>, Id)>>,
 }
 

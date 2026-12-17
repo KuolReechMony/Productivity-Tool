@@ -12,6 +12,7 @@ pub mod finance;
 pub mod following;
 pub mod integrations;
 pub mod inventory;
+pub mod match_view;
 pub mod notifications;
 pub mod nutrition;
 pub mod stat_defs;

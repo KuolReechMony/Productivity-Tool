@@ -529,6 +529,15 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
             Detail::Text(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
             Detail::Markdown(m) => lines.extend(markdown(m)),
             Detail::Gap => lines.push(Line::from("")),
+            Detail::Spans(parts) => lines.push(Line::from(
+                parts
+                    .iter()
+                    .map(|(text, t, bold)| {
+                        let st = fg(tone(*t));
+                        Span::styled(text.clone(), if *bold { st.add_modifier(Modifier::BOLD) } else { st })
+                    })
+                    .collect::<Vec<_>>(),
+            )),
             Detail::Big(big, side, t) => {
                 let style = fg(tone(*t)).add_modifier(Modifier::BOLD);
                 match big_digits(big) {

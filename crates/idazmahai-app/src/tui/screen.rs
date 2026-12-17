@@ -44,6 +44,8 @@ pub enum Tone {
     Warn,
     /// Overdue, expense, failed.
     Error,
+    /// The away side of a match (the home side is [`Tone::Accent`]).
+    Away,
 }
 
 /// A sort key for a cell.
@@ -127,6 +129,8 @@ pub enum Detail {
     Markdown(String),
     /// Blank line.
     Gap,
+    /// One line in pieces of their own colour; `true` makes a piece bold.
+    Spans(Vec<(String, Tone, bool)>),
     /// A headline number in 3-row block digits (the current temperature) with up to three short
     /// lines beside it (unit, condition, feels-like). Characters other than digits, `-` and `.`
     /// fall back to bold text.
@@ -233,13 +237,6 @@ pub enum AppCmd {
     Purge(&'static str, Id, String),
     /// Sync one feed (`Some`) or all (`None`) now (in the background when the worker runs).
     Sync(Option<crate::feeds::call::Source>),
-    /// Switch to sub-view `view` of this module and press `key` there.
-    Press {
-        /// The sub-view's name.
-        view: &'static str,
-        /// The key.
-        key: char,
-    },
     /// Open a record in its module: the window of `module`, its sub-view `view`, the row `id`
     /// selected and its details shown.
     Open {

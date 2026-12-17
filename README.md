@@ -79,7 +79,10 @@ Feeds are window `g0`; each feed works on its own. Keys go in **Me → Integrati
 | OMDb | film details, title search | free, from omdbapi.com (activate it from the e-mail) |
 | Open-Meteo | weather | none |
 
-- **Soccer:** Feeds → Following: `n` adds a team, `D` the default competitions, `r` syncs.
+- **Soccer:** the teams are built in (see Feeds → Following); `r` syncs, `v` switches between
+  all matches, the favourite's and the others'. Enter on a finished favourite match shows
+  its goals, statistics, lineups and missing players, also offline.
+- **F1:** `r` syncs the calendar; each weekend's details show its session results.
 - **Weather:** Me → Places: add a place with coordinates (`52.52, 13.405`), press `W` on it,
   then `r` in Feeds → Weather. `h` / `l` change the day, `t` switches °C/°F.
 - **Films:** Watchlist → `n`: an IMDb id or imdb.com link works without a key; a title needs OMDb.

@@ -24,6 +24,8 @@ pub const ACCENT: Color = Color::Rgb(0x2F, 0xD9, 0xF4);
 pub const ERROR: Color = Color::Rgb(0xFF, 0x6B, 0x6B);
 /// Warnings, waiting.
 pub const WARN: Color = Color::Rgb(0xFA, 0xCC, 0x15);
+/// The away side of a match.
+pub const AWAY: Color = Color::Rgb(0xF4, 0x72, 0xB6);
 /// Done, valid, `+` lines.
 pub const OK: Color = Color::Rgb(0x4A, 0xDE, 0x80);
 /// Key labels.
@@ -43,6 +45,7 @@ pub fn tone(t: Tone) -> Color {
         Tone::Ok => OK,
         Tone::Warn => WARN,
         Tone::Error => ERROR,
+        Tone::Away => AWAY,
     }
 }
 

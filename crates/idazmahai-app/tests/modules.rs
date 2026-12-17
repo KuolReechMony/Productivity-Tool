@@ -361,7 +361,7 @@ fn items_document_expiry() {
 fn feeds_films_watchlist_to_watched() {
     let mut t = fresh();
     go(&mut t, '0');
-    assert!(render(&t, 140, 44).contains("follow a team"), "soccer explains how to get matches");
+    assert!(render(&t, 140, 44).contains("Soccer key"), "soccer explains how to get matches");
     sub(&mut t, "Watchlist");
     key(&mut t, KeyCode::Char('n'));
     line(&mut t, "https://www.imdb.com/title/tt0111161/");

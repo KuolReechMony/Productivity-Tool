@@ -52,6 +52,8 @@ str_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 /// One session of a race weekend.
 pub struct F1Session {
+    /// The provider's id for the session (its results are fetched by it).
+    pub provider_id: Option<NonEmptyString>,
     /// Which session.
     pub kind: F1SessionKind,
     /// Start time.
@@ -147,32 +149,232 @@ str_enum! {
     }
 }
 str_enum! {
-    /// The four tracking lists, in display priority (**TL5**).
+    /// The tracking lists, in display priority (**TL5**).
     pub enum TrackingListKind {
-        /// The one favourite team, all its matches.
+        /// The one favourite team: all its matches, with full details.
         Favourite,
         /// English clubs.
         England,
-        /// European clubs.
+        /// German clubs.
+        Germany,
+        /// Spanish clubs.
+        Spain,
+        /// Italian clubs.
+        Italy,
+        /// French clubs.
+        France,
+        /// Champions League matches between clubs on the club lists (**TL6**); holds no teams of
+        /// its own.
         Europe,
         /// National teams.
         National,
     }
 }
-str_enum! {
-    /// Which matches of an in-scope competition count.
-    pub enum MatchRule {
-        /// At least one team on the list.
-        AnyListTeam,
-        /// Both teams on the list.
-        BothListTeams,
+
+impl TrackingListKind {
+    /// Display priority (TL5): Favourite > England > Germany > Spain > Italy > France > Europe > National.
+    pub fn rank(self) -> u8 {
+        Self::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
+    }
+    /// A list of clubs from one country (England … France).
+    pub fn is_country(self) -> bool {
+        matches!(self, Self::England | Self::Germany | Self::Spain | Self::Italy | Self::France)
+    }
+    /// The kind of team the list holds (**TL3**); `None` for Europe, which holds none.
+    pub fn team_kind(self) -> Option<TeamKind> {
+        match self {
+            Self::Europe => None,
+            Self::National => Some(TeamKind::National),
+            _ => Some(TeamKind::Club),
+        }
     }
 }
 
-impl TrackingListKind {
-    /// Display priority (TL5): Favourite > England > Europe > National.
-    pub fn rank(self) -> u8 {
-        Self::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
+/// A team the app follows by default: its usual name and other names the provider may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultTeam {
+    /// The name shown when the provider doesn't know the team.
+    pub name: &'static str,
+    /// Three-letter code shown before each event of a match.
+    pub code: &'static str,
+    /// Other names to match (folded: lower case, no accents).
+    pub aliases: &'static [&'static str],
+}
+
+/// The built-in teams of each list (**TL7**). Europe has none: it is the union of the club lists.
+pub fn default_teams(kind: TrackingListKind) -> &'static [DefaultTeam] {
+    use TrackingListKind::*;
+    match kind {
+        Favourite => &[DefaultTeam { name: "Liverpool", code: "LIV", aliases: &["liverpool fc"] }],
+        England => &[
+            DefaultTeam { name: "Arsenal", code: "ARS", aliases: &["arsenal fc"] },
+            DefaultTeam { name: "Manchester City", code: "MCI", aliases: &["man city", "manchester city fc"] },
+            DefaultTeam {
+                name: "Manchester United",
+                code: "MUN",
+                aliases: &["man united", "man utd", "manchester united fc"],
+            },
+            DefaultTeam { name: "Chelsea", code: "CHE", aliases: &["chelsea fc"] },
+            DefaultTeam { name: "Tottenham Hotspur", code: "TOT", aliases: &["tottenham", "spurs"] },
+            DefaultTeam {
+                name: "Brighton & Hove Albion",
+                code: "BHA",
+                aliases: &["brighton", "brighton and hove albion"],
+            },
+            DefaultTeam { name: "Newcastle United", code: "NEW", aliases: &["newcastle"] },
+            DefaultTeam { name: "Aston Villa", code: "AVL", aliases: &["aston villa fc"] },
+            DefaultTeam { name: "Brentford", code: "BRE", aliases: &["brentford fc"] },
+        ],
+        Germany => &[
+            DefaultTeam {
+                name: "Bayern Munich",
+                code: "BAY",
+                aliases: &["bayern munchen", "fc bayern munchen", "bayern", "fc bayern"],
+            },
+            DefaultTeam { name: "Borussia Dortmund", code: "BVB", aliases: &["dortmund", "bvb"] },
+        ],
+        Spain => &[
+            DefaultTeam { name: "Barcelona", code: "BAR", aliases: &["fc barcelona", "barca"] },
+            DefaultTeam { name: "Real Madrid", code: "RMA", aliases: &["real madrid cf"] },
+            DefaultTeam {
+                name: "Atletico Madrid",
+                code: "ATM",
+                aliases: &["atletico de madrid", "club atletico de madrid", "atleti"],
+            },
+        ],
+        Italy => &[
+            DefaultTeam { name: "Juventus", code: "JUV", aliases: &["juventus fc", "juve"] },
+            DefaultTeam {
+                name: "Inter Milan",
+                code: "INT",
+                aliases: &["inter", "internazionale", "fc internazionale milano", "inter milano"],
+            },
+            DefaultTeam { name: "AC Milan", code: "MIL", aliases: &["milan", "ac milan"] },
+            DefaultTeam { name: "Roma", code: "ROM", aliases: &["as roma"] },
+            DefaultTeam { name: "Napoli", code: "NAP", aliases: &["ssc napoli"] },
+            DefaultTeam { name: "Lazio", code: "LAZ", aliases: &["ss lazio"] },
+            DefaultTeam { name: "Como", code: "COM", aliases: &["como 1907"] },
+        ],
+        France => &[DefaultTeam {
+            name: "Paris Saint-Germain",
+            code: "PSG",
+            aliases: &["psg", "paris sg", "paris saint germain"],
+        }],
+        Europe => &[],
+        National => &[
+            DefaultTeam { name: "Spain", code: "ESP", aliases: &[] },
+            DefaultTeam { name: "Argentina", code: "ARG", aliases: &[] },
+            DefaultTeam { name: "France", code: "FRA", aliases: &[] },
+            DefaultTeam { name: "England", code: "ENG", aliases: &[] },
+            DefaultTeam { name: "Portugal", code: "POR", aliases: &[] },
+            DefaultTeam { name: "Brazil", code: "BRA", aliases: &[] },
+            DefaultTeam { name: "Morocco", code: "MAR", aliases: &[] },
+            DefaultTeam { name: "Belgium", code: "BEL", aliases: &[] },
+            DefaultTeam { name: "Netherlands", code: "NED", aliases: &["holland"] },
+            DefaultTeam { name: "Colombia", code: "COL", aliases: &[] },
+            DefaultTeam { name: "Germany", code: "GER", aliases: &[] },
+            DefaultTeam { name: "Switzerland", code: "SUI", aliases: &[] },
+            DefaultTeam { name: "Mexico", code: "MEX", aliases: &[] },
+            DefaultTeam { name: "Italy", code: "ITA", aliases: &[] },
+            DefaultTeam { name: "Croatia", code: "CRO", aliases: &[] },
+            DefaultTeam { name: "Senegal", code: "SEN", aliases: &[] },
+            DefaultTeam { name: "Egypt", code: "EGY", aliases: &[] },
+            DefaultTeam {
+                name: "Côte d'Ivoire",
+                code: "CIV",
+                aliases: &["ivory coast", "cote divoire", "cote d ivoire"],
+            },
+            DefaultTeam { name: "Nigeria", code: "NGA", aliases: &[] },
+            DefaultTeam { name: "Algeria", code: "ALG", aliases: &[] },
+            DefaultTeam {
+                name: "DR Congo",
+                code: "COD",
+                aliases: &["congo dr", "democratic republic of the congo", "dr congo"],
+            },
+            DefaultTeam { name: "Cameroon", code: "CMR", aliases: &[] },
+            DefaultTeam { name: "United States", code: "USA", aliases: &["usa", "united states of america", "us"] },
+            DefaultTeam { name: "Kenya", code: "KEN", aliases: &[] },
+            DefaultTeam { name: "South Sudan", code: "SSD", aliases: &[] },
+            DefaultTeam { name: "Uruguay", code: "URU", aliases: &[] },
+            DefaultTeam { name: "Norway", code: "NOR", aliases: &[] },
+            DefaultTeam { name: "Turkey", code: "TUR", aliases: &["turkiye"] },
+            DefaultTeam { name: "Poland", code: "POL", aliases: &[] },
+            DefaultTeam { name: "Serbia", code: "SRB", aliases: &[] },
+            DefaultTeam { name: "Sweden", code: "SWE", aliases: &[] },
+            DefaultTeam { name: "Scotland", code: "SCO", aliases: &[] },
+            DefaultTeam { name: "Japan", code: "JPN", aliases: &[] },
+        ],
+    }
+}
+
+/// Lower case, accents and punctuation removed, single spaces: how names are compared.
+pub fn fold_name(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ş' | 'ș' => 's',
+            'ğ' => 'g',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        };
+        out.push(c);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The three-letter code of a team: its built-in code, else a 3-letter short name from the
+/// provider, else the first letters of its name ("Burnley" → "BUR", "West Ham United" → "WHU").
+pub fn team_code(name: &str, short: Option<&str>) -> String {
+    let built_in = TrackingListKind::ALL.iter().flat_map(|k| default_teams(*k)).find(|d| d.score(name) == 2);
+    if let Some(d) = built_in {
+        return d.code.into();
+    }
+    if let Some(s) = short.map(str::trim).filter(|s| s.chars().count() == 3 && s.chars().all(char::is_alphanumeric)) {
+        return s.to_uppercase();
+    }
+    let words: Vec<String> = fold_name(name)
+        .split(' ')
+        .filter(|w| !["fc", "cf", "afc", "sc", "ac", "as", "ss", "ssc", "the", "de", "of"].contains(w))
+        .map(str::to_string)
+        .collect();
+    let code: String = if words.len() >= 3 {
+        words.iter().take(3).filter_map(|w| w.chars().next()).collect()
+    } else if words.len() == 2 {
+        words[0].chars().take(1).chain(words[1].chars().take(2)).collect()
+    } else {
+        words.first().map(|w| w.chars().take(3).collect()).unwrap_or_default()
+    };
+    if code.is_empty() { "???".into() } else { code.to_uppercase() }
+}
+
+impl DefaultTeam {
+    /// How well a provider name matches: 2 exactly (name or alias, ignoring "FC" and the like),
+    /// 1 as its first words ("Brentford" in "Brentford B"), 0 not at all.
+    pub fn score(&self, provider_name: &str) -> u8 {
+        // "FC", "CF", "AFC" around a name don't tell teams apart
+        let p = fold_name(provider_name)
+            .split(' ')
+            .filter(|w| !["fc", "cf", "afc"].contains(w))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let names = std::iter::once(fold_name(self.name)).chain(self.aliases.iter().map(|a| fold_name(a)));
+        let mut best = 0;
+        for n in names {
+            if p == n {
+                return 2;
+            }
+            if p.starts_with(&format!("{n} ")) || n.starts_with(&format!("{p} ")) {
+                best = 1;
+            }
+        }
+        best
     }
 }
 
@@ -357,192 +559,73 @@ pub struct ExternalTeamRef {
     pub kind: TeamKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-/// A competition as the provider knows it.
-pub struct ExternalCompetitionRef {
-    /// Provider's competition id.
-    pub provider_id: NonEmptyString,
-    /// Name, for display.
-    pub name: NonEmptyString,
-}
-
-/// A search result from the provider (**TL7**/**TL8**): only these can be added to a list,
-/// so free text can never become a team. The `api_call_id` is the lookup that found it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TeamCandidate {
-    /// The team found.
-    pub team: ExternalTeamRef,
-    /// Its country.
-    pub country: NonEmptyString,
-    /// The search call that found it.
-    pub api_call_id: Id,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// A provider search result for a competition (**TL8**).
-pub struct CompetitionCandidate {
-    /// The competition found.
-    pub competition: ExternalCompetitionRef,
-    /// Its kind (friendlies are refused outside the favourite list, **TL2**).
-    pub kind: CompetitionKind,
-    /// The search call that found it.
-    pub api_call_id: Id,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A competition in a list's scope, with its matching rule.
-pub struct ScopedCompetition {
-    /// The competition.
-    pub competition: ExternalCompetitionRef,
-    /// Which matches count.
-    pub rule: MatchRule,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A user-curated list that decides which matches are fetched and shown.
+/// One of the built-in lists, with its teams as the provider knows them (**TL7**).
 pub struct TrackingList {
     /// Record header.
     pub meta: Meta,
     /// **TL1**: one list per kind (unique in the DB).
     pub kind: TrackingListKind,
-    /// Teams on the list (one for Favourite, **TL1**; no duplicates, **TL4**).
+    /// The default teams the provider knows (one for Favourite, **TL1**; no duplicates, **TL4**).
     pub teams: Vec<ExternalTeamRef>,
-    /// Competitions in scope.
-    pub competitions: Vec<ScopedCompetition>,
-    /// Always add finals of in-scope competitions.
-    pub include_cup_finals: bool,
+    /// Default teams the provider doesn't know (yet), by their default name (**TL7**).
+    pub missing: Vec<NonEmptyString>,
 }
 impl_record!(TrackingList, "TrackingList");
 
 impl TrackingList {
-    /// An empty list of `kind`, with cup finals on.
+    /// An empty list of `kind` (its teams are matched to the provider later).
     pub fn new(clock: &dyn Clock, kind: TrackingListKind) -> Self {
-        Self { meta: Meta::new(clock), kind, teams: vec![], competitions: vec![], include_cup_finals: true }
+        Self { meta: Meta::new(clock), kind, teams: vec![], missing: vec![] }
     }
 
-    /// TL1 (Favourite has exactly one team, once set up), TL3, TL4.
+    /// TL1 (Favourite has at most one team), TL3, TL4.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
         c.extend(self.meta.validate(clock.now()));
         c.require(self.kind != TrackingListKind::Favourite || self.teams.len() <= 1, "TL1", || {
             "the favourite list holds one team".into()
         });
-        let want = if self.kind == TrackingListKind::National { TeamKind::National } else { TeamKind::Club };
-        c.require(self.kind == TrackingListKind::Favourite || self.teams.iter().all(|t| t.kind == want), "TL3", || {
-            format!("the {} list holds {} teams only", self.kind.as_str(), want.as_str())
+        let ok = match self.kind.team_kind() {
+            None => self.teams.is_empty(),
+            Some(want) => self.teams.iter().all(|t| t.kind == want),
+        };
+        c.require(ok, "TL3", || match self.kind.team_kind() {
+            None => "the Europe list holds no teams of its own".into(),
+            Some(k) => format!("the {} list holds {} teams only", self.kind.as_str(), k.as_str()),
         });
         let mut ids: Vec<&str> = self.teams.iter().map(|t| t.provider_id.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
         c.require(ids.len() == self.teams.len(), "TL4", || "a team is on the list twice".into());
-        let mut cs: Vec<&str> = self.competitions.iter().map(|x| x.competition.provider_id.as_str()).collect();
-        cs.sort_unstable();
-        cs.dedup();
-        c.require(cs.len() == self.competitions.len(), "TL4", || "a competition is on the list twice".into());
         c.finish()
     }
 
-    fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self) -> DomainResult<()>) -> DomainResult<Self> {
-        edit_record(self, clock, Self::validate, f)
-    }
-
-    /// **TL7**: only a provider-verified candidate can be added (TL3, TL4 checked too).
-    pub fn try_add_team(self, clock: &dyn Clock, candidate: TeamCandidate) -> DomainResult<Self> {
-        if self.kind == TrackingListKind::Favourite {
-            return Err(DomainError::rule("TL1", "use set_favourite on the favourite list"));
-        }
-        if self.teams.iter().any(|t| t.provider_id == candidate.team.provider_id) {
-            return Err(DomainError::rule("TL4", format!("{} is already on the list", candidate.team.name.as_str())));
-        }
-        self.edit(clock, |v| {
-            v.teams.push(candidate.team);
-            Ok(())
-        })
-    }
-    /// Favourite: replace only, never empty (**TL1**).
-    pub fn try_set_favourite(self, clock: &dyn Clock, candidate: TeamCandidate) -> DomainResult<Self> {
-        if self.kind != TrackingListKind::Favourite {
-            return Err(DomainError::rule("TL1", "only the favourite list has a favourite"));
-        }
-        self.edit(clock, |v| {
-            v.teams = vec![candidate.team];
-            Ok(())
-        })
-    }
-    /// Removes a team (not allowed on the favourite list, **TL1**).
-    pub fn try_remove_team(self, clock: &dyn Clock, provider_id: &str) -> DomainResult<Self> {
-        if self.kind == TrackingListKind::Favourite {
-            return Err(DomainError::rule("TL1", "the favourite can only be replaced"));
-        }
-        self.edit(clock, |v| {
-            v.teams.retain(|t| t.provider_id.as_str() != provider_id);
-            Ok(())
-        })
-    }
-    /// **TL8**.
-    pub fn try_add_competition(
+    /// **TL7**: sets the list to the default teams the provider knows, and the names it doesn't.
+    pub fn try_set_teams(
         self,
         clock: &dyn Clock,
-        c: CompetitionCandidate,
-        rule: MatchRule,
+        teams: Vec<ExternalTeamRef>,
+        missing: Vec<NonEmptyString>,
     ) -> DomainResult<Self> {
-        if c.kind == CompetitionKind::Friendly && self.kind != TrackingListKind::Favourite {
-            return Err(DomainError::rule("TL2", "friendlies are only followed for the favourite team"));
-        }
-        if self.competitions.iter().any(|x| x.competition.provider_id == c.competition.provider_id) {
-            return Err(DomainError::rule("TL4", format!("{} is already in scope", c.competition.name.as_str())));
-        }
-        self.edit(clock, |v| {
-            v.competitions.push(ScopedCompetition { competition: c.competition, rule });
-            Ok(())
-        })
-    }
-    /// Removes a competition from the scope.
-    pub fn try_remove_competition(self, clock: &dyn Clock, provider_id: &str) -> DomainResult<Self> {
-        self.edit(clock, |v| {
-            v.competitions.retain(|c| c.competition.provider_id.as_str() != provider_id);
-            Ok(())
-        })
-    }
-    /// Turns the automatic cup finals on or off.
-    pub fn set_include_cup_finals(self, clock: &dyn Clock, on: bool) -> DomainResult<Self> {
-        self.edit(clock, |v| {
-            v.include_cup_finals = on;
+        edit_record(self, clock, Self::validate, |v| {
+            v.teams = teams;
+            v.missing = missing;
             Ok(())
         })
     }
 
-    fn has_team(&self, provider_id: &str) -> bool {
+    /// Whether the list has the team with this provider id.
+    pub fn has_team(&self, provider_id: &str) -> bool {
         self.teams.iter().any(|t| t.provider_id.as_str() == provider_id)
-    }
-
-    /// Whether this list tracks a match (TL2, TL6, the rules table in 12.2).
-    pub fn tracks(&self, m: &MatchView<'_>) -> bool {
-        let (home, away) = (self.has_team(m.home), self.has_team(m.away));
-        if self.kind == TrackingListKind::Favourite {
-            return home || away; // all competitions, friendlies included (TL2)
-        }
-        if m.competition_kind == CompetitionKind::Friendly {
-            return false; // TL2
-        }
-        let Some(scope) = self.competitions.iter().find(|c| c.competition.provider_id.as_str() == m.competition) else {
-            return false;
-        };
-        if self.include_cup_finals && m.is_final {
-            return true;
-        }
-        match scope.rule {
-            MatchRule::AnyListTeam => home || away,
-            MatchRule::BothListTeams => home && away,
-        }
     }
 }
 
 /// What list matching needs to know about a match (provider ids).
 #[derive(Debug, Clone, Copy)]
 pub struct MatchView<'a> {
-    /// Provider competition id.
-    pub competition: &'a str,
+    /// Competition name (to recognise the Champions League).
+    pub competition_name: &'a str,
     /// Competition kind.
     pub competition_kind: CompetitionKind,
     /// Provider id of the home team.
@@ -553,12 +636,265 @@ pub struct MatchView<'a> {
     pub is_final: bool,
 }
 
-/// **TL5**: every list that tracks the match (stored once with all of them).
+/// The men's UEFA Champions League (by name).
+pub fn is_champions_league(name: &str) -> bool {
+    let n = fold_name(name);
+    n.contains("champions league")
+        && !n.contains("women")
+        && !["afc", "caf", "concacaf"].iter().any(|x| n.starts_with(x))
+}
+
+/// **TL2**, **TL5**, **TL6**, **TL8**: every list that tracks the match, by priority.
+///
+/// - Favourite: any match of the favourite team, friendlies included.
+/// - Friendlies count for nobody else (TL2).
+/// - Both teams on the club lists (Favourite included): a Champions League match (final
+///   included) is Europe's (TL6); a league match or a domestic cup final belongs to the country
+///   lists of its teams (TL8).
+/// - Both teams on the National list: an official tournament or qualifier (TL8).
 pub fn tracked_by(lists: &[TrackingList], m: &MatchView<'_>) -> Vec<TrackingListKind> {
-    let mut out: Vec<TrackingListKind> =
-        lists.iter().filter(|l| l.meta.is_live() && l.tracks(m)).map(|l| l.kind).collect();
+    use TrackingListKind::*;
+    let live: Vec<&TrackingList> = lists.iter().filter(|l| l.meta.is_live()).collect();
+    let on = |kind: TrackingListKind, id: &str| live.iter().any(|l| l.kind == kind && l.has_team(id));
+    let club = |id: &str| live.iter().any(|l| (l.kind == Favourite || l.kind.is_country()) && l.has_team(id));
+    let mut out = vec![];
+    if on(Favourite, m.home) || on(Favourite, m.away) {
+        out.push(Favourite);
+    }
+    if m.competition_kind != CompetitionKind::Friendly {
+        if club(m.home) && club(m.away) {
+            if is_champions_league(m.competition_name) {
+                out.push(Europe);
+            } else if m.competition_kind == CompetitionKind::League
+                || (m.competition_kind == CompetitionKind::Cup && m.is_final)
+            {
+                for l in live.iter().filter(|l| l.kind.is_country()) {
+                    if l.has_team(m.home) || l.has_team(m.away) {
+                        out.push(l.kind);
+                    }
+                }
+            }
+        }
+        if m.competition_kind == CompetitionKind::International && on(National, m.home) && on(National, m.away) {
+            out.push(National);
+        }
+    }
     out.sort_by_key(|k| k.rank());
     out.dedup();
+    out
+}
+
+// ───────────────────────────── Match details ─────────────────────────────
+
+str_enum! {
+    /// Which side of a match.
+    pub enum Side {
+        /// The home team.
+        Home,
+        /// The away team.
+        Away,
+    }
+}
+
+str_enum! {
+    /// What happened in a match event.
+    pub enum EventKind {
+        /// A goal.
+        Goal,
+        /// A penalty scored.
+        PenaltyGoal,
+        /// An own goal (credited to the other side).
+        OwnGoal,
+        /// A penalty missed or saved.
+        MissedPenalty,
+        /// A yellow card.
+        YellowCard,
+        /// A second yellow, so a sending-off.
+        SecondYellow,
+        /// A straight red card.
+        RedCard,
+        /// A substitution: `player` on, `related` off.
+        Substitution,
+        /// A video review decision.
+        Var,
+        /// Anything else the provider reports.
+        Other,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One event of a match, in order.
+pub struct MatchEvent {
+    /// Minute (`45` in `45+2'`).
+    pub minute: Option<u16>,
+    /// Added time (`2` in `45+2'`).
+    pub added: Option<u16>,
+    /// The side it is for.
+    pub side: Option<Side>,
+    /// What happened.
+    pub kind: EventKind,
+    /// The player (the scorer, the one booked, the one coming on).
+    pub player: Option<String>,
+    /// The other player (the assist, the one going off).
+    pub related: Option<String>,
+    /// More words from the provider.
+    pub detail: Option<String>,
+    /// The score after the event, when it changed it.
+    pub score: Option<(u8, u8)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One team statistic of a match ("Possession", "54%", "46%").
+pub struct TeamStat {
+    /// What it is.
+    pub name: String,
+    /// The home team's value.
+    pub home: String,
+    /// The away team's value.
+    pub away: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A player missing the match.
+pub struct Injury {
+    /// The side.
+    pub side: Option<Side>,
+    /// The player.
+    pub player: String,
+    /// Why (injury, suspension), when given.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything stored about a finished favourite-team match, fetched once so it can be read
+/// offline (**MD1**).
+pub struct MatchDetails {
+    /// The match (local id).
+    pub match_id: Id,
+    /// Goals, cards, substitutions … in order.
+    pub events: Vec<MatchEvent>,
+    /// Whether `events` is the full stream (cards, substitutions) or goals only (the plan
+    /// decides).
+    pub full_events: bool,
+    /// Team statistics.
+    pub stats: Vec<TeamStat>,
+    /// Lineups, when the provider has them.
+    pub lineups: Option<Lineups>,
+    /// Players missing the match.
+    pub injuries: Vec<Injury>,
+    /// When it was last fetched.
+    pub fetched_at: Timestamp,
+    /// How many times it has been fetched.
+    pub attempts: u8,
+    /// Nothing more to fetch (the statistics are in, or it was tried long enough).
+    pub complete: bool,
+}
+
+impl MatchDetails {
+    /// **MD1**: whether to fetch again at `now`, for a match that ended at `ended`. Statistics
+    /// post about 30 minutes after full time, so the first fetch is then; while they are missing
+    /// it is tried again after 2 and 6 hours, then left as it is.
+    pub fn due(existing: Option<&MatchDetails>, ended: Timestamp, now: Timestamp) -> bool {
+        let at = |mins: i64| ended + SignedDuration::from_mins(mins);
+        match existing {
+            None => now >= at(30),
+            Some(d) if d.complete => false,
+            Some(d) => [120, 360].iter().any(|m| now >= at(*m) && d.fetched_at < at(*m)),
+        }
+    }
+}
+
+// ───────────────────────────── F1 results ─────────────────────────────
+
+str_enum! {
+    /// Which results of a session.
+    pub enum ResultKind {
+        /// Practice, qualifying, sprint qualifying and sprint results, fetched once after the
+        /// session.
+        Session,
+        /// The race order at the flag, polled every minute for ten minutes after the race.
+        FinishOrder,
+        /// The race result after the stewards, fetched 6 and 9 hours after the race.
+        Classification,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One driver's line in a session's results.
+pub struct ResultRow {
+    /// Finishing or classified position (`None` when not classified).
+    pub position: Option<u8>,
+    /// Driver.
+    pub driver: String,
+    /// Team.
+    pub team: Option<String>,
+    /// Best lap in seconds.
+    pub best_lap_seconds: Option<Decimal>,
+    /// Gap to the leader in seconds.
+    pub gap_seconds: Option<Decimal>,
+    /// Laps completed.
+    pub laps: Option<u16>,
+    /// Did not finish.
+    pub dnf: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A session's results as stored (**F1-2**).
+pub struct SessionResults {
+    /// The weekend (local id).
+    pub weekend_id: Id,
+    /// The session.
+    pub session: F1SessionKind,
+    /// Which results.
+    pub kind: ResultKind,
+    /// The lines, by position.
+    pub rows: Vec<ResultRow>,
+    /// When they were fetched.
+    pub fetched_at: Timestamp,
+    /// How many times they have been fetched.
+    pub attempts: u8,
+}
+
+/// When a session is taken to have ended: its end, or for sessions without one, its start plus
+/// two hours for a race and one hour otherwise.
+pub fn session_end(s: &F1Session) -> Timestamp {
+    s.end.unwrap_or_else(|| {
+        let hours = if s.kind == F1SessionKind::Race { 2 } else { 1 };
+        s.start + SignedDuration::from_hours(hours)
+    })
+}
+
+/// **F1-2**: which results of a session to fetch at `now`, given what is stored.
+///
+/// - Every session but the race: its results once, 10 minutes after it ends; while they come
+///   back empty, again each hour, up to 4 tries.
+/// - The race: the finish order every minute from 1 to 10 minutes after it ends, and the
+///   classification 6 and 9 hours after it ends.
+pub fn results_due(s: &F1Session, stored: &[SessionResults], now: Timestamp) -> Vec<ResultKind> {
+    let end = session_end(s);
+    let at = |mins: i64| end + SignedDuration::from_mins(mins);
+    let get = |k: ResultKind| stored.iter().find(|r| r.session == s.kind && r.kind == k);
+    let mut out = vec![];
+    if s.kind == F1SessionKind::Race {
+        if now >= at(1)
+            && now <= at(10)
+            && get(ResultKind::FinishOrder).is_none_or(|r| r.fetched_at + SignedDuration::from_secs(55) <= now)
+        {
+            out.push(ResultKind::FinishOrder);
+        }
+        let c = get(ResultKind::Classification);
+        if [360, 540].iter().any(|m| now >= at(*m) && c.is_none_or(|r| r.fetched_at < at(*m))) {
+            out.push(ResultKind::Classification);
+        }
+    } else {
+        let due = match get(ResultKind::Session) {
+            None => now >= at(10),
+            Some(r) => r.rows.is_empty() && r.attempts < 4 && r.fetched_at + SignedDuration::from_hours(1) <= now,
+        };
+        if due {
+            out.push(ResultKind::Session);
+        }
+    }
     out
 }
 

@@ -2,26 +2,28 @@
 //! calendar. Auth: `x-api-key` header. Every response is `{ data, meta, error }`.
 //!
 //! Endpoints used (from the provider's OpenAPI document):
-//! - `GET /v1/teams?sport=football&league=…&tournament=wc2026&limit&offset` (no name search, so
-//!   team search filters the listing locally; national teams come from `tournament=wc2026`)
-//! - `GET /v1/leagues?sport=football`
+//! - `GET /v1/teams?sport=football&tournament=wc2026&limit&offset` (there is no name search, so
+//!   the built-in teams are found in the listing; national teams come from `tournament=wc2026`)
 //! - `GET /v1/teams/{id}/matches` (fixtures and results of one team)
 //! - `GET /v1/matches?sport=football&status=live` (live poll)
-//! - `GET /v1/matches?sport=formula1` (2026 calendar: one row per session)
+//! - `GET /v1/matches/{id}/events?type=all|goals` (`all` needs a paid plan; `goals` is free)
+//! - `GET /v1/matches/{id}/statistics` (posted about 30 minutes after full time)
+//! - `GET /v1/matches/{id}?fields=lineups,injuries`
+//! - `GET /v1/matches?sport=formula1` (calendar: one row per session)
+//! - `GET /v1/matches/{session id}?fields=sessions` (a session's results)
 //!
 //! The response bodies are not documented field by field, so parsing goes through
 //! [`super::json`] and accepts several shapes; rows that can't be read are skipped and counted.
 
-use idazmahai_core::Id;
 use idazmahai_core::feeds::{
-    CompetitionCandidate, CompetitionKind, ExternalCompetitionRef, ExternalTeamRef, F1Session, F1SessionKind,
-    F1WeekendStatus, MatchStatus, Score, TeamCandidate, TeamKind,
+    CompetitionKind, EventKind, F1Session, F1SessionKind, F1WeekendStatus, Injury, Lineups, MatchEvent, MatchStatus,
+    Player, ResultRow, Score, Side, TeamKind, TeamLineup, TeamStat, fold_name,
 };
 use idazmahai_core::time::Timestamp;
 use idazmahai_core::types::NonEmptyString;
 use serde_json::Value;
 
-use super::json::{bool_, int, list, str_, time};
+use super::json::{at, bool_, dec, int, list, str_, time};
 
 fn nes(s: &str) -> Option<NonEmptyString> {
     NonEmptyString::parse(s.trim()).ok()
@@ -63,55 +65,44 @@ pub fn teams(v: &Value, national: bool) -> Vec<TeamRow> {
         .collect()
 }
 
-/// Lower-cases and strips accents so "Atletico" finds "Atlético".
+/// Lower-cases and strips accents so "Atletico" finds "Atlético" (punctuation kept).
 pub fn fold(s: &str) -> String {
     s.chars()
+        .flat_map(char::to_lowercase)
         .map(|c| match c {
-            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' | 'Å' => 'a',
-            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
-            'ñ' | 'Ñ' => 'n',
-            'ç' | 'Ç' => 'c',
-            c => c.to_ascii_lowercase(),
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c => c,
         })
         .collect()
 }
 
-/// Rows whose name or short name contains `query` (accent- and case-insensitive), best first.
-pub fn search(rows: &[TeamRow], query: &str) -> Vec<TeamRow> {
-    let q = fold(query.trim());
-    let mut hits: Vec<(usize, &TeamRow)> = rows
-        .iter()
-        .filter_map(|r| {
-            let n = fold(&r.name);
-            let s = r.short.as_deref().map(fold).unwrap_or_default();
-            if n == q || s == q {
-                Some((0, r))
-            } else if n.starts_with(&q) {
-                Some((1, r))
-            } else if n.contains(&q) || s.contains(&q) {
-                Some((2, r))
-            } else {
-                None
-            }
-        })
-        .collect();
-    hits.sort_by_key(|(rank, r)| (*rank, r.name.len()));
-    let mut seen = std::collections::HashSet::new();
-    hits.into_iter().filter(|(_, r)| seen.insert(r.id.clone())).map(|(_, r)| r.clone()).collect()
+/// Youth, reserve and women's sides, which never stand for a built-in team.
+pub fn is_other_side(name: &str) -> bool {
+    let n = format!(" {} ", fold_name(name));
+    [
+        " u17 ",
+        " u18 ",
+        " u19 ",
+        " u20 ",
+        " u21 ",
+        " u23 ",
+        " women ",
+        " w ",
+        " ii ",
+        " b ",
+        " reserves ",
+        " youth ",
+        " olympic ",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
 }
-
-/// A search hit as the candidate a tracking list accepts (**TL7**).
-pub fn candidate(r: &TeamRow, call: Id) -> Option<TeamCandidate> {
-    Some(TeamCandidate {
-        team: ExternalTeamRef { provider_id: nes(&r.id)?, name: nes(&r.name)?, kind: r.kind },
-        country: nes(&r.country).or_else(|| nes("?"))?,
-        api_call_id: call,
-    })
-}
-
 /// Guesses a competition's kind from its name (the listing has no kind field).
 pub fn competition_kind(name: &str) -> CompetitionKind {
     let n = fold(name);
@@ -155,23 +146,6 @@ pub fn competition_kind(name: &str) -> CompetitionKind {
     } else {
         CompetitionKind::League
     }
-}
-
-/// Reads `/v1/leagues` (football rows only, when the sport is given).
-pub fn leagues(v: &Value, call: Id) -> Vec<CompetitionCandidate> {
-    list(v)
-        .into_iter()
-        .filter(|l| str_(l, &["sport"]).is_none_or(|s| s == "football" || s == "soccer"))
-        .filter_map(|l| {
-            let id = str_(l, &["id", "code", "key", "slug"])?;
-            let name = str_(l, &["name", "display_name"])?;
-            Some(CompetitionCandidate {
-                kind: competition_kind(&name),
-                competition: ExternalCompetitionRef { provider_id: nes(&id)?, name: nes(&name)? },
-                api_call_id: call,
-            })
-        })
-        .collect()
 }
 
 /// A match as read from the provider, before it is tied to stored teams and competitions.
@@ -250,6 +224,11 @@ pub fn matches(v: &Value) -> (Vec<MatchRow>, usize) {
     let out: Vec<MatchRow> = rows.into_iter().filter_map(match_row).collect();
     let skipped = total - out.len();
     (out, skipped)
+}
+
+/// Reads one match (`/v1/matches/{id}`).
+pub fn one_match(v: &Value) -> Option<MatchRow> {
+    at(v, "data").filter(|d| d.is_object()).and_then(match_row).or_else(|| match_row(v))
 }
 
 fn match_row(m: &Value) -> Option<MatchRow> {
@@ -425,8 +404,19 @@ pub struct WeekendRow {
 pub fn weekends(rows: &[SessionRow], season: i16) -> Vec<WeekendRow> {
     use std::collections::BTreeMap;
     let mut groups: BTreeMap<String, Vec<&SessionRow>> = BTreeMap::new();
+    // A session without a round takes the round of another session of the same event.
+    let mut rounds: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     for r in rows {
-        let key = r.round.map(|x| format!("r{x:03}")).unwrap_or_else(|| fold(&r.event));
+        if let Some(x) = r.round {
+            rounds.entry(fold(&r.event)).or_insert(x);
+        }
+    }
+    for r in rows {
+        let key = r
+            .round
+            .or_else(|| rounds.get(&fold(&r.event)).copied())
+            .map(|x| format!("r{x:03}"))
+            .unwrap_or_else(|| fold(&r.event));
         groups.entry(key).or_default().push(r);
     }
     let mut out: Vec<WeekendRow> = groups
@@ -441,11 +431,16 @@ pub fn weekends(rows: &[SessionRow], season: i16) -> Vec<WeekendRow> {
                 .iter()
                 .enumerate()
                 .filter(|(i, s)| if s.kind == F1SessionKind::Race { *i == race } else { seen.insert(s.kind) })
-                .map(|(_, s)| F1Session { kind: s.kind, start: s.start, end: s.end.filter(|e| *e > s.start) })
+                .map(|(_, s)| F1Session {
+                    provider_id: nes(&s.id),
+                    kind: s.kind,
+                    start: s.start,
+                    end: s.end.filter(|e| *e > s.start),
+                })
                 .collect();
             let race_row = g[race];
             Some(WeekendRow {
-                round: race_row.round.unwrap_or(0),
+                round: g.iter().find_map(|s| s.round).unwrap_or(0),
                 name: race_row.event.clone(),
                 circuit: g.iter().find_map(|s| s.circuit.clone()).unwrap_or_else(|| race_row.event.clone()),
                 country: g.iter().find_map(|s| s.country.clone()).unwrap_or_else(|| "?".into()),
@@ -466,13 +461,294 @@ pub fn weekends(rows: &[SessionRow], season: i16) -> Vec<WeekendRow> {
     out
 }
 
+/// The two teams of a match, to tell which side an event, lineup or injury belongs to.
+#[derive(Debug, Clone, Default)]
+pub struct Sides {
+    /// Home team provider id.
+    pub home_id: String,
+    /// Away team provider id.
+    pub away_id: String,
+    /// Home team name.
+    pub home_name: String,
+    /// Away team name.
+    pub away_name: String,
+}
+
+impl Sides {
+    /// The side of a row from its team id or name, or a plain `home` / `away`.
+    pub fn of(&self, row: &Value) -> Option<Side> {
+        if let Some(id) = str_(row, &["team_id", "team.id", "teamId"]) {
+            if id == self.home_id {
+                return Some(Side::Home);
+            }
+            if id == self.away_id {
+                return Some(Side::Away);
+            }
+        }
+        let t = fold(&str_(row, &["team", "team.name", "team_name", "side"])?);
+        if t == "home" || t == fold(&self.home_name) {
+            Some(Side::Home)
+        } else if t == "away" || t == fold(&self.away_name) {
+            Some(Side::Away)
+        } else {
+            None
+        }
+    }
+}
+
+fn small(v: &Value, paths: &[&str]) -> Option<u16> {
+    int(v, paths).and_then(|x| u16::try_from(x).ok())
+}
+
+/// The event kind from the provider's type, detail and card class.
+pub fn event_kind(kind: &str, detail: &str, card: &str) -> EventKind {
+    let (k, d, c) = (fold(kind), fold(detail), fold(card));
+    let all = format!("{k} {d} {c}");
+    if all.contains("second_yellow") || all.contains("second yellow") || all.contains("yellow red") {
+        EventKind::SecondYellow
+    } else if c.contains("red") || (k.contains("card") && d.contains("red")) {
+        EventKind::RedCard
+    } else if c.contains("yellow") || k.contains("card") {
+        EventKind::YellowCard
+    } else if k.contains("subst") || k == "sub" {
+        EventKind::Substitution
+    } else if k.contains("var") {
+        EventKind::Var
+    } else if all.contains("missed") || all.contains("saved") {
+        EventKind::MissedPenalty
+    } else if k.contains("goal") || k.contains("penalty") {
+        if all.contains("own") {
+            EventKind::OwnGoal
+        } else if all.contains("pen") {
+            EventKind::PenaltyGoal
+        } else {
+            EventKind::Goal
+        }
+    } else {
+        EventKind::Other
+    }
+}
+
+/// Reads `/v1/matches/{id}/events`, in order.
+pub fn events(v: &Value, sides: &Sides) -> Vec<MatchEvent> {
+    let mut rows: Vec<(i64, MatchEvent)> = list(v)
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let kind = event_kind(
+                &str_(e, &["event_type", "type"]).unwrap_or_default(),
+                &str_(e, &["event_detail", "detail"]).unwrap_or_default(),
+                &str_(e, &["card_class", "card"]).unwrap_or_default(),
+            );
+            let score = match (int(e, &["home_score"]), int(e, &["away_score"])) {
+                (Some(h), Some(a)) if matches!(kind, EventKind::Goal | EventKind::PenaltyGoal | EventKind::OwnGoal) => {
+                    Some((h.clamp(0, 99) as u8, a.clamp(0, 99) as u8))
+                }
+                _ => None,
+            };
+            let ev = MatchEvent {
+                minute: small(e, &["elapsed", "minute", "time.elapsed"]),
+                added: small(e, &["elapsed_extra", "extra", "time.extra"]).filter(|x| *x > 0),
+                side: sides.of(e),
+                kind,
+                player: str_(e, &["player_name", "player.name", "player"]),
+                related: str_(e, &["assist_name", "assist.name", "related_player_name", "player_out", "assist"]),
+                detail: str_(e, &["description", "event_detail", "detail"]),
+                score,
+            };
+            (int(e, &["sequence_number", "sequence"]).unwrap_or(i as i64), ev)
+        })
+        .collect();
+    rows.sort_by_key(|(seq, _)| *seq);
+    rows.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The statistic names, in the order they are shown.
+const STATS: &[(&str, &str)] = &[
+    ("ball_possession", "Possession"),
+    ("expected_goals", "Expected goals"),
+    ("total_shots", "Shots"),
+    ("shots_on_target", "On target"),
+    ("shots_off_target", "Off target"),
+    ("blocked_shots", "Blocked"),
+    ("shots_inside_box", "Inside the box"),
+    ("shots_outside_box", "Outside the box"),
+    ("corner_kicks", "Corners"),
+    ("offsides", "Offsides"),
+    ("fouls", "Fouls"),
+    ("yellow_cards", "Yellow cards"),
+    ("red_cards", "Red cards"),
+    ("goalkeeper_saves", "Saves"),
+    ("total_passes", "Passes"),
+    ("accurate_passes", "Accurate passes"),
+    ("pass_percentage", "Pass accuracy"),
+];
+
+fn stat_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Reads `/v1/matches/{id}/statistics` (`data.home` and `data.away`).
+pub fn statistics(v: &Value) -> Vec<TeamStat> {
+    let side = |w: &str| at(v, &format!("data.{w}")).or_else(|| at(v, w)).filter(|x| x.is_object());
+    let (Some(h), Some(a)) = (side("home"), side("away")) else { return vec![] };
+    let pct = |k: &str, s: String| {
+        if k.contains("possession") || k.contains("percentage") { format!("{s}%").replace("%%", "%") } else { s }
+    };
+    let mut out: Vec<TeamStat> = STATS
+        .iter()
+        .filter_map(|(k, label)| {
+            let (x, y) = (stat_text(h.get(*k)?)?, stat_text(a.get(*k)?)?);
+            Some(TeamStat { name: (*label).into(), home: pct(k, x), away: pct(k, y) })
+        })
+        .collect();
+    // Anything else the provider adds, after the known ones.
+    if let Some(obj) = h.as_object() {
+        for (k, x) in obj {
+            if STATS.iter().any(|(s, _)| s == k) || k.starts_with("team") {
+                continue;
+            }
+            if let (Some(x), Some(y)) = (stat_text(x), a.get(k).and_then(stat_text)) {
+                let mut label = k.replace('_', " ");
+                label[..1].make_ascii_uppercase();
+                out.push(TeamStat { name: label, home: x, away: y });
+            }
+        }
+    }
+    out
+}
+
+fn players(v: Option<&Value>) -> Vec<Player> {
+    let Some(a) = v.and_then(Value::as_array) else { return vec![] };
+    a.iter()
+        .filter_map(|p| {
+            Some(Player {
+                name: nes(&str_(p, &["player_name", "name", "player.name", "player"])?)?,
+                number: int(p, &["shirt_number", "number", "jersey_number", "player.number"])
+                    .and_then(|n| u8::try_from(n).ok()),
+                position: str_(p, &["position", "pos", "player.pos"]).and_then(|x| nes(&x)),
+            })
+        })
+        .collect()
+}
+
+fn team_lineup(t: &Value) -> TeamLineup {
+    TeamLineup {
+        formation: str_(t, &["formation"]).and_then(|f| nes(&f)),
+        starting: players(
+            ["starting", "starting_xi", "startXI", "start_xi", "starters", "lineup", "players"]
+                .iter()
+                .find_map(|k| at(t, k)),
+        ),
+        bench: players(["bench", "substitutes", "subs"].iter().find_map(|k| at(t, k))),
+    }
+}
+
+/// Reads lineups from `/v1/matches/{id}?fields=lineups`: `lineups.home` / `lineups.away`, or a
+/// list of two teams told apart by team id or name.
+pub fn lineups(v: &Value, sides: &Sides, fetched_at: Timestamp) -> Option<Lineups> {
+    let l = ["data.lineups", "lineups", "data.match.lineups"].iter().find_map(|p| at(v, p))?;
+    let (home, away) = if let (Some(h), Some(a)) = (l.get("home"), l.get("away")) {
+        (team_lineup(h), team_lineup(a))
+    } else {
+        let teams = l.as_array()?;
+        let pick =
+            |s: Side, i: usize| teams.iter().find(|t| sides.of(t) == Some(s)).or_else(|| teams.get(i)).map(team_lineup);
+        (pick(Side::Home, 0)?, pick(Side::Away, 1)?)
+    };
+    (!home.starting.is_empty() || !away.starting.is_empty()).then_some(Lineups { home, away, fetched_at })
+}
+
+/// Reads missing players from `/v1/matches/{id}?fields=injuries`.
+pub fn injuries(v: &Value, sides: &Sides) -> Vec<Injury> {
+    let Some(a) = ["data.injuries", "injuries", "data.match.injuries"].iter().find_map(|p| at(v, p)) else {
+        return vec![];
+    };
+    let rows: Vec<&Value> = match a {
+        Value::Array(x) => x.iter().collect(),
+        // `{ home: [...], away: [...] }`
+        Value::Object(o) => o.values().filter_map(Value::as_array).flatten().collect(),
+        _ => vec![],
+    };
+    let side_of = |r: &Value| {
+        sides.of(r).or_else(|| match a {
+            Value::Object(o) if o.get("home").and_then(Value::as_array).is_some_and(|h| h.iter().any(|x| x == r)) => {
+                Some(Side::Home)
+            }
+            Value::Object(_) => Some(Side::Away),
+            _ => None,
+        })
+    };
+    rows.into_iter()
+        .filter_map(|r| {
+            Some(Injury {
+                side: side_of(r),
+                player: str_(r, &["player_name", "name", "player.name", "player"])?,
+                reason: str_(r, &["reason", "injury_type", "type", "status", "description"]),
+            })
+        })
+        .collect()
+}
+
+fn result_row(r: &Value) -> Option<ResultRow> {
+    let driver = str_(r, &["driver_name", "driver.name", "name", "driver", "full_name"])?;
+    Some(ResultRow {
+        position: int(r, &["position", "pos", "classified_position", "rank"]).and_then(|p| u8::try_from(p).ok()),
+        driver,
+        team: str_(r, &["team_name", "team.name", "constructor", "team"]),
+        best_lap_seconds: dec(r, &["best_lap_seconds", "best_lap", "fastest_lap_seconds"]),
+        gap_seconds: dec(r, &["gap_to_leader_seconds", "gap_seconds", "gap"]),
+        laps: int(r, &["laps_completed", "laps"]).and_then(|l| u16::try_from(l).ok()),
+        dnf: bool_(r, &["dnf", "did_not_finish"]).unwrap_or(false)
+            || str_(r, &["status"]).is_some_and(|s| matches!(fold(&s).as_str(), "dnf" | "retired" | "dsq" | "dns")),
+    })
+}
+
+/// Reads a session's results: the first list in the reply whose rows have a position and a
+/// driver (the reply's shape isn't documented, so it is searched for). Sorted by position,
+/// unclassified drivers last.
+pub fn results(v: &Value) -> Vec<ResultRow> {
+    fn find(v: &Value) -> Option<Vec<ResultRow>> {
+        match v {
+            Value::Array(a) if !a.is_empty() => {
+                let rows: Vec<ResultRow> = a
+                    .iter()
+                    .filter(|r| r.get("position").is_some() || r.get("pos").is_some())
+                    .filter_map(result_row)
+                    .collect();
+                if rows.len() * 2 >= a.len() && !rows.is_empty() {
+                    return Some(rows);
+                }
+                a.iter().find_map(find)
+            }
+            Value::Object(o) => {
+                // results first, so a list of sessions doesn't hide them
+                for k in ["results", "classification", "result", "standings"] {
+                    if let Some(r) = o.get(k).and_then(find) {
+                        return Some(r);
+                    }
+                }
+                o.values().find_map(find)
+            }
+            _ => None,
+        }
+    }
+    let mut rows = find(v).unwrap_or_default();
+    rows.sort_by_key(|r| (r.position.is_none(), r.position));
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn reads_teams_and_searches_without_accents() {
+    fn reads_teams_and_spots_other_sides() {
         let v = json!({"data": [
             {"id": "t1", "sport": "football", "name": "Atlético Madrid", "short_name": "ATM", "country": "ESP"},
             {"id": "t2", "sport": "football", "name": "Real Madrid", "country": "ESP"},
@@ -480,10 +756,10 @@ mod tests {
         ], "pagination": {"total": 3}});
         let rows = teams(&v, false);
         assert_eq!(rows.len(), 3);
-        let hits = search(&rows, "atletico");
-        assert_eq!(hits[0].id, "t1");
-        assert_eq!(search(&rows, "madrid").len(), 2);
+        assert_eq!(rows[0].short.as_deref(), Some("ATM"));
         assert!(teams(&v, true).iter().all(|t| t.kind == TeamKind::National));
+        assert!(is_other_side("England U21") && is_other_side("Arsenal Women") && is_other_side("Real Madrid B"));
+        assert!(!is_other_side("Brentford") && !is_other_side("Inter Milan"));
     }
 
     #[test]
@@ -534,5 +810,67 @@ mod tests {
         assert_eq!(competition_kind("FIFA World Cup"), CompetitionKind::International);
         assert_eq!(competition_kind("Club Friendlies"), CompetitionKind::Friendly);
         assert_eq!(competition_kind("DFB-Pokal"), CompetitionKind::Cup);
+    }
+
+    #[test]
+    fn reads_match_details() {
+        let sides = Sides {
+            home_id: "t3".into(),
+            away_id: "t9".into(),
+            home_name: "Liverpool".into(),
+            away_name: "Chelsea".into(),
+        };
+        let ev = json!({"data": [
+            {"sequence_number": 2, "elapsed": 45, "elapsed_extra": 2, "team_id": "t9", "player_name": "Palmer",
+             "event_type": "Card", "card_class": "yellow"},
+            {"sequence_number": 1, "elapsed": 12, "team_id": "t3", "player_name": "Salah", "assist_name": "Szoboszlai",
+             "event_type": "Goal", "event_detail": "Normal Goal", "home_score": 1, "away_score": 0},
+            {"sequence_number": 3, "elapsed": 70, "team": "Chelsea", "player_name": "Jackson",
+             "event_type": "Goal", "event_detail": "Penalty", "home_score": 1, "away_score": 1}
+        ]});
+        let e = events(&ev, &sides);
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[0].kind, e[0].side, e[0].score), (EventKind::Goal, Some(Side::Home), Some((1, 0))));
+        assert_eq!(e[0].related.as_deref(), Some("Szoboszlai"));
+        assert_eq!((e[1].kind, e[1].added), (EventKind::YellowCard, Some(2)));
+        assert_eq!((e[2].kind, e[2].side), (EventKind::PenaltyGoal, Some(Side::Away)));
+        assert_eq!(event_kind("card", "", "second_yellow"), EventKind::SecondYellow);
+        assert_eq!(event_kind("Goal", "Own Goal", ""), EventKind::OwnGoal);
+        assert_eq!(event_kind("subst", "Substitution 1", ""), EventKind::Substitution);
+
+        let st = json!({"data": {"home": {"team_id": "t3", "ball_possession": 61, "total_shots": 18, "touches": 700},
+                                 "away": {"team_id": "t9", "ball_possession": 39, "total_shots": 7, "touches": 450}}});
+        let s = statistics(&st);
+        assert_eq!(s[0], TeamStat { name: "Possession".into(), home: "61%".into(), away: "39%".into() });
+        assert_eq!(s[1].name, "Shots");
+        assert_eq!(s.last().unwrap().name, "Touches");
+        assert!(statistics(&json!({"data": {}})).is_empty());
+
+        let m = json!({"data": {"lineups": [
+            {"team_id": "t9", "formation": "4-2-3-1", "starting_xi": [{"player_name": "Sánchez", "shirt_number": 1}]},
+            {"team_id": "t3", "formation": "4-3-3", "starting_xi": [{"player_name": "Alisson", "shirt_number": 1, "position": "G"}],
+             "substitutes": [{"player_name": "Kelleher"}]}
+        ], "injuries": [{"team_id": "t3", "player_name": "Alexander-Arnold", "reason": "Hamstring"}]}});
+        let l = lineups(&m, &sides, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(l.home.starting[0].name.as_str(), "Alisson");
+        assert_eq!(l.home.bench.len(), 1);
+        assert_eq!(l.away.formation.as_ref().unwrap().as_str(), "4-2-3-1");
+        let i = injuries(&m, &sides);
+        assert_eq!((i[0].side, i[0].reason.as_deref()), (Some(Side::Home), Some("Hamstring")));
+    }
+
+    #[test]
+    fn finds_session_results_in_any_shape() {
+        let v = json!({"data": {"id": "bb_session_1", "sessions": [{"type": "race", "results": [
+            {"position": 2, "driver_name": "Lando Norris", "team_name": "McLaren", "gap_to_leader_seconds": 1.5, "laps_completed": 58},
+            {"position": 1, "driver_name": "Max Verstappen", "team_name": "Red Bull", "laps_completed": 58},
+            {"position": null, "driver_name": "Fernando Alonso", "dnf": true, "laps_completed": 30}
+        ]}]}});
+        let r = results(&v);
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0].driver, "Max Verstappen");
+        assert_eq!(r[1].gap_seconds, Some(rust_decimal::Decimal::new(15, 1)));
+        assert!(r[2].dnf && r[2].position.is_none());
+        assert!(results(&json!({"data": {"sessions": []}})).is_empty());
     }
 }

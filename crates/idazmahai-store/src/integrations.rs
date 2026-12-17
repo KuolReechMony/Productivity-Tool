@@ -519,6 +519,17 @@ impl<'s> WriteTx<'s> {
         self.create_raw(j).await
     }
 
+    /// Changes when a job runs (the app's built-in schedule changed); the next run is due at once.
+    pub async fn set_job_trigger(&mut self, id: Id, trigger: JobTrigger) -> StoreResult<FetchJob> {
+        let b = FetchJob::get(self.conn(), id).await?.ok_or_else(|| not_found::<FetchJob>(id))?;
+        let mut a = b.clone();
+        a.trigger = trigger;
+        a.next_run_at = Some(self.clock().now());
+        a.validate(self.clock())?;
+        self.save_raw("set_trigger", &b, &a).await?;
+        Ok(a)
+    }
+
     /// Records a run and schedules the next (with backoff after failures).
     pub async fn record_job_run(
         &mut self,

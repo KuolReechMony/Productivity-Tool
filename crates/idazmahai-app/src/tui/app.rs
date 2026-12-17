@@ -1582,15 +1582,6 @@ impl App {
             AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
             AppCmd::Sync(only) => self.sync_now(only),
             AppCmd::Open { module, view, id } => self.open_record(module, view, id),
-            AppCmd::Press { view, key } => {
-                if let Some(v) = self.module().views.iter().position(|x| x.name() == view) {
-                    self.set_sub(v);
-                    let sel = self.selected().cloned();
-                    let a = self.view().act(&self.cx(), key, sel.as_ref());
-                    let id = sel.map(|s| s.id);
-                    self.apply(a, id);
-                }
-            }
             AppCmd::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
                     key: 'D',

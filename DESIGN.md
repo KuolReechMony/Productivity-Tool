@@ -129,8 +129,8 @@ Feeds are data fetched from outside. They are cached in the database and refresh
 
 | Provider | Feeds | Key |
 |---|---|---|
-| BigBallsData Soccer | soccer matches, teams, competitions | a BigBallsData key for football |
-| BigBallsData F1 | the Formula 1 calendar | a BigBallsData key for Formula 1 (keys are per sport) |
+| BigBallsData Soccer | soccer matches and their details | a BigBallsData key for football |
+| BigBallsData F1 | the Formula 1 calendar and session results | a BigBallsData key for Formula 1 (keys are per sport) |
 | OMDb | film details and title search | free key from omdbapi.com |
 | Open-Meteo | weather | none |
 
@@ -143,20 +143,57 @@ F1 each need only their own key. `r` syncs the feed you are looking at; `:sync` 
 feed that is set up and skips the rest. Each provider is set up on its own, so trouble with one
 never keeps another from working.
 
-**Jobs.** Soccer fixtures every 6 h, live scores every 5 min (only while a tracked match is
-on or about to start), the F1 calendar daily at 06:00, the weather every hour plus a
-15-minute nowcast, missing film details every 6 h. While the app is unlocked, a background
+**Jobs.** Soccer fixtures per team (the favourite hourly, clubs every 12 h, national teams
+daily), live scores every 5 min (only while a tracked match is on or about to start; a match
+that leaves the live list is read once more for its final score), favourite match details
+(below), the F1 calendar daily at 06:00, F1 results (below), the weather every hour plus a
+15-minute nowcast, missing film details every 6 h. Jobs that wait for something make no call
+until it is due, so the free BigBallsData plan goes a long way; such a run that makes no call
+and finds the same as last time isn't written to the job's history, and the job looks again at
+the next tick. While the app is unlocked, a background
 thread with its own database connection runs due jobs every 30 s. Its results go to
 `:messages` without interrupting you; Me → Integrations shows each job's last outcome. `:feeds check` saves one raw reply per endpoint (never the key) into
 `feeds-check/` in the data folder, for when a provider's replies don't parse.
 
-**Soccer.** You follow teams and competitions on four lists, in priority order: Favourite,
-England, Europe, National. **Following** manages them: `n` add a team, `c` add a
-competition with its rule (a match counts if *any* or *both* teams are on the list), `D`
-add the default competitions, `x` remove. **Soccer** shows the tracked matches grouped by
-list (each match once, under its highest list): live minute, score, competition.
+**Soccer.** The teams are built in, on eight lists in priority order: Favourite (Liverpool),
+England (Arsenal, Manchester City, Manchester United, Chelsea, Tottenham, Brighton, Newcastle,
+Aston Villa, Brentford), Germany (Bayern Munich, Dortmund), Spain (Barcelona, Real Madrid,
+Atlético Madrid), Italy (Juventus, Inter, AC Milan, Roma, Napoli, Lazio, Como), France (PSG),
+Europe (every club on the lists above) and National (33 national teams). They can't be edited.
+Each name is matched to the provider's team by its name or a known other name (`PSG`,
+`Man Utd`, `USA`, `Türkiye`), never to a youth, reserve or women's side; a name the provider
+doesn't know yet shows as *not found yet* in **Following** and is tried again at the next sync.
 
-**F1.** The season calendar, one weekend per row with its sessions in local time.
+A match is kept when:
+
+- the favourite plays it, whatever it is, friendlies included;
+- both clubs are on the club lists and it is a league match or a domestic cup final (it goes
+  under the country lists of its clubs), or a Champions League match, the final included
+  (under Europe);
+- both national teams are on the National list and it is an official tournament or a
+  qualifier (no friendlies).
+
+Each match is stored once and shown under its highest list. **Soccer** lists this season's
+matches: live and coming ones first, then the finished ones, latest first. `v` cycles all
+matches, the favourite's, and the others'.
+
+For the favourite's finished matches the details are fetched 30 minutes after full time (when
+the statistics are posted), and again after 2 and 6 hours while the statistics are missing:
+the events, team statistics, lineups and missing players. They are stored, so they read the
+same offline. The details pane shows the events in one flow, each led by its team's three-letter
+code, the home team in the accent colour and the away team in pink:
+`45+2'  ARS  Penalty goal  Saka  1–1`. The free plan gives the goals only; cards and
+substitutions need a paid plan, and once refused, the app stops asking for them. Other matches
+keep their score only.
+
+**F1.** This season's weekends, with the winner of each race. A weekend's details show its
+sessions in local time and every result stored for it. Results are fetched once a session is
+over and then read from the database: practice, sprint qualifying, sprint and qualifying 10
+minutes after they end (again each hour while the reply is empty, up to 4 tries). The race has
+two results: the finish order, polled every minute from 1 to 10 minutes after the race, and
+the final classification after the stewards, fetched 6 hours after the race and again 3 hours
+later in case it changed. A session without an end time is taken to end 1 hour after its start
+(2 hours for the race).
 
 **Calendar.** Every upcoming tracked match and F1 session together, by day (`Today`,
 `Tomorrow`, `Sat 19 Dec`), with what the provider has confirmed: kickoff or session time (the

@@ -1,11 +1,12 @@
 //! Feeds end to end with recorded provider replies (no network): keys in Me → Integrations,
-//! following teams, sync, soccer / F1 / weather / films on screen.
+//! the built-in teams, sync, soccer / F1 / weather / films on screen.
 
 use std::sync::Arc;
 
 use idazmahai_app::data::Db;
 use idazmahai_app::feeds::http::Recorded;
 use idazmahai_app::tui::app::{App, LineNumbers, Screen};
+use idazmahai_app::tui::screen::Detail;
 use idazmahai_core::Clock;
 use idazmahai_core::time::FakeClock;
 use idazmahai_vault::{KdfParams, Vault};
@@ -17,26 +18,70 @@ struct T {
     _dir: tempfile::TempDir,
 }
 
-const LEAGUES: &str = r#"{"data": [
-  {"id": "epl", "sport": "football", "name": "Premier League", "country": "ENG"},
-  {"id": "ucl", "sport": "football", "name": "UEFA Champions League"},
-  {"id": "laliga", "sport": "football", "name": "La Liga", "country": "ESP"},
-  {"id": "wsl", "sport": "football", "name": "Women's Super League", "country": "ENG"}
-], "meta": {}, "error": null}"#;
-
 const TEAMS: &str = r#"{"data": [
-  {"id": "t-liv", "sport": "football", "name": "Liverpool", "native_name": null, "short_name": "LIV"},
-  {"id": "t-che", "sport": "football", "name": "Chelsea", "native_name": null},
-  {"id": "t-rma", "sport": "football", "name": "Real Madrid", "native_name": "Real Madrid CF"}
-], "pagination": {"total": 3, "limit": 200, "offset": 0}}"#;
+  {"id": "t-liv", "sport": "football", "name": "Liverpool", "native_name": null, "short_name": "LIV", "country": "ENG"},
+  {"id": "t-che", "sport": "football", "name": "Chelsea FC", "native_name": null, "country": "ENG"},
+  {"id": "t-ars", "sport": "football", "name": "Arsenal", "country": "ENG"},
+  {"id": "t-ars-w", "sport": "football", "name": "Arsenal Women", "country": "ENG"},
+  {"id": "t-rma", "sport": "football", "name": "Real Madrid", "native_name": "Real Madrid CF", "country": "ESP"},
+  {"id": "t-bur", "sport": "football", "name": "Burnley", "country": "ENG"}
+], "pagination": {"total": 6, "limit": 200, "offset": 0}}"#;
+
+const NATIONS: &str = r#"{"data": [
+  {"id": "n-esp", "sport": "football", "name": "Spain"},
+  {"id": "n-usa", "sport": "football", "name": "USA"},
+  {"id": "n-eng21", "sport": "football", "name": "England U21"}
+]}"#;
 
 const LIV_MATCHES: &str = r#"{"data": [
   {"id": "m1", "sport": "football", "league": {"id": "epl", "name": "Premier League"}, "kickoff_utc": "2026-12-19T15:00:00Z",
-   "status": "scheduled", "home": {"id": "t-liv", "name": "Liverpool"}, "away": {"id": "t-che", "name": "Chelsea"}, "round": 17},
+   "status": "scheduled", "home": {"id": "t-liv", "name": "Liverpool"}, "away": {"id": "t-che", "name": "Chelsea FC"}, "round": 17},
   {"id": "m2", "sport": "football", "league": {"id": "ucl", "name": "UEFA Champions League"}, "kickoff_utc": "2026-12-14T08:00:00Z",
    "status": "live", "home": {"id": "t-rma", "name": "Real Madrid"}, "away": {"id": "t-liv", "name": "Liverpool"},
-   "score": {"home": 1, "away": 1}, "minute": 63}
+   "score": {"home": 1, "away": 1}, "minute": 63},
+  {"id": "m3", "sport": "football", "league": {"id": "epl", "name": "Premier League"}, "kickoff_utc": "2026-12-06T15:00:00Z",
+   "status": "finished", "home": {"id": "t-liv", "name": "Liverpool"}, "away": {"id": "t-ars", "name": "Arsenal"},
+   "score": {"home": 2, "away": 1}, "round": 15},
+  {"id": "m0", "sport": "football", "league": {"id": "epl", "name": "Premier League"}, "kickoff_utc": "2026-05-24T15:00:00Z",
+   "status": "finished", "home": {"id": "t-liv", "name": "Liverpool"}, "away": {"id": "t-bur", "name": "Burnley"},
+   "score": {"home": 3, "away": 0}, "round": 38}
 ]}"#;
+
+const CHE_MATCHES: &str = r#"{"data": [
+  {"id": "m5", "sport": "football", "league": {"id": "epl", "name": "Premier League"}, "kickoff_utc": "2026-12-07T16:30:00Z",
+   "status": "finished", "home": {"id": "t-che", "name": "Chelsea FC"}, "away": {"id": "t-ars", "name": "Arsenal"},
+   "score": {"home": 0, "away": 0}, "round": 15},
+  {"id": "m6", "sport": "football", "league": {"id": "epl", "name": "Premier League"}, "kickoff_utc": "2026-12-27T15:00:00Z",
+   "status": "scheduled", "home": {"id": "t-bur", "name": "Burnley"}, "away": {"id": "t-che", "name": "Chelsea FC"}}
+]}"#;
+
+const M3_EVENTS: &str = r#"{"data": [
+  {"sequence_number": 1, "elapsed": 12, "team_id": "t-liv", "player_name": "Salah", "assist_name": "Szoboszlai",
+   "event_type": "Goal", "event_detail": "Normal Goal", "home_score": 1, "away_score": 0},
+  {"sequence_number": 2, "elapsed": 45, "elapsed_extra": 2, "team_id": "t-ars", "player_name": "Saka",
+   "event_type": "Goal", "event_detail": "Penalty", "home_score": 1, "away_score": 1},
+  {"sequence_number": 3, "elapsed": 81, "team_id": "t-liv", "player_name": "Gakpo",
+   "event_type": "Goal", "event_detail": "Normal Goal", "home_score": 2, "away_score": 1}
+]}"#;
+
+const M3_STATS: &str = r#"{"data": {"home": {"team_id": "t-liv", "ball_possession": 58, "total_shots": 16, "corner_kicks": 7},
+  "away": {"team_id": "t-ars", "ball_possession": 42, "total_shots": 9, "corner_kicks": 3}}}"#;
+
+const M3_MORE: &str = r#"{"data": {"id": "m3", "lineups": {
+  "home": {"formation": "4-3-3", "starting_xi": [{"player_name": "Alisson", "shirt_number": 1}, {"player_name": "Salah", "shirt_number": 11}],
+           "substitutes": [{"player_name": "Elliott", "shirt_number": 19}]},
+  "away": {"formation": "4-2-3-1", "starting_xi": [{"player_name": "Raya", "shirt_number": 22}]}},
+  "injuries": [{"team_id": "t-ars", "player_name": "Ødegaard", "reason": "Ankle"}]}}"#;
+
+const RACE_RESULTS: &str = r#"{"data": {"id": "s3", "sessions": [{"type": "race", "results": [
+  {"position": 1, "driver_name": "Max Verstappen", "team_name": "Red Bull", "laps_completed": 58},
+  {"position": 2, "driver_name": "Lando Norris", "team_name": "McLaren", "gap_to_leader_seconds": 3.1, "laps_completed": 58}
+]}]}}"#;
+
+const SESSION_RESULTS: &str = r#"{"data": {"sessions": [{"results": [
+  {"position": 1, "driver_name": "Charles Leclerc", "team_name": "Ferrari", "best_lap_seconds": 83.456},
+  {"position": 2, "driver_name": "Max Verstappen", "team_name": "Red Bull", "best_lap_seconds": 83.601}
+]}]}}"#;
 
 const F1: &str = r#"{"data": [
   {"id": "s1", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "practice", "name": "Practice 1", "kickoff_utc": "2026-12-04T09:30:00Z"},
@@ -100,10 +145,19 @@ fn fresh_with(prep: impl FnOnce(&Db)) -> T {
     prep(&db);
     let mut app = App::new(db, Vault::with_params(KdfParams::INSECURE_FOR_TESTS), LineNumbers::Relative).unwrap();
     let http = Recorded::new()
-        .route("/v1/leagues", 200, LEAGUES)
+        .route("/v1/leagues", 200, r#"{"data": []}"#)
         .route("/v1/teams/t-liv/matches", 200, LIV_MATCHES)
+        .route("/v1/teams/t-che/matches", 200, CHE_MATCHES)
         .route("/v1/teams/", 200, r#"{"data": []}"#)
+        .route("tournament=wc2026", 200, NATIONS)
         .route("/v1/teams?", 200, TEAMS)
+        // The free plan refuses the full event stream; goals are free.
+        .route("/v1/matches/m3/events?type=all", 403, r#"{"error": "plan"}"#)
+        .route("/v1/matches/m3/events", 200, M3_EVENTS)
+        .route("/v1/matches/m3/statistics", 200, M3_STATS)
+        .route("/v1/matches/m3?fields", 200, M3_MORE)
+        .route("/v1/matches/s3", 200, RACE_RESULTS)
+        .route("/v1/matches/s", 200, SESSION_RESULTS)
         .route("sport=formula1", 200, F1)
         .route("status=live", 200, LIV_MATCHES)
         .route("/v1/forecast", 200, &forecast())
@@ -198,38 +252,128 @@ fn api_keys_are_sent_but_never_stored_in_clear() {
 }
 
 #[test]
-fn follow_teams_sync_and_see_matches_and_f1() {
+fn built_in_teams_sync_and_see_matches_and_f1() {
     let mut t = fresh();
     set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
     set_key(&mut t, "BigBallsData F1", "bbs_f1_5678");
     go(&mut t, '0');
     sub(&mut t, "Following");
-    key(&mut t, KeyCode::Char('n'));
-    line(&mut t, "Favourite");
-    line(&mut t, "liverpool");
-    key(&mut t, KeyCode::Enter); // first hit
-    ok(&t);
-    assert_eq!(t.app.rows.len(), 1);
-    key(&mut t, KeyCode::Char('D'));
-    ok(&t);
-    let comps = t.app.rows.iter().filter(|r| r.cells[2].text == "competition").count();
-    assert!(comps >= 3, "EPL + UCL (England), UCL + La Liga (Europe): {comps}");
-    assert!(!t.app.rows.iter().any(|r| r.title.contains("Women")), "women's leagues aren't defaults");
+    // Built in, read-only: nothing to add or remove.
+    assert!(t.app.rows.len() > 50, "every built-in team is listed");
+    assert!(!t.app.hints().iter().any(|(k, _)| *k == "n" || *k == "x" || *k == "D"));
+    assert!(t.app.rows.iter().all(|r| r.cells[3].text != "found"), "not matched to the provider yet");
     key(&mut t, KeyCode::Char('r'));
     ok(&t);
+    let state = |t: &T, list: &str, name: &str| {
+        t.app.rows.iter().find(|r| r.cells[0].text == list && r.title == name).map(|r| r.cells[3].text.clone())
+    };
+    assert_eq!(state(&t, "Favourite", "Liverpool").as_deref(), Some("found"));
+    assert_eq!(state(&t, "England", "Chelsea FC").as_deref(), Some("found"), "\"FC\" doesn't matter");
+    assert_eq!(state(&t, "England", "Arsenal").as_deref(), Some("found"), "the men's team, not Arsenal Women");
+    assert_eq!(state(&t, "Spain", "Real Madrid").as_deref(), Some("found"));
+    assert_eq!(state(&t, "National", "USA").as_deref(), Some("found"), "USA is United States");
+    assert_eq!(state(&t, "National", "England").as_deref(), Some("not found yet"), "never the U21 side");
+    assert_eq!(state(&t, "England", "Brentford").as_deref(), Some("not found yet"));
+    assert!(t.app.messages.iter().any(|m| m.contains("not found at the provider") && m.contains("Brentford")));
+
     sub(&mut t, "Soccer");
-    assert_eq!(t.app.rows.len(), 2, "the scheduled EPL match and the live UCL match: {:?}", t.app.messages);
+    assert_eq!(t.app.view().title_extra().as_deref(), Some("all matches"));
+    let titles: Vec<&str> = t.app.rows.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Real Madrid 1 – 1 Liverpool",
+            "Liverpool – Chelsea FC",
+            "Chelsea FC 0 – 0 Arsenal",
+            "Liverpool 2 – 1 Arsenal",
+        ],
+        "this season: live and coming first, then finished, latest first; Burnley isn't listed and May is last season"
+    );
     let live = t.app.rows.iter().find(|r| r.status == "Live").expect("live match");
     assert_eq!(live.cells[0].text, "63'");
     assert_eq!(live.cells[2].text, "1 – 1");
+    key(&mut t, KeyCode::Char('v'));
+    assert_eq!(t.app.view().title_extra().as_deref(), Some("favourite"));
+    assert_eq!(t.app.rows.len(), 3);
+    key(&mut t, KeyCode::Char('v'));
+    assert_eq!(t.app.view().title_extra().as_deref(), Some("other matches"));
+    assert_eq!(t.app.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Chelsea FC 0 – 0 Arsenal"]);
+    assert!(t.app.rows[0].details.iter().all(|d| !matches!(d, Detail::Heading(h) if h == "Timeline")), "scores only");
+    key(&mut t, KeyCode::Char('v'));
+    assert_eq!(t.app.view().title_extra().as_deref(), Some("all matches"));
+
+    // The favourite's finished match: its details were fetched once and are read from the DB.
+    let seen = t.http.seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|(u, _)| u.contains("/v1/matches/m3/events?type=goals")), "goals only after the refusal");
+    assert!(!seen.iter().any(|(u, _)| u.contains("/v1/matches/m5")), "no details for other matches");
+    t.app.set_http(Arc::new(Recorded::new()));
+    key(&mut t, KeyCode::Char('r')); // offline now: the sync fails, the stored details stay
+    select(&mut t, "Liverpool 2 – 1 Arsenal");
+    key(&mut t, KeyCode::Enter);
+    let screen = render(&t, 160, 60);
+    for want in [
+        "12'  LIV  Goal  Salah (Szoboszlai)  1–0",
+        "45+2'  ARS  Penalty goal  Saka  1–1",
+        "81'  LIV  Goal  Gakpo  2–1",
+        "goals only",
+        "Possession",
+        "58%",
+        "LIV  4-3-3",
+        "1 Alisson, 11 Salah",
+        "Bench: 19 Elliott",
+        "ARS  Ødegaard  Ankle",
+    ] {
+        assert!(screen.contains(want), "details show {want}:\n{screen}");
+    }
+    key(&mut t, KeyCode::Esc);
+
+    go(&mut t, '0');
     sub(&mut t, "F1");
-    assert!(t.app.rows.is_empty(), "r on Following synced soccer only");
+    t.app.set_http(Arc::new(t.http.clone()));
     key(&mut t, KeyCode::Char('r'));
     ok(&t);
     assert_eq!(
         t.app.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
         ["Abu Dhabi Grand Prix", "Desert Night Grand Prix"]
     );
+    assert_eq!(t.app.rows[0].cells[3].text, "Max Verstappen", "the winner, from the stored classification");
+    let text = |r: &idazmahai_app::tui::screen::Item| {
+        r.details
+            .iter()
+            .map(|d| match d {
+                Detail::Spans(p) => p.iter().map(|x| x.0.as_str()).collect::<String>(),
+                Detail::Heading(h) | Detail::Text(h) => h.clone(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let abu = text(&t.app.rows[0]);
+    assert!(abu.contains("Race · final classification"), "{abu}");
+    assert!(abu.contains("Lando Norris") && abu.contains("+3.1s"), "{abu}");
+    assert!(abu.contains("Qualifying") && abu.contains("Charles Leclerc") && abu.contains("1:23.456"), "{abu}");
+    assert!(!abu.contains("finish order"), "the finish order is only polled right after the race");
+    let calls = t.http.seen.lock().unwrap().iter().filter(|(u, _)| u.contains("/v1/matches/s")).count();
+    key(&mut t, KeyCode::Char('r'));
+    let again = t.http.seen.lock().unwrap().iter().filter(|(u, _)| u.contains("/v1/matches/s")).count();
+    assert_eq!(calls, again, "results are fetched once, then read from the DB");
+    // A run that makes no call and finds the same as last time isn't written to the history.
+    let runs = |t: &T| -> i64 {
+        t.app
+            .db()
+            .read(async |c| {
+                Ok(sqlx::query_scalar(
+                    "SELECT count(*) FROM change_log WHERE record_type = 'FetchJob' AND after LIKE '%f1.results%'",
+                )
+                .fetch_one(c)
+                .await?)
+            })
+            .unwrap()
+    };
+    let before = runs(&t);
+    key(&mut t, KeyCode::Char('r'));
+    assert_eq!(runs(&t), before, "idle: nothing recorded");
+
     // The calendar: what's coming, by day, matches and sessions together; past sessions left out.
     sub(&mut t, "Calendar");
     let cal: Vec<(String, String, String)> = t
@@ -243,18 +387,13 @@ fn follow_teams_sync_and_see_matches_and_f1() {
         cal,
         [
             ("Today", "63'", "Real Madrid 1–1 Liverpool"),
-            ("Sat 19 Dec", "15:00", "Liverpool – Chelsea"),
+            ("Sat 19 Dec", "15:00", "Liverpool – Chelsea FC"),
             ("", "15:00", "Desert Night Grand Prix · Qualifying"),
             ("Sun 20 Dec", "15:00", "Desert Night Grand Prix · Race"),
         ]
     );
     assert_eq!(t.app.rows[1].cells[3].text, "Premier League · Matchday 17", "the round, when the provider gives it");
-    assert!(
-        t.app.rows[2]
-            .details
-            .iter()
-            .any(|d| matches!(d, idazmahai_app::tui::screen::Detail::Kv(k, v, _) if k == "Circuit" && !v.is_empty()))
-    );
+    assert!(t.app.rows[2].details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Circuit" && !v.is_empty())));
 }
 
 #[test]
@@ -404,7 +543,8 @@ fn soccer_and_f1_use_their_own_keys() {
     let key_of =
         |(_, h): &(String, Vec<(String, String)>)| h.iter().find(|(k, _)| k == "x-api-key").map(|(_, v)| v.clone());
     for call in seen.iter().filter(|(u, _)| u.contains("bigballsdata")) {
-        let want = if call.0.contains("sport=formula1") { "bbs_f1_5678" } else { "bbs_soccer_1234" };
+        let f1 = call.0.contains("sport=formula1") || call.0.contains("/v1/matches/s");
+        let want = if f1 { "bbs_f1_5678" } else { "bbs_soccer_1234" };
         assert_eq!(key_of(call).as_deref(), Some(want), "{}", call.0);
     }
     assert!(seen.iter().any(|(u, _)| u.contains("sport=formula1")));
@@ -412,29 +552,18 @@ fn soccer_and_f1_use_their_own_keys() {
     assert_eq!(t.app.rows.len(), 2);
 }
 
-/// `n` on Soccer starts adding a team (the Following flow); a search with no match says how
-/// many teams the provider has, and weather syncs twice in a row without spell clashes.
+/// Soccer has no add-team key (the teams are built in), and weather syncs twice in a row
+/// without spell clashes.
 #[test]
-fn add_teams_from_soccer_and_sync_weather_twice() {
+fn no_adding_teams_and_weather_syncs_twice() {
     let mut t = fresh();
-    set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
     go(&mut t, '0');
     sub(&mut t, "Soccer");
-    assert!(t.app.hints().iter().any(|(k, a)| *k == "n" && *a == "follow a team"));
-    assert!(!t.app.hints().iter().any(|(_, a)| *a == "new"), "no generic [n] new here");
+    assert!(t.app.hints().iter().any(|(k, a)| *k == "v" && a.contains("favourite")));
+    assert!(!t.app.hints().iter().any(|(k, _)| *k == "n"), "no [n] here");
     key(&mut t, KeyCode::Char('n'));
-    assert_eq!(t.app.view().name(), "Following");
-    assert!(t.app.prompt.is_some(), "asks which list");
-    line(&mut t, "Favourite");
-    line(&mut t, "zzz united");
-    let (msg, err, _) = t.app.toast.clone().unwrap();
-    assert!(err && msg.contains("among the provider's 3 teams"), "{msg}");
-    key(&mut t, KeyCode::Char('n'));
-    line(&mut t, "England");
-    line(&mut t, "chel");
-    key(&mut t, KeyCode::Enter);
-    ok(&t);
-    assert!(t.app.rows.iter().any(|r| r.title == "Chelsea"), "added to the England list");
+    assert_eq!(t.app.view().name(), "Soccer");
+    assert!(t.app.prompt.is_none());
     // Weather, synced twice.
     go(&mut t, 'a');
     sub(&mut t, "Places");
@@ -462,4 +591,31 @@ fn add_teams_from_soccer_and_sync_weather_twice() {
     assert!(t.app.show_messages);
     key(&mut t, KeyCode::Esc);
     assert!(!t.app.show_messages);
+}
+
+/// A live match that drops out of the provider's live list has ended: its final score is read
+/// once, and the details of a favourite match wait for the statistics (30 minutes).
+#[test]
+fn a_live_match_that_ends_gets_its_final_score() {
+    let mut t = fresh();
+    set_key(&mut t, "BigBallsData Soccer", "bbs_soccer_1234");
+    go(&mut t, '0');
+    sub(&mut t, "Soccer");
+    key(&mut t, KeyCode::Char('r'));
+    ok(&t);
+    assert!(t.app.rows.iter().any(|r| r.status == "Live"));
+    let ended = Recorded::new().route("status=live", 200, r#"{"data": []}"#).route(
+        "/v1/matches/m2",
+        200,
+        r#"{"data": {"id": "m2", "league": {"id": "ucl", "name": "UEFA Champions League"}, "kickoff_utc": "2026-12-14T08:00:00Z",
+            "status": "finished", "home": {"id": "t-rma", "name": "Real Madrid"}, "away": {"id": "t-liv", "name": "Liverpool"},
+            "score": {"home": 1, "away": 2}}}"#,
+    );
+    t.app.set_http(Arc::new(ended.clone()));
+    key(&mut t, KeyCode::Char('r'));
+    let m = t.app.rows.iter().find(|r| r.title.starts_with("Real Madrid")).unwrap();
+    assert_eq!((m.title.as_str(), m.status.as_str()), ("Real Madrid 1 – 2 Liverpool", "Full time"));
+    assert!(m.details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Details" && v.contains("30 minutes"))));
+    let seen = ended.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|(u, _)| u.contains("/v1/teams")), "team fixtures keep their own clock: {seen:?}");
 }

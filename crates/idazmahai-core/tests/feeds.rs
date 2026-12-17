@@ -1,4 +1,4 @@
-//! Feeds rules: F1-1, M1–M4, TL1–TL8, FE1–FE3, W1–W3.
+//! Feeds rules: F1-1, F1-2, M1–M4, TL1–TL8, MD1, FE1–FE3, W1–W3.
 
 use idazmahai_core::feeds::*;
 use idazmahai_core::integrations::SourceRef;
@@ -24,19 +24,8 @@ fn src(c: &FakeClock, ext: &str) -> SourceRef {
         fetched_at: c.now(),
     }
 }
-fn team(id: &str, kind: TeamKind) -> TeamCandidate {
-    TeamCandidate {
-        team: ExternalTeamRef { provider_id: s(id), name: s(id), kind },
-        country: s("X"),
-        api_call_id: Id(uuid::Uuid::nil()),
-    }
-}
-fn comp(id: &str, kind: CompetitionKind) -> CompetitionCandidate {
-    CompetitionCandidate {
-        competition: ExternalCompetitionRef { provider_id: s(id), name: s(id) },
-        kind,
-        api_call_id: Id(uuid::Uuid::nil()),
-    }
+fn team(id: &str, kind: TeamKind) -> ExternalTeamRef {
+    ExternalTeamRef { provider_id: s(id), name: s(id), kind }
 }
 fn view<'a>(
     competition: &'a str,
@@ -45,7 +34,7 @@ fn view<'a>(
     away: &'a str,
     is_final: bool,
 ) -> MatchView<'a> {
-    MatchView { competition, competition_kind: kind, home, away, is_final }
+    MatchView { competition_name: competition, competition_kind: kind, home, away, is_final }
 }
 
 #[test]
@@ -61,8 +50,18 @@ fn rule_f1_1_sessions_sorted_race_last() {
         circuit: s("Monte Carlo"),
         country: s("Monaco"),
         sessions: vec![
-            F1Session { kind: F1SessionKind::Qualifying, start: t0, end: Some(t0 + SignedDuration::from_hours(1)) },
-            F1Session { kind: F1SessionKind::Race, start: t0 + SignedDuration::from_hours(24), end: None },
+            F1Session {
+                provider_id: None,
+                kind: F1SessionKind::Qualifying,
+                start: t0,
+                end: Some(t0 + SignedDuration::from_hours(1)),
+            },
+            F1Session {
+                provider_id: None,
+                kind: F1SessionKind::Race,
+                start: t0 + SignedDuration::from_hours(24),
+                end: None,
+            },
         ],
         status: F1WeekendStatus::Scheduled,
     };
@@ -130,45 +129,33 @@ fn rule_m4_tracked_by_non_empty() {
     assert!(m.validate().unwrap_err().has_rule("M4"));
 }
 
-fn lists(c: &FakeClock) -> Vec<TrackingList> {
-    let fav =
-        TrackingList::new(c, TrackingListKind::Favourite).try_set_favourite(c, team("LIV", TeamKind::Club)).unwrap();
-    let eng = TrackingList::new(c, TrackingListKind::England)
-        .try_add_team(c, team("LIV", TeamKind::Club))
-        .unwrap()
-        .try_add_team(c, team("MCI", TeamKind::Club))
-        .unwrap()
-        .try_add_competition(c, comp("EPL", CompetitionKind::League), MatchRule::AnyListTeam)
-        .unwrap()
-        .try_add_competition(c, comp("UCL", CompetitionKind::Cup), MatchRule::AnyListTeam)
-        .unwrap()
-        .try_add_competition(c, comp("FAC", CompetitionKind::Cup), MatchRule::BothListTeams)
-        .unwrap();
-    let eur = TrackingList::new(c, TrackingListKind::Europe)
-        .try_add_team(c, team("FCB", TeamKind::Club))
-        .unwrap()
-        .try_add_team(c, team("RMA", TeamKind::Club))
-        .unwrap()
-        .try_add_team(c, team("BAY", TeamKind::Club))
-        .unwrap()
-        .try_add_competition(c, comp("UCL", CompetitionKind::Cup), MatchRule::AnyListTeam)
-        .unwrap()
-        .try_add_competition(c, comp("LALIGA", CompetitionKind::League), MatchRule::BothListTeams)
-        .unwrap()
-        .try_add_competition(c, comp("CDR", CompetitionKind::Cup), MatchRule::BothListTeams)
-        .unwrap();
-    vec![fav, eng, eur]
+fn list(c: &FakeClock, kind: TrackingListKind, ids: &[&str]) -> TrackingList {
+    let k = if kind == TrackingListKind::National { TeamKind::National } else { TeamKind::Club };
+    TrackingList::new(c, kind).try_set_teams(c, ids.iter().map(|i| team(i, k)).collect(), vec![]).unwrap()
 }
+fn lists(c: &FakeClock) -> Vec<TrackingList> {
+    use TrackingListKind::*;
+    vec![
+        list(c, Favourite, &["LIV"]),
+        list(c, England, &["MCI", "ARS"]),
+        list(c, Germany, &["BAY"]),
+        list(c, Spain, &["FCB", "RMA"]),
+        list(c, Italy, &[]),
+        list(c, France, &["PSG"]),
+        list(c, Europe, &[]),
+        list(c, National, &["ESP", "ARG", "SSD"]),
+    ]
+}
+const UCL: &str = "UEFA Champions League";
 
 #[test]
 fn rule_tl1_one_favourite_team() {
     let c = c();
-    let fav =
-        TrackingList::new(&c, TrackingListKind::Favourite).try_set_favourite(&c, team("LIV", TeamKind::Club)).unwrap();
-    assert!(fav.clone().try_add_team(&c, team("MCI", TeamKind::Club)).unwrap_err().has_rule("TL1"));
-    assert!(fav.clone().try_remove_team(&c, "LIV").unwrap_err().has_rule("TL1"));
-    let fav = fav.try_set_favourite(&c, team("MCI", TeamKind::Club)).unwrap();
-    assert_eq!(fav.teams.len(), 1);
+    let fav = TrackingList::new(&c, TrackingListKind::Favourite);
+    let two = vec![team("LIV", TeamKind::Club), team("MCI", TeamKind::Club)];
+    assert!(fav.clone().try_set_teams(&c, two, vec![]).unwrap_err().has_rule("TL1"));
+    assert_eq!(default_teams(TrackingListKind::Favourite).len(), 1);
+    assert_eq!(TrackingListKind::ALL.len(), 8);
 }
 
 #[test]
@@ -176,87 +163,185 @@ fn rule_tl2_friendlies_only_for_the_favourite() {
     let c = c();
     let l = lists(&c);
     assert_eq!(
-        tracked_by(&l, &view("FRIENDLY", CompetitionKind::Friendly, "LIV", "MCI", false)),
+        tracked_by(&l, &view("Friendly", CompetitionKind::Friendly, "LIV", "MCI", false)),
         [TrackingListKind::Favourite]
     );
-    assert!(tracked_by(&l, &view("FRIENDLY", CompetitionKind::Friendly, "MCI", "FCB", false)).is_empty());
-    let eng = l[1].clone();
-    assert!(
-        eng.try_add_competition(&c, comp("FRIENDLY", CompetitionKind::Friendly), MatchRule::AnyListTeam)
-            .unwrap_err()
-            .has_rule("TL2")
-    );
+    assert!(tracked_by(&l, &view("Friendly", CompetitionKind::Friendly, "MCI", "ARS", false)).is_empty());
+    assert!(tracked_by(&l, &view("Friendly", CompetitionKind::Friendly, "ESP", "ARG", false)).is_empty());
 }
 
 #[test]
 fn rule_tl3_club_and_national_lists() {
     let c = c();
     let nat = TrackingList::new(&c, TrackingListKind::National);
-    assert!(nat.clone().try_add_team(&c, team("LIV", TeamKind::Club)).unwrap_err().has_rule("TL3"));
-    assert!(nat.try_add_team(&c, team("ESP", TeamKind::National)).is_ok());
+    assert!(nat.clone().try_set_teams(&c, vec![team("LIV", TeamKind::Club)], vec![]).unwrap_err().has_rule("TL3"));
     let eng = TrackingList::new(&c, TrackingListKind::England);
-    assert!(eng.try_add_team(&c, team("ESP", TeamKind::National)).unwrap_err().has_rule("TL3"));
+    assert!(eng.try_set_teams(&c, vec![team("ESP", TeamKind::National)], vec![]).unwrap_err().has_rule("TL3"));
+    let eur = TrackingList::new(&c, TrackingListKind::Europe);
+    assert!(eur.try_set_teams(&c, vec![team("BAY", TeamKind::Club)], vec![]).unwrap_err().has_rule("TL3"));
 }
 
 #[test]
 fn rule_tl4_no_duplicates() {
     let c = c();
-    let eng = lists(&c)[1].clone();
-    assert!(eng.clone().try_add_team(&c, team("LIV", TeamKind::Club)).unwrap_err().has_rule("TL4"));
-    assert!(
-        eng.try_add_competition(&c, comp("EPL", CompetitionKind::League), MatchRule::BothListTeams)
-            .unwrap_err()
-            .has_rule("TL4")
-    );
+    let eng = TrackingList::new(&c, TrackingListKind::England);
+    let dup = vec![team("ARS", TeamKind::Club), team("ARS", TeamKind::Club)];
+    assert!(eng.try_set_teams(&c, dup, vec![]).unwrap_err().has_rule("TL4"));
 }
 
 #[test]
 fn rule_tl5_stored_once_shown_under_highest() {
     let c = c();
     let l = lists(&c);
-    let kinds = tracked_by(&l, &view("EPL", CompetitionKind::League, "LIV", "ARS", false));
+    let kinds = tracked_by(&l, &view("Premier League", CompetitionKind::League, "LIV", "ARS", false));
     assert_eq!(kinds, [TrackingListKind::Favourite, TrackingListKind::England]);
     let mut m = a_match(&c);
-    m.tracked_by = vec![TrackingListKind::Europe, TrackingListKind::England];
-    assert_eq!(m.shown_under(), Some(TrackingListKind::England));
+    m.tracked_by = vec![TrackingListKind::National, TrackingListKind::Spain];
+    assert_eq!(m.shown_under(), Some(TrackingListKind::Spain));
 }
 
 #[test]
-fn rule_tl6_ucl_on_both_lists() {
+fn rule_tl6_ucl_between_listed_clubs_is_europe() {
     let c = c();
     let l = lists(&c);
+    assert_eq!(tracked_by(&l, &view(UCL, CompetitionKind::Cup, "MCI", "BAY", false)), [TrackingListKind::Europe]);
+    assert_eq!(tracked_by(&l, &view(UCL, CompetitionKind::Cup, "PSG", "RMA", true)), [TrackingListKind::Europe]);
     assert_eq!(
-        tracked_by(&l, &view("UCL", CompetitionKind::Cup, "MCI", "BAY", false)),
-        [TrackingListKind::England, TrackingListKind::Europe]
+        tracked_by(&l, &view(UCL, CompetitionKind::Cup, "LIV", "FCB", false)),
+        [TrackingListKind::Favourite, TrackingListKind::Europe]
     );
-    assert_eq!(tracked_by(&l, &view("UCL", CompetitionKind::Cup, "PSV", "BAY", false)), [TrackingListKind::Europe]);
-    // Domestic matches between two Europe-list clubs, and cup finals
-    assert_eq!(
-        tracked_by(&l, &view("LALIGA", CompetitionKind::League, "FCB", "RMA", false)),
-        [TrackingListKind::Europe]
-    );
-    assert!(tracked_by(&l, &view("LALIGA", CompetitionKind::League, "FCB", "SEV", false)).is_empty());
-    assert_eq!(tracked_by(&l, &view("CDR", CompetitionKind::Cup, "SEV", "BET", true)), [TrackingListKind::Europe]);
-    assert!(tracked_by(&l, &view("FAC", CompetitionKind::Cup, "MCI", "BUR", false)).is_empty());
+    assert!(tracked_by(&l, &view(UCL, CompetitionKind::Cup, "PSV", "BAY", false)).is_empty());
+    assert!(tracked_by(&l, &view("UEFA Europa League", CompetitionKind::Cup, "MCI", "BAY", false)).is_empty());
+    assert!(!is_champions_league("UEFA Women's Champions League"));
 }
 
 #[test]
-fn rule_tl7_only_provider_candidates_become_teams() {
-    // A team can only be added from a TeamCandidate (a provider search result with its api call);
-    // there is no API taking free text. Removing and re-adding works.
+fn rule_tl7_default_teams_matched_by_name_and_alias() {
+    let find = |kind, name: &str| default_teams(kind).iter().map(|d| d.score(name)).max().unwrap_or(0);
+    use TrackingListKind::*;
+    assert_eq!(find(England, "Manchester United"), 2);
+    assert_eq!(find(England, "Man Utd"), 2);
+    assert_eq!(find(England, "Arsenal Football Club"), 1);
+    assert_eq!(find(Italy, "AC Milan"), 2);
+    assert_eq!(find(France, "PSG"), 2);
+    assert_eq!(find(Germany, "FC Bayern München"), 2);
+    assert_eq!(find(National, "USA"), 2);
+    assert_eq!(find(National, "Ivory Coast"), 2);
+    assert_eq!(find(National, "Türkiye"), 2);
+    assert_eq!(find(England, "Tottenham Hotspur FC"), 2);
+    assert_eq!(find(England, "Brentford B"), 1);
+    assert_eq!(find(England, "Burnley"), 0);
+    assert_eq!(team_code("Liverpool FC", None), "LIV");
+    assert_eq!(team_code("Burnley", Some("bur")), "BUR");
+    assert_eq!(team_code("West Ham United", None), "WHU");
+    assert_eq!(team_code("Inter Miami", None), "IMI", "a near name doesn't take a built-in code");
+    // what the provider doesn't know is kept as missing
     let c = c();
-    let eng = lists(&c)[1].clone().try_remove_team(&c, "MCI").unwrap();
-    assert_eq!(eng.teams.len(), 1);
-    assert!(eng.try_add_team(&c, team("MCI", TeamKind::Club)).is_ok());
+    let l = TrackingList::new(&c, National).try_set_teams(&c, vec![], vec![s("South Sudan")]).unwrap();
+    assert_eq!(l.missing, [s("South Sudan")]);
 }
 
 #[test]
-fn rule_tl8_competitions_verified_and_removable() {
+fn rule_tl8_both_teams_listed_in_the_right_competitions() {
     let c = c();
-    let eur = lists(&c)[2].clone().try_remove_competition(&c, "CDR").unwrap();
-    assert_eq!(eur.competitions.len(), 2);
-    let eur = eur.set_include_cup_finals(&c, false).unwrap();
-    assert!(!eur.tracks(&view("UCL", CompetitionKind::Cup, "PSV", "AJA", true)));
+    let l = lists(&c);
+    use TrackingListKind::*;
+    let league = |h, a| tracked_by(&l, &view("La Liga", CompetitionKind::League, h, a, false));
+    assert_eq!(league("FCB", "RMA"), [Spain]);
+    assert!(league("FCB", "SEV").is_empty());
+    assert_eq!(league("ARS", "LIV"), [Favourite, England]);
+    let cup = |h, a, f| tracked_by(&l, &view("FA Cup", CompetitionKind::Cup, h, a, f));
+    assert!(cup("MCI", "ARS", false).is_empty());
+    assert_eq!(cup("MCI", "ARS", true), [England]);
+    let intl = |h, a| tracked_by(&l, &view("World Cup", CompetitionKind::International, h, a, false));
+    assert_eq!(intl("ESP", "ARG"), [National]);
+    assert_eq!(intl("SSD", "ESP"), [National]);
+    assert!(intl("ESP", "ITA").is_empty());
+}
+
+#[test]
+fn rule_md1_details_fetched_after_full_time_until_complete() {
+    let c = c();
+    let end = c.now();
+    let at = |m: i64| end + SignedDuration::from_mins(m);
+    assert!(!MatchDetails::due(None, end, at(20)));
+    assert!(MatchDetails::due(None, end, at(31)));
+    let mut d = MatchDetails {
+        match_id: c.new_id(),
+        events: vec![],
+        full_events: false,
+        stats: vec![],
+        lineups: None,
+        injuries: vec![],
+        fetched_at: at(31),
+        attempts: 1,
+        complete: false,
+    };
+    assert!(!MatchDetails::due(Some(&d), end, at(90)));
+    assert!(MatchDetails::due(Some(&d), end, at(121)));
+    d.fetched_at = at(121);
+    assert!(!MatchDetails::due(Some(&d), end, at(300)));
+    assert!(MatchDetails::due(Some(&d), end, at(361)));
+    d.fetched_at = at(361);
+    assert!(!MatchDetails::due(Some(&d), end, at(3000)));
+    d.complete = true;
+    d.fetched_at = at(31);
+    assert!(!MatchDetails::due(Some(&d), end, at(361)));
+}
+
+#[test]
+fn rule_f1_2_results_schedule() {
+    let c = c();
+    let start = c.now();
+    let race = F1Session { provider_id: None, kind: F1SessionKind::Race, start, end: None };
+    let end = start + SignedDuration::from_hours(2);
+    let at = |m: i64| end + SignedDuration::from_mins(m);
+    let res = |kind, fetched_at| SessionResults {
+        weekend_id: Id(uuid::Uuid::nil()),
+        session: F1SessionKind::Race,
+        kind,
+        rows: vec![],
+        fetched_at,
+        attempts: 1,
+    };
+    assert!(results_due(&race, &[], at(0)).is_empty());
+    assert_eq!(results_due(&race, &[], at(1)), [ResultKind::FinishOrder]);
+    let fo = res(ResultKind::FinishOrder, at(1));
+    assert!(results_due(&race, std::slice::from_ref(&fo), at(1) + SignedDuration::from_secs(20)).is_empty());
+    assert_eq!(results_due(&race, std::slice::from_ref(&fo), at(2)), [ResultKind::FinishOrder]);
+    assert!(results_due(&race, std::slice::from_ref(&fo), at(11)).is_empty());
+    assert_eq!(results_due(&race, std::slice::from_ref(&fo), at(360)), [ResultKind::Classification]);
+    let cl = res(ResultKind::Classification, at(360));
+    assert!(results_due(&race, &[fo.clone(), cl], at(500)).is_empty());
+    assert_eq!(
+        results_due(&race, &[fo.clone(), res(ResultKind::Classification, at(361))], at(541)),
+        [ResultKind::Classification]
+    );
+    assert!(results_due(&race, &[fo, res(ResultKind::Classification, at(541))], at(5000)).is_empty());
+
+    let fp1 = F1Session {
+        provider_id: None,
+        kind: F1SessionKind::Practice1,
+        start,
+        end: Some(start + SignedDuration::from_hours(1)),
+    };
+    let e = start + SignedDuration::from_hours(1);
+    assert!(results_due(&fp1, &[], e + SignedDuration::from_mins(5)).is_empty());
+    assert_eq!(results_due(&fp1, &[], e + SignedDuration::from_mins(10)), [ResultKind::Session]);
+    let mut r = res(ResultKind::Session, e + SignedDuration::from_mins(10));
+    r.session = F1SessionKind::Practice1;
+    assert!(results_due(&fp1, std::slice::from_ref(&r), e + SignedDuration::from_mins(30)).is_empty());
+    assert_eq!(results_due(&fp1, std::slice::from_ref(&r), e + SignedDuration::from_mins(71)), [ResultKind::Session]);
+    r.rows.push(ResultRow {
+        position: Some(1),
+        driver: "A".into(),
+        team: None,
+        best_lap_seconds: None,
+        gap_seconds: None,
+        laps: None,
+        dnf: false,
+    });
+    assert!(results_due(&fp1, &[r], e + SignedDuration::from_mins(200)).is_empty());
 }
 
 #[test]

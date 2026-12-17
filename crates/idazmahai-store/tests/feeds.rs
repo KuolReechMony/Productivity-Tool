@@ -29,19 +29,11 @@ async fn provider(tx: &mut WriteTx<'_>) -> Integration {
 fn src(c: &dyn Clock, i: &Integration, ext: &str) -> SourceRef {
     SourceRef { integration_id: Ref::new(i.meta.id), external_id: s(ext), api_call_id: c.new_id(), fetched_at: c.now() }
 }
-fn cand(id: &str) -> TeamCandidate {
-    TeamCandidate {
-        team: ExternalTeamRef { provider_id: s(id), name: s(id), kind: TeamKind::Club },
-        country: s("X"),
-        api_call_id: Id(uuid::Uuid::nil()),
-    }
+fn club(id: &str) -> ExternalTeamRef {
+    ExternalTeamRef { provider_id: s(id), name: s(id), kind: TeamKind::Club }
 }
-fn ccand(id: &str, kind: CompetitionKind) -> CompetitionCandidate {
-    CompetitionCandidate {
-        competition: ExternalCompetitionRef { provider_id: s(id), name: s(id) },
-        kind,
-        api_call_id: Id(uuid::Uuid::nil()),
-    }
+fn list(c: &dyn Clock, kind: TrackingListKind, ids: &[&str]) -> TrackingList {
+    TrackingList::new(c, kind).try_set_teams(c, ids.iter().map(|i| club(i)).collect(), vec![]).unwrap()
 }
 
 #[tokio::test]
@@ -59,6 +51,7 @@ async fn rule_f1_1_season_round_unique_and_upsert_refreshes() {
         circuit: s("Monte Carlo"),
         country: s("Monaco"),
         sessions: vec![F1Session {
+            provider_id: Some(s("bb_session_1")),
             kind: F1SessionKind::Race,
             start: c.now() + SignedDuration::from_hours(48),
             end: None,
@@ -74,7 +67,7 @@ async fn rule_f1_1_season_round_unique_and_upsert_refreshes() {
     assert!(e.has_rule("F1-1"), "{e}");
 }
 
-/// Teams LIV, MCI, FCB, RMA, SEV; competitions EPL, LALIGA; lists Favourite (LIV), England, Europe.
+/// Teams LIV, MCI, FCB, RMA, SEV; competitions EPL, LALIGA; lists Favourite (LIV), England (MCI), Spain (FCB, RMA).
 async fn soccer(tx: &mut WriteTx<'_>, c: &dyn Clock) -> (Integration, Vec<Id>, Vec<Id>) {
     let i = provider(tx).await;
     let mut teams = vec![];
@@ -94,21 +87,9 @@ async fn soccer(tx: &mut WriteTx<'_>, c: &dyn Clock) -> (Integration, Vec<Id>, V
         let comp = Competition { id: c.new_id(), source: src(c, &i, x), name: s(x), country: None, kind: k };
         comps.push(upsert_competition(tx.conn(), &comp).await.unwrap());
     }
-    let fav = TrackingList::new(c, TrackingListKind::Favourite).try_set_favourite(c, cand("LIV")).unwrap();
-    let eng = TrackingList::new(c, TrackingListKind::England)
-        .try_add_team(c, cand("LIV"))
-        .unwrap()
-        .try_add_team(c, cand("MCI"))
-        .unwrap()
-        .try_add_competition(c, ccand("EPL", CompetitionKind::League), MatchRule::AnyListTeam)
-        .unwrap();
-    let eur = TrackingList::new(c, TrackingListKind::Europe)
-        .try_add_team(c, cand("FCB"))
-        .unwrap()
-        .try_add_team(c, cand("RMA"))
-        .unwrap()
-        .try_add_competition(c, ccand("LALIGA", CompetitionKind::League), MatchRule::BothListTeams)
-        .unwrap();
+    let fav = list(c, TrackingListKind::Favourite, &["LIV"]);
+    let eng = list(c, TrackingListKind::England, &["MCI"]);
+    let eur = list(c, TrackingListKind::Spain, &["FCB", "RMA"]);
     for l in [&fav, &eng, &eur] {
         tx.create_tracking_list(l).await.unwrap();
     }
@@ -176,20 +157,22 @@ async fn rule_m4_tl5_retracking_on_list_edit_drops_untracked() {
     let (i, teams, comps) = soccer(&mut tx, &*t.clock).await;
     let c = t.store.clock();
     let liv_mci = fixture(c, &i, "m1", comps[0], teams[0], teams[1], vec![TrackingListKind::England]);
-    let fcb_rma = fixture(c, &i, "m2", comps[1], teams[2], teams[3], vec![TrackingListKind::Europe]);
-    let fcb_sev = fixture(c, &i, "m3", comps[1], teams[2], teams[4], vec![TrackingListKind::Europe]);
+    let fcb_rma = fixture(c, &i, "m2", comps[1], teams[2], teams[3], vec![TrackingListKind::Spain]);
+    let fcb_sev = fixture(c, &i, "m3", comps[1], teams[2], teams[4], vec![TrackingListKind::Spain]);
     for m in [&liv_mci, &fcb_rma, &fcb_sev] {
         upsert_match(tx.conn(), m).await.unwrap();
     }
     let lists = tracking_lists(tx.conn()).await.unwrap();
-    assert_eq!(retrack_matches(tx.conn(), &lists).await.unwrap(), (2, 1)); // FCB–SEV: only one Europe club
+    assert_eq!(retrack_matches(tx.conn(), &lists).await.unwrap(), (2, 1)); // FCB–SEV: Sevilla isn't listed
     let stored = get_match(tx.conn(), liv_mci.id).await.unwrap().unwrap();
     assert_eq!(stored.tracked_by, [TrackingListKind::Favourite, TrackingListKind::England]);
     assert!(get_match(tx.conn(), fcb_sev.id).await.unwrap().is_none());
-    // removing RMA from Europe drops Barcelona–Real Madrid
-    let eur = lists.into_iter().find(|l| l.kind == TrackingListKind::Europe).unwrap();
-    let edited = eur.clone().try_remove_team(c, "RMA").unwrap();
-    assert_eq!(tx.save_tracking_list("remove_team", &eur, &edited).await.unwrap(), (1, 1));
+    // Real Madrid no longer found at the provider drops Barcelona–Real Madrid
+    let esp = lists.into_iter().find(|l| l.kind == TrackingListKind::Spain).unwrap();
+    let edited = esp.clone().try_set_teams(c, vec![club("FCB")], vec![s("Real Madrid")]).unwrap();
+    assert_eq!(tx.save_tracking_list("set_teams", &esp, &edited).await.unwrap(), (1, 1));
+    let back = tracking_lists(tx.conn()).await.unwrap();
+    assert_eq!(back.iter().find(|l| l.kind == TrackingListKind::Spain).unwrap().missing, [s("Real Madrid")]);
     // an empty tracked_by is rejected outright
     let mut none = fixture(c, &i, "m4", comps[0], teams[0], teams[1], vec![]);
     none.tracked_by.clear();
@@ -203,6 +186,98 @@ async fn rule_tl1_one_list_per_kind() {
     soccer(&mut tx, &*t.clock).await;
     let again = TrackingList::new(t.store.clock(), TrackingListKind::England);
     assert!(tx.create_tracking_list(&again).await.unwrap_err().has_rule("TL1"));
+}
+
+#[tokio::test]
+async fn rule_md1_details_stored_and_read_back() {
+    let t = store().await;
+    let mut tx = t.store.write().await.unwrap();
+    let (i, teams, comps) = soccer(&mut tx, &*t.clock).await;
+    let c = t.store.clock();
+    let m = fixture(c, &i, "m1", comps[0], teams[0], teams[1], vec![TrackingListKind::Favourite]);
+    upsert_match(tx.conn(), &m).await.unwrap();
+    let goal = MatchEvent {
+        minute: Some(45),
+        added: Some(2),
+        side: Some(Side::Home),
+        kind: EventKind::Goal,
+        player: Some("Salah".into()),
+        related: Some("Szoboszlai".into()),
+        detail: None,
+        score: Some((1, 0)),
+    };
+    let mut d = MatchDetails {
+        match_id: m.id,
+        events: vec![goal],
+        full_events: false,
+        stats: vec![TeamStat { name: "Possession".into(), home: "54%".into(), away: "46%".into() }],
+        lineups: None,
+        injuries: vec![Injury { side: Some(Side::Away), player: "Rodri".into(), reason: Some("Knee".into()) }],
+        fetched_at: c.now(),
+        attempts: 1,
+        complete: false,
+    };
+    put_match_details(tx.conn(), &d).await.unwrap();
+    assert_eq!(match_details(tx.conn(), m.id).await.unwrap().unwrap(), d);
+    d.attempts = 2;
+    d.complete = true;
+    put_match_details(tx.conn(), &d).await.unwrap();
+    assert_eq!(match_details(tx.conn(), m.id).await.unwrap().unwrap(), d);
+}
+
+#[tokio::test]
+async fn rule_f1_2_results_stored_per_session_and_kind() {
+    let t = store().await;
+    let mut tx = t.store.write().await.unwrap();
+    let i = provider(&mut tx).await;
+    let c = t.store.clock();
+    let w = F1Weekend {
+        id: c.new_id(),
+        source: src(c, &i, "2027-6"),
+        season: 2027,
+        round: 6,
+        name: s("Monaco Grand Prix"),
+        circuit: s("Monte Carlo"),
+        country: s("Monaco"),
+        sessions: vec![F1Session {
+            provider_id: Some(s("bb_session_9")),
+            kind: F1SessionKind::Race,
+            start: c.now(),
+            end: None,
+        }],
+        status: F1WeekendStatus::Scheduled,
+    };
+    let id = upsert_f1_weekend(tx.conn(), &w).await.unwrap();
+    assert_eq!(get_f1_weekend(tx.conn(), id).await.unwrap().unwrap().sessions[0].provider_id, Some(s("bb_session_9")));
+    let row = ResultRow {
+        position: Some(1),
+        driver: "Max Verstappen".into(),
+        team: Some("Red Bull".into()),
+        best_lap_seconds: None,
+        gap_seconds: None,
+        laps: Some(78),
+        dnf: false,
+    };
+    let mut r = SessionResults {
+        weekend_id: id,
+        session: F1SessionKind::Race,
+        kind: ResultKind::FinishOrder,
+        rows: vec![row],
+        fetched_at: c.now(),
+        attempts: 1,
+    };
+    put_session_results(tx.conn(), &r).await.unwrap();
+    r.attempts = 2;
+    put_session_results(tx.conn(), &r).await.unwrap();
+    let mut cl = r.clone();
+    cl.kind = ResultKind::Classification;
+    put_session_results(tx.conn(), &cl).await.unwrap();
+    let all = session_results(tx.conn(), id).await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.contains(&r) && all.contains(&cl));
+    // re-syncing the weekend keeps its results
+    upsert_f1_weekend(tx.conn(), &w).await.unwrap();
+    assert_eq!(session_results(tx.conn(), id).await.unwrap().len(), 2);
 }
 
 #[tokio::test]

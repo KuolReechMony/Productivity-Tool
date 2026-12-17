@@ -72,12 +72,14 @@ pub async fn upsert_f1_weekend(conn: &mut SqliteConnection, w: &F1Weekend) -> St
     sqlx::query!("DELETE FROM f1_sessions WHERE weekend_id = ?", id).execute(&mut *conn).await?;
     for x in &w.sessions {
         let (kind, start, end) = (x.kind.as_str(), to_micros(x.start), x.end.map(to_micros));
+        let pid = x.provider_id.as_ref().map(|p| p.as_str());
         sqlx::query!(
-            r#"INSERT INTO f1_sessions (weekend_id, kind, start, "end") VALUES (?, ?, ?, ?)"#,
+            r#"INSERT INTO f1_sessions (weekend_id, kind, start, "end", provider_id) VALUES (?, ?, ?, ?, ?)"#,
             id,
             kind,
             start,
-            end
+            end,
+            pid
         )
         .execute(&mut *conn)
         .await?;
@@ -98,19 +100,22 @@ pub async fn get_f1_weekend(conn: &mut SqliteConnection, id: Id) -> StoreResult<
     else {
         return Ok(None);
     };
-    let sessions =
-        sqlx::query!(r#"SELECT kind, start, "end" as end_ FROM f1_sessions WHERE weekend_id = ? ORDER BY start"#, id.0)
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|x| {
-                Ok(F1Session {
-                    kind: parse(T, F1SessionKind::parse(&x.kind))?,
-                    start: from_micros(x.start),
-                    end: x.end_.map(from_micros),
-                })
-            })
-            .collect::<StoreResult<Vec<_>>>()?;
+    let sessions = sqlx::query!(
+        r#"SELECT kind, start, "end" as end_, provider_id FROM f1_sessions WHERE weekend_id = ? ORDER BY start"#,
+        id.0
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|x| {
+        Ok(F1Session {
+            provider_id: x.provider_id.map(|p| nes(T, p)).transpose()?,
+            kind: parse(T, F1SessionKind::parse(&x.kind))?,
+            start: from_micros(x.start),
+            end: x.end_.map(from_micros),
+        })
+    })
+    .collect::<StoreResult<Vec<_>>>()?;
     Ok(Some(F1Weekend {
         id: Id(r.id),
         source: source(T, r.si, r.source_external_id, r.sc, r.source_fetched_at)?,
@@ -288,7 +293,7 @@ pub async fn get_match(conn: &mut SqliteConnection, id: Id) -> StoreResult<Optio
 /// tracks any more are dropped. Returns (kept, dropped).
 pub async fn retrack_matches(conn: &mut SqliteConnection, lists: &[TrackingList]) -> StoreResult<(usize, usize)> {
     let rows = sqlx::query!(
-        r#"SELECT m.id as "id: uuid::Uuid", c.source_external_id as comp, c.kind as comp_kind, h.source_external_id as home,
+        r#"SELECT m.id as "id: uuid::Uuid", c.name as comp, c.kind as comp_kind, h.source_external_id as home,
              a.source_external_id as away, m.is_final as "is_final: bool"
            FROM soccer_matches m JOIN soccer_competitions c ON c.id = m.competition_id
            JOIN soccer_teams h ON h.id = m.home_team_id JOIN soccer_teams a ON a.id = m.away_team_id"#
@@ -299,7 +304,7 @@ pub async fn retrack_matches(conn: &mut SqliteConnection, lists: &[TrackingList]
     for r in rows {
         let kind = parse("soccer_competitions", CompetitionKind::parse(&r.comp_kind))?;
         let v = MatchView {
-            competition: &r.comp,
+            competition_name: &r.comp,
             competition_kind: kind,
             home: &r.home,
             away: &r.away,
@@ -315,6 +320,119 @@ pub async fn retrack_matches(conn: &mut SqliteConnection, lists: &[TrackingList]
         }
     }
     Ok((kept, dropped))
+}
+
+// ───────────── fetched: match details, F1 results ─────────────
+
+fn to_json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("json")
+}
+fn from_json<T: serde::de::DeserializeOwned>(t: &'static str, s: &str) -> StoreResult<T> {
+    serde_json::from_str(s).map_err(|e| StoreError::Corrupt { table: t, message: e.to_string() })
+}
+
+/// **MD1**: stores (or replaces) the details of a match.
+pub async fn put_match_details(conn: &mut SqliteConnection, d: &MatchDetails) -> StoreResult<()> {
+    let (events, stats, injuries) = (to_json(&d.events), to_json(&d.stats), to_json(&d.injuries));
+    let lineups = d.lineups.as_ref().map(to_json);
+    let (at, attempts) = (to_micros(d.fetched_at), i64::from(d.attempts));
+    sqlx::query!(
+        r#"INSERT INTO soccer_match_details (match_id, events, full_events, stats, lineups, injuries, fetched_at, attempts, complete)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (match_id) DO UPDATE SET events = excluded.events, full_events = excluded.full_events, stats = excluded.stats,
+             lineups = excluded.lineups, injuries = excluded.injuries, fetched_at = excluded.fetched_at,
+             attempts = excluded.attempts, complete = excluded.complete"#,
+        d.match_id.0, events, d.full_events, stats, lineups, injuries, at, attempts, d.complete
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// **MD1**: the stored details of a match.
+pub async fn match_details(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<MatchDetails>> {
+    const T: &str = "soccer_match_details";
+    let Some(r) = sqlx::query!(
+        r#"SELECT events, full_events as "full: bool", stats, lineups, injuries, fetched_at, attempts, complete as "complete: bool"
+           FROM soccer_match_details WHERE match_id = ?"#,
+        id.0
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(MatchDetails {
+        match_id: id,
+        events: from_json(T, &r.events)?,
+        full_events: r.full,
+        stats: from_json(T, &r.stats)?,
+        lineups: r.lineups.as_deref().map(|l| from_json(T, l)).transpose()?,
+        injuries: from_json(T, &r.injuries)?,
+        fetched_at: from_micros(r.fetched_at),
+        attempts: u8::try_from(r.attempts).unwrap_or(u8::MAX),
+        complete: r.complete,
+    }))
+}
+
+/// **F1-2**: stores (or replaces) results of a session.
+pub async fn put_session_results(conn: &mut SqliteConnection, r: &SessionResults) -> StoreResult<()> {
+    let (session, kind, rows) = (r.session.as_str(), r.kind.as_str(), to_json(&r.rows));
+    let (at, attempts) = (to_micros(r.fetched_at), i64::from(r.attempts));
+    sqlx::query!(
+        r#"INSERT INTO f1_session_results (weekend_id, session, kind, rows, fetched_at, attempts) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (weekend_id, session, kind) DO UPDATE SET rows = excluded.rows, fetched_at = excluded.fetched_at,
+             attempts = excluded.attempts"#,
+        r.weekend_id.0,
+        session,
+        kind,
+        rows,
+        at,
+        attempts
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// **F1-2**: every stored result of a weekend.
+pub async fn session_results(conn: &mut SqliteConnection, weekend: Id) -> StoreResult<Vec<SessionResults>> {
+    const T: &str = "f1_session_results";
+    let rows = sqlx::query!(
+        "SELECT session, kind, rows, fetched_at, attempts FROM f1_session_results WHERE weekend_id = ?",
+        weekend.0
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(SessionResults {
+                weekend_id: weekend,
+                session: parse(T, F1SessionKind::parse(&r.session))?,
+                kind: parse(T, ResultKind::parse(&r.kind))?,
+                rows: from_json(T, &r.rows)?,
+                fetched_at: from_micros(r.fetched_at),
+                attempts: u8::try_from(r.attempts).unwrap_or(u8::MAX),
+            })
+        })
+        .collect()
+}
+
+/// A fact a feed job remembers between runs.
+pub async fn feed_state(conn: &mut SqliteConnection, key: &str) -> StoreResult<Option<String>> {
+    Ok(sqlx::query_scalar!("SELECT value FROM feed_state WHERE key = ?", key).fetch_optional(&mut *conn).await?)
+}
+
+/// Sets a fact a feed job remembers between runs.
+pub async fn set_feed_state(conn: &mut SqliteConnection, key: &str, value: &str) -> StoreResult<()> {
+    sqlx::query!(
+        "INSERT INTO feed_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        key,
+        value
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 // ───────────── fetched: films ─────────────
@@ -353,8 +471,13 @@ impl Repo for TrackingList {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let kind = v.kind.as_str();
         sqlx::query!(
-            "INSERT INTO tracking_lists (id, created_at, updated_at, archived_at, trashed_at, kind, include_cup_finals) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            id, c, u, a, t, kind, v.include_cup_finals
+            "INSERT INTO tracking_lists (id, created_at, updated_at, archived_at, trashed_at, kind) VALUES (?, ?, ?, ?, ?, ?)",
+            id,
+            c,
+            u,
+            a,
+            t,
+            kind
         )
         .execute(tx.conn())
         .await?;
@@ -363,8 +486,11 @@ impl Repo for TrackingList {
     async fn update(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, _, u, a, t) = meta_cols(&v.meta);
         sqlx::query!(
-            "UPDATE tracking_lists SET updated_at = ?, archived_at = ?, trashed_at = ?, include_cup_finals = ? WHERE id = ?",
-            u, a, t, v.include_cup_finals, id
+            "UPDATE tracking_lists SET updated_at = ?, archived_at = ?, trashed_at = ? WHERE id = ?",
+            u,
+            a,
+            t,
+            id
         )
         .execute(tx.conn())
         .await?;
@@ -373,8 +499,7 @@ impl Repo for TrackingList {
     async fn get(conn: &mut SqliteConnection, id: Id) -> StoreResult<Option<Self>> {
         const T: &str = "tracking_lists";
         let Some(r) = sqlx::query!(
-            r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, kind, include_cup_finals as "cf: bool"
-               FROM tracking_lists WHERE id = ?"#,
+            r#"SELECT id as "id: uuid::Uuid", created_at, updated_at, archived_at, trashed_at, kind FROM tracking_lists WHERE id = ?"#,
             id.0
         )
         .fetch_optional(&mut *conn)
@@ -397,26 +522,18 @@ impl Repo for TrackingList {
             })
         })
         .collect::<StoreResult<Vec<_>>>()?;
-        let competitions = sqlx::query!(
-            "SELECT provider_competition_id, name, rule FROM tracking_list_competitions WHERE list_id = ? ORDER BY position",
-            id.0
-        )
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .map(|x| {
-            Ok(ScopedCompetition {
-                competition: ExternalCompetitionRef { provider_id: nes(T, x.provider_competition_id)?, name: nes(T, x.name)? },
-                rule: parse(T, MatchRule::parse(&x.rule))?,
-            })
-        })
-        .collect::<StoreResult<Vec<_>>>()?;
+        let missing =
+            sqlx::query_scalar!("SELECT name FROM tracking_list_missing WHERE list_id = ? ORDER BY position", id.0)
+                .fetch_all(&mut *conn)
+                .await?
+                .into_iter()
+                .map(|n| nes(T, n))
+                .collect::<StoreResult<Vec<_>>>()?;
         Ok(Some(TrackingList {
             meta: meta(r.id, r.created_at, r.updated_at, r.archived_at, r.trashed_at),
             kind: parse(T, TrackingListKind::parse(&r.kind))?,
             teams,
-            competitions,
-            include_cup_finals: r.cf,
+            missing,
         }))
     }
 }
@@ -424,7 +541,7 @@ impl Repo for TrackingList {
 async fn write_list_children(conn: &mut SqliteConnection, v: &TrackingList) -> StoreResult<()> {
     let id = v.meta.id.0;
     sqlx::query!("DELETE FROM tracking_list_teams WHERE list_id = ?", id).execute(&mut *conn).await?;
-    sqlx::query!("DELETE FROM tracking_list_competitions WHERE list_id = ?", id).execute(&mut *conn).await?;
+    sqlx::query!("DELETE FROM tracking_list_missing WHERE list_id = ?", id).execute(&mut *conn).await?;
     for (i, t) in v.teams.iter().enumerate() {
         let (pos, pid, name, kind) = (i as i64, t.provider_id.as_str(), t.name.as_str(), t.kind.as_str());
         sqlx::query!(
@@ -438,15 +555,11 @@ async fn write_list_children(conn: &mut SqliteConnection, v: &TrackingList) -> S
         .execute(&mut *conn)
         .await?;
     }
-    for (i, c) in v.competitions.iter().enumerate() {
-        let (pos, pid, name, rule) =
-            (i as i64, c.competition.provider_id.as_str(), c.competition.name.as_str(), c.rule.as_str());
-        sqlx::query!(
-            "INSERT INTO tracking_list_competitions (list_id, position, provider_competition_id, name, rule) VALUES (?, ?, ?, ?, ?)",
-            id, pos, pid, name, rule
-        )
-        .execute(&mut *conn)
-        .await?;
+    for (i, n) in v.missing.iter().enumerate() {
+        let (pos, name) = (i as i64, n.as_str());
+        sqlx::query!("INSERT INTO tracking_list_missing (list_id, position, name) VALUES (?, ?, ?)", id, pos, name)
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }
