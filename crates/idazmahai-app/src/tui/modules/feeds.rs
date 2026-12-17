@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use idazmahai_core::feeds::{
     AnyFilmEntry, F1WeekendStatus, FilmEntry, FilmEntryData, FilmEntryStatus, Match, MatchStatus, Watched,
 };
-use idazmahai_core::time::{Clock, Date};
+use idazmahai_core::time::{Clock, Date, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainError, DomainResult, Id};
 use idazmahai_store::StoreResult;
@@ -26,6 +26,7 @@ use crate::tui::screen::*;
 enum Which {
     Soccer,
     F1,
+    Calendar,
     Watchlist,
     Watched,
 }
@@ -46,10 +47,140 @@ pub fn views() -> Vec<Box<dyn View>> {
         v(Which::Soccer),
         Box::new(super::following::Following::default()),
         v(Which::F1),
+        v(Which::Calendar),
         v(Which::Watchlist),
         v(Which::Watched),
         Box::new(super::weather::Weather::default()),
     ]
+}
+
+/// One entry of the calendar: when, the row, and its day.
+struct Entry {
+    at: Timestamp,
+    item: Item,
+}
+
+/// Feeds → Calendar: every upcoming tracked match and F1 session, by day (the day is written on
+/// each day's first row). Details are only what the provider has confirmed: kickoff or session
+/// time, competition and round, venue or circuit, and the status (postponed, cancelled).
+fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
+    let c = cx.clock;
+    let now = c.now();
+    let from = now.as_microsecond() - 3 * 3600 * 1_000_000;
+    let (ms, teams, comps, ws) = cx.db.read(async |conn| {
+        let mut ms = vec![];
+        for id in match_ids(conn, from).await? {
+            ms.extend(idazmahai_store::feeds::get_match(conn, id).await?);
+        }
+        let mut ws = vec![];
+        for id in f1_weekend_ids(conn).await? {
+            ws.extend(idazmahai_store::feeds::get_f1_weekend(conn, id).await?);
+        }
+        Ok((ms, team_names(conn).await?, competition_names(conn).await?, ws))
+    })?;
+    let (teams, comps): (HashMap<_, _>, HashMap<_, _>) = (teams.into_iter().collect(), comps.into_iter().collect());
+    let hm = |t: Timestamp| {
+        let z = t.to_zoned(c.tz());
+        format!("{:02}:{:02}", z.hour(), z.minute())
+    };
+    let mut entries = vec![];
+    for m in ms.iter().filter(|m| m.shown_under().is_some()) {
+        if matches!(m.status, MatchStatus::FullTime | MatchStatus::Abandoned) {
+            continue;
+        }
+        let base = match_item(m, &teams, &comps, c);
+        let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(|| "?".into());
+        let what = match m.score.filter(|_| matches!(m.status, MatchStatus::Live | MatchStatus::HalfTime)) {
+            Some(s) => format!("{} {}–{} {}", name(&m.home_team_id), s.home, s.away, name(&m.away_team_id)),
+            None => format!("{} – {}", name(&m.home_team_id), name(&m.away_team_id)),
+        };
+        let time = match m.status {
+            MatchStatus::Live => m.minute.map(|x| format!("{x}'")).unwrap_or_else(|| "LIVE".into()),
+            MatchStatus::HalfTime => "HT".into(),
+            MatchStatus::Postponed => "PP".into(),
+            MatchStatus::Cancelled => "CANC".into(),
+            _ => hm(m.kickoff),
+        };
+        let comp = comps.get(&m.competition_id).cloned().unwrap_or_default();
+        let comp = format!("{comp}{}", m.stage.as_ref().map(|s| format!(" · {}", s.as_str())).unwrap_or_default());
+        let dim = matches!(m.status, MatchStatus::Postponed | MatchStatus::Cancelled);
+        entries.push(Entry {
+            at: m.kickoff,
+            item: Item {
+                cells: vec![
+                    Cell::text(""),
+                    Cell::text(time).tone(base.glyph.1),
+                    Cell::text(what).tone(if dim { Tone::Dim } else { Tone::Fg }),
+                    Cell::text(comp).dim(),
+                    Cell::text(m.venue.as_ref().map(|v| v.as_str().to_string()).unwrap_or_default()).dim(),
+                ],
+                status: "Soccer".into(),
+                ..base
+            },
+        });
+    }
+    for w in ws.iter().filter(|w| w.status != F1WeekendStatus::Cancelled) {
+        for (i, s) in w.sessions.iter().enumerate() {
+            if s.end.unwrap_or(s.start).as_second() + 3600 < now.as_second() {
+                continue;
+            }
+            let kind = split_camel(&format!("{:?}", s.kind));
+            let mut d = vec![Detail::Heading(format!("{} · {kind}", w.name.as_str())), Detail::Gap];
+            d.push(kv("Starts", ts(c, s.start)));
+            if let Some(e) = s.end {
+                d.push(kv("Ends", ts(c, e)));
+            }
+            d.push(kv("Round", format!("{} of the {} season", w.round, w.season)));
+            d.push(kv("Circuit", format!("{}, {}", w.circuit.as_str(), w.country.as_str())));
+            d.push(kv("Last sync", ts(c, w.source.fetched_at)));
+            let race = s.kind == idazmahai_core::feeds::F1SessionKind::Race;
+            entries.push(Entry {
+                at: s.start,
+                item: Item {
+                    id: Id(uuid::Uuid::from_u128(w.id.0.as_u128() ^ (i as u128 + 1))),
+                    record: "",
+                    glyph: ("◆", if race { Tone::Accent } else { Tone::Fg }),
+                    cells: vec![
+                        Cell::text(""),
+                        Cell::text(hm(s.start)),
+                        Cell::text(format!("{} · {kind}", w.name.as_str())).tone(if race {
+                            Tone::Accent
+                        } else {
+                            Tone::Fg
+                        }),
+                        Cell::text(format!("F1 round {}", w.round)).dim(),
+                        Cell::text(w.circuit.as_str()).dim(),
+                    ],
+                    status: "F1".into(),
+                    title: format!("{} · {kind}", w.name.as_str()),
+                    details: d,
+                    archived: false,
+                },
+            });
+        }
+    }
+    entries.sort_by_key(|e| e.at);
+    let mut last_day = None;
+    Ok(entries
+        .into_iter()
+        .map(|mut e| {
+            let day = e.at.to_zoned(c.tz()).date();
+            if last_day != Some(day) {
+                let today = c.today();
+                let label = match (day - today).get_days() {
+                    0 => "Today".to_string(),
+                    1 => "Tomorrow".to_string(),
+                    _ => day.strftime("%a %-d %b").to_string(),
+                };
+                e.item.cells[0] = Cell::keyed(label, Key::Num(e.at.as_second() as f64)).tone(Tone::Accent);
+                last_day = Some(day);
+            } else {
+                e.item.cells[0] = Cell::keyed("", Key::Num(e.at.as_second() as f64));
+            }
+            e
+        })
+        .map(|e| e.item)
+        .collect())
 }
 
 /// A cached film: IMDb id, title, year, runtime in minutes.
@@ -177,6 +308,7 @@ impl View for Feeds {
         match self.which {
             Which::Soccer => "Soccer",
             Which::F1 => "F1",
+            Which::Calendar => "Calendar",
             Which::Watchlist => "Watchlist",
             Which::Watched => "Watched",
         }
@@ -196,6 +328,13 @@ impl View for Feeds {
                 col("GRAND PRIX", W::Flex(14), 0),
                 col("RACE", W::Fixed(16), 0),
                 col("CIRCUIT", W::Fixed(18), 80),
+            ],
+            Which::Calendar => vec![
+                col("DAY", W::Fixed(10), 0),
+                col("TIME", W::Fixed(5), 0),
+                col("WHAT", W::Flex(18), 0),
+                col("COMPETITION", W::Flex(14), 70),
+                col("WHERE", W::Flex(12), 110),
             ],
             Which::Watchlist | Which::Watched => vec![
                 col("TITLE", W::Flex(16), 0),
@@ -294,6 +433,7 @@ impl View for Feeds {
                     })
                     .collect())
             }
+            Which::Calendar => calendar(cx),
             Which::Watchlist | Which::Watched => {
                 let n = Names::load(cx)?;
                 let titles: HashMap<String, _> =
@@ -316,6 +456,7 @@ impl View for Feeds {
             Which::Watched => {
                 vec![("n", "add film"), ("l", "watched again"), ("-", "remove last viewing"), ("r", "sync")]
             }
+            Which::Calendar => vec![("f", "soccer or F1 only"), ("r", "sync")],
             _ => vec![("r", "sync")],
         }
     }
@@ -324,6 +465,9 @@ impl View for Feeds {
             Which::Watchlist => "watchlist empty: [n] add a film by title (OMDb key) or IMDb id",
             Which::Watched => "nothing watched yet: [l] on a watchlist film, or [n]",
             Which::F1 => "no F1 calendar yet: set the BigBallsData F1 key in Me → Integrations, then [r] sync",
+            Which::Calendar => {
+                "nothing coming up: follow teams in Following (Soccer key) or set the F1 key, then [r] sync"
+            }
             _ => NO_PROVIDER,
         }
     }
@@ -348,6 +492,8 @@ impl View for Feeds {
                 let src = match self.which {
                     Which::Soccer => Source::Soccer,
                     Which::F1 => Source::F1,
+                    // The calendar shows both sports, so it refreshes both.
+                    Which::Calendar => return Act::App(AppCmd::Sync(None)),
                     Which::Watchlist | Which::Watched => Source::Films,
                 };
                 return Act::App(AppCmd::Sync(Some(src)));

@@ -41,7 +41,9 @@ const LIV_MATCHES: &str = r#"{"data": [
 const F1: &str = r#"{"data": [
   {"id": "s1", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "practice", "name": "Practice 1", "kickoff_utc": "2026-12-04T09:30:00Z"},
   {"id": "s2", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "qualifying", "kickoff_utc": "2026-12-05T14:00:00Z"},
-  {"id": "s3", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "race", "kickoff_utc": "2026-12-06T13:00:00Z", "round": 24}
+  {"id": "s3", "sport": "formula1", "league": "Abu Dhabi Grand Prix", "session_type": "race", "kickoff_utc": "2026-12-06T13:00:00Z", "round": 24},
+  {"id": "s4", "sport": "formula1", "league": "Desert Night Grand Prix", "session_type": "qualifying", "kickoff_utc": "2026-12-19T15:00:00Z", "round": 25},
+  {"id": "s5", "sport": "formula1", "league": "Desert Night Grand Prix", "session_type": "race", "kickoff_utc": "2026-12-20T15:00:00Z", "round": 25}
 ]}"#;
 
 /// Two whole days from midnight UTC on 2026-12-14 (the clock is at 10:00): today has rain
@@ -224,8 +226,35 @@ fn follow_teams_sync_and_see_matches_and_f1() {
     assert!(t.app.rows.is_empty(), "r on Following synced soccer only");
     key(&mut t, KeyCode::Char('r'));
     ok(&t);
-    assert_eq!(t.app.rows.len(), 1);
-    assert_eq!(t.app.rows[0].title, "Abu Dhabi Grand Prix");
+    assert_eq!(
+        t.app.rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+        ["Abu Dhabi Grand Prix", "Desert Night Grand Prix"]
+    );
+    // The calendar: what's coming, by day, matches and sessions together; past sessions left out.
+    sub(&mut t, "Calendar");
+    let cal: Vec<(String, String, String)> = t
+        .app
+        .rows
+        .iter()
+        .map(|r| (r.cells[0].text.clone(), r.cells[1].text.clone(), r.cells[2].text.clone()))
+        .collect();
+    let cal: Vec<(&str, &str, &str)> = cal.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
+    assert_eq!(
+        cal,
+        [
+            ("Today", "63'", "Real Madrid 1–1 Liverpool"),
+            ("Sat 19 Dec", "15:00", "Liverpool – Chelsea"),
+            ("", "15:00", "Desert Night Grand Prix · Qualifying"),
+            ("Sun 20 Dec", "15:00", "Desert Night Grand Prix · Race"),
+        ]
+    );
+    assert_eq!(t.app.rows[1].cells[3].text, "Premier League · Matchday 17", "the round, when the provider gives it");
+    assert!(
+        t.app.rows[2]
+            .details
+            .iter()
+            .any(|d| matches!(d, idazmahai_app::tui::screen::Detail::Kv(k, v, _) if k == "Circuit" && !v.is_empty()))
+    );
 }
 
 #[test]
@@ -380,7 +409,7 @@ fn soccer_and_f1_use_their_own_keys() {
     }
     assert!(seen.iter().any(|(u, _)| u.contains("sport=formula1")));
     sub(&mut t, "F1");
-    assert_eq!(t.app.rows.len(), 1);
+    assert_eq!(t.app.rows.len(), 2);
 }
 
 /// An install from before the split had one `BigBallsData` integration and an `f1.schedule`
