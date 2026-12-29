@@ -136,6 +136,15 @@ impl Gate {
         self.focus(0, window, cx);
     }
 
+    /// Whether an input belongs to this step, and isn't only kept from the one before.
+    fn shows(&self, w: What) -> bool {
+        match self.stage {
+            Stage::TwoFactor => w == What::Code,
+            Stage::NewPassword(_) => w != What::RecoveryCode,
+            _ => true,
+        }
+    }
+
     fn focus(&self, i: usize, window: &mut Window, cx: &mut Context<Shell>) {
         if let Some((_, l)) = self.lines.get(i) {
             l.update(cx, |l, cx| l.focus(window, cx));
@@ -256,7 +265,8 @@ impl Shell {
     pub fn gate_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let g = &mut self.gate;
         let at = g.lines.iter().position(|(_, l)| l.focus_handle(cx).is_focused(window)).unwrap_or(0);
-        let n = g.lines.len().max(1);
+        // What was typed a step before is kept behind the inputs that show.
+        let n = g.lines.iter().filter(|(w, _)| g.shows(*w)).count().max(1);
         if let Stage::Secret { saved, .. } = &mut g.stage {
             match key {
                 "c" => self.copy_secret(cx),
@@ -495,13 +505,7 @@ impl Shell {
 
     /// The card's inputs. The ones kept from the step before aren't shown.
     fn gate_lines(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let shown: Vec<(What, Entity<InputState>)> = match self.gate.stage {
-            Stage::TwoFactor => self.gate.lines.iter().filter(|(w, _)| *w == What::Code).cloned().collect(),
-            Stage::NewPassword(_) => {
-                self.gate.lines.iter().filter(|(w, _)| *w != What::RecoveryCode).cloned().collect()
-            }
-            _ => self.gate.lines.clone(),
-        };
+        let shown: Vec<_> = self.gate.lines.iter().filter(|(w, _)| self.gate.shows(*w)).cloned().collect();
         shown.iter().map(|(w, i)| self.gate_line(*w, i, cx)).collect()
     }
 

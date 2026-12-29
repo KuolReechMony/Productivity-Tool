@@ -13,6 +13,7 @@ use idazmahai_engine::columns::Columns;
 use idazmahai_engine::config::Config;
 use idazmahai_engine::data::Db;
 use idazmahai_engine::maintenance;
+use idazmahai_engine::options::Options;
 use idazmahai_engine::paths::Paths;
 use idazmahai_engine::workspace::Workspace;
 use idazmahai_vault::Vault;
@@ -85,6 +86,7 @@ fn real_main() -> Result<()> {
             let mut ws = Workspace::new(db, Vault::new())?;
             ws.set_background_sync(true);
             ws.columns = Columns::new(config.columns.clone(), Some(paths.config_file()));
+            ws.options = Options::new(config.options.clone(), Some(paths.config_file()));
             open(ws, config, paths);
         }
     }

@@ -19,8 +19,13 @@ const BUTTONS: usize = 4;
 impl Shell {
     /// The right panel of a view.
     pub fn right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.attached.is_none()
+            && let Some(own) = self.ui().side(self, window, cx)
+        {
+            return own;
+        }
         let Some(item) = self.ws.selected().cloned() else {
-            return div().size_full().flex().child(empty("Nothing selected")).into_any_element();
+            return self.nothing_selected();
         };
         if let Some((kind, row)) = self.attached {
             let list = self.attachments().into_iter().find(|(k, _)| *k == kind).map(|(_, v)| v).unwrap_or_default();
@@ -65,6 +70,11 @@ impl Shell {
             _ => None,
         };
         let mut actions = self.ws.actions();
+        // What is about the list, and not this record, belongs above the table.
+        actions.retain(|(a, _)| {
+            use Action::*;
+            !matches!(a, New | Sync | Filter | CycleMatches | ToggleUnits)
+        });
         // The one thing to do next: finishing it, or else what the view offers first.
         let main = actions.iter().position(|(a, _)| *a == Action::Complete).unwrap_or(0);
         let main = actions.get(main).map(|x| x.0);

@@ -2,6 +2,7 @@
 //! tabs, icon rail, status bar). The parts of the frame are in `table`, `details`, `form` and
 //! `columns`; what a module adds is in `modules`.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,6 +15,7 @@ use gpui_kit::{
 use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::config::Config;
+use idazmahai_engine::find::Found;
 use idazmahai_engine::screen::{Detail, Linked};
 use idazmahai_engine::stats::Side;
 use idazmahai_engine::workspace::{Access, Next, Workspace};
@@ -51,6 +53,10 @@ pub struct Shell {
     pub settings: bool,
     /// Selected row of the Settings tab.
     pub settings_row: usize,
+    /// Tables whose columns are folded or unfolded in a Settings tab, unlike at first.
+    pub settings_folds: HashSet<String>,
+    /// Scroll position of the Settings tab.
+    pub settings_scroll: ScrollHandle,
     /// The open form's inputs (the form itself is [`Workspace::form`]).
     pub editors: Option<Editors>,
     /// The question an action asked.
@@ -114,6 +120,8 @@ impl Shell {
             gate,
             settings: false,
             settings_row: 0,
+            settings_folds: HashSet::new(),
+            settings_scroll: ScrollHandle::new(),
             editors: None,
             asking: None,
             period: None,
@@ -250,6 +258,16 @@ impl Shell {
         }
     }
 
+    /// Opens a record in its module.
+    pub fn open_record(&mut self, r: &Found, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(window, cx);
+        self.ws.open_record(r.module, r.view, r.id);
+        if self.ws.module().module == r.module && self.ws.form.is_none() {
+            self.settings = false;
+            self.moved(cx);
+        }
+    }
+
     /// Opens tab `i` of the module; the one after the last view is Settings.
     pub fn open_tab(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.ws.form.is_some() {
@@ -308,6 +326,7 @@ impl Shell {
     /// Opens what an action or an answer needs next.
     pub fn follow(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = None;
+        self.attached = None;
         match next {
             Next::Done => {}
             Next::Ask(ask, item) => self.asking = Some(Asking::new(ask, item, &self.ws, window, cx)),
@@ -363,6 +382,12 @@ impl Shell {
         }
     }
 
+    /// Drops the search and the status filter.
+    pub fn show_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(window, cx);
+        self.ws.clear_filters();
+    }
+
     fn searching(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.search.as_ref().is_some_and(|(i, _)| i.focus_handle(cx).is_focused(window))
     }
@@ -403,7 +428,7 @@ impl Shell {
             None => {}
         }
         if key == "ctrl-k" {
-            self.overlay = Some(Overlay::Palette(Palette::new(window, cx)));
+            self.overlay = Some(Overlay::Palette(Palette::new(&self.ws, window, cx)));
             return true;
         }
         if let Some(used) = self.ui().bottom_key(self, key, window, cx) {
@@ -450,10 +475,13 @@ impl Shell {
         if self.attached.is_some() && self.attached_key(key, cx) {
             return true;
         }
-        if self.settings && self.settings_key(key, cx) {
+        if self.settings && self.settings_key(key, window, cx) {
             return true;
         }
-        if self.ui().key(self, key, window, cx) {
+        if self.state_key(key, window, cx) {
+            return true;
+        }
+        if !self.settings && self.ui().key(self, key, window, cx) {
             return true;
         }
         self.table_key(key, window, cx)
@@ -474,13 +502,7 @@ impl Shell {
             "G" | "end" => self.select(usize::MAX, cx),
             "home" => self.select(0, cx),
             "/" => self.open_search(window, cx),
-            "escape" => {
-                if self.search.is_some() {
-                    self.close_search(window, cx);
-                } else {
-                    self.ws.clear_filters();
-                }
-            }
+            "escape" => self.show_everything(window, cx),
             "f" if !self.ws.statuses().is_empty() => self.next_status(cx),
             "o" => self.next_sort(cx),
             "H" => self.ws.set_show_archived(!self.ws.show_archived),
@@ -715,24 +737,34 @@ impl Shell {
             if let Some(s) = ws.selected() {
                 left.push(format!("selected: {}", s.title));
             }
+            if let Some(own) = self.ui().status(self) {
+                left = vec![own];
+            }
             left.extend(ws.status_filter.as_ref().map(|f| format!("only {f}")));
             left.extend(crate::stats::summary(ws));
             if ws.show_archived {
                 left.push("with archived".into());
             }
+        } else {
+            left = vec![self.settings_status()];
         }
+        let own = self.ui().hints(self);
         let hints: Vec<(&str, &str)> = if self.asking.is_some() {
             vec![("enter", "answer"), ("escape", "cancel")]
         } else if self.period.is_some() {
             vec![("space", "add a last day"), ("tab", "other period"), ("enter", "done"), ("escape", "cancel")]
+        } else if self.editors.as_ref().is_some_and(Editors::leaving) {
+            vec![("q", "discard"), ("escape", "keep editing")]
         } else if self.editors.is_some() {
             vec![("tab", "next"), ("ctrl-s", "save"), ("escape", "close")]
         } else if self.attached.is_some() {
             vec![("enter", "open"), ("y", "copy"), ("escape", "back")]
         } else if self.settings {
-            vec![("j/k", "move"), ("space", "switch"), ("?", "all keys")]
+            vec![("j/k", "move"), ("space", "change"), ("?", "all keys")]
         } else if ws.view().stats().is_some() {
             vec![("j/k", "move"), ("space", "pick"), ("p", "periods"), ("?", "all keys")]
+        } else if !own.is_empty() {
+            own.into_iter().chain([("?", "all keys")]).collect()
         } else if !ws.view().lifecycle() {
             vec![("j/k", "move"), ("/", "search"), ("?", "all keys")]
         } else {
@@ -761,6 +793,10 @@ impl Shell {
             .map(|(a, l)| (keys::shown(keys::key(a)), sentence(l)))
             .filter(|(k, _)| !k.is_empty())
             .collect();
+        let mut actions: Vec<(String, String)> = actions;
+        if !self.settings {
+            actions.splice(0..0, own(&self.ui().hints(self)));
+        }
         let modules = self
             .ws
             .modules

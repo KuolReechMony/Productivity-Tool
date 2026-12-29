@@ -583,7 +583,7 @@ impl Shell {
                             .text_color(dim())
                             .child(h)
                     }))
-                    .child(self.setting_row(i, r, cx))
+                    .child(self.app_row(i, r, cx))
                     .into_any_element(),
             );
         }
@@ -674,7 +674,7 @@ impl Shell {
         }
     }
 
-    fn setting_row(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> AnyElement {
+    fn app_row(&self, i: usize, r: &Row, cx: &mut Context<Self>) -> AnyElement {
         let on = i == self.app.row;
         let (name, note) = self.setting_text(r);
         let edit = self.app.edit.as_ref().filter(|_| on);

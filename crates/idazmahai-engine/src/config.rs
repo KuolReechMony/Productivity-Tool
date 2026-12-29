@@ -25,6 +25,8 @@ pub struct Config {
     pub keys: BTreeMap<String, String>,
     /// Columns switched on or off, per table (see [`crate::columns`]).
     pub columns: crate::columns::Tables,
+    /// The other choices of each module's settings (see [`crate::options`]).
+    pub options: crate::options::Values,
 }
 
 /// `[app]` settings. The interface says which words it knows; it ignores any other.

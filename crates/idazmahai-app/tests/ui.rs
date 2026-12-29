@@ -1,98 +1,13 @@
 //! The app driven by keys in a window without a screen: sign up, lock, every tab of every
 //! module, and a task from new to done.
 
-use std::sync::Arc;
-use std::time::Duration;
+mod common;
 
-use gpui_kit::base::Root;
-use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, TestAppContext, WindowHandle, px, size};
-use idazmahai_app::shell::Shell;
-use idazmahai_app::{keys, theme};
-use idazmahai_core::Clock;
-use idazmahai_core::time::FakeClock;
-use idazmahai_engine::data::Db;
-use idazmahai_engine::feeds::http::Recorded;
+use common::Ui;
+use gpui_kit::TestAppContext;
+use idazmahai_app::keys;
 use idazmahai_engine::screen::Secret;
-use idazmahai_engine::workspace::{Access, Workspace};
-use idazmahai_vault::{KdfParams, Vault};
-
-struct Ui {
-    window: WindowHandle<Root>,
-    shell: Entity<Shell>,
-    _dir: tempfile::TempDir,
-}
-
-impl Ui {
-    /// A new app on Monday 14 December 2026, 10:00, with nobody signed up.
-    fn new(cx: &mut TestAppContext) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let clock: Arc<dyn Clock> = Arc::new(FakeClock::at("2026-12-14T10:00:00", "Europe/Berlin"));
-        let db = Db::open(&dir.path().join("idazmahai.db"), clock).unwrap();
-        let mut ws = Workspace::new(db, Vault::with_params(KdfParams::INSECURE_FOR_TESTS)).unwrap();
-        ws.set_http(Arc::new(Recorded::new()));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::apply(cx);
-        });
-        let mut shell = None;
-        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
-            let view = cx.new(|cx| Shell::new(ws, None, window, cx));
-            shell = Some(view.clone());
-            Root::new(view, window, cx)
-        });
-        cx.run_until_parked();
-        Self { window, shell: shell.unwrap(), _dir: dir }
-    }
-
-    /// Signed up and past the recovery key.
-    fn open(cx: &mut TestAppContext) -> Self {
-        let ui = Self::new(cx);
-        ui.sign_up(cx);
-        ui.press("space enter", cx);
-        assert_eq!(ui.read(cx, |s| s.ws.access()), Access::Open);
-        ui
-    }
-
-    fn sign_up(&self, cx: &mut TestAppContext) {
-        self.input("ane", cx);
-        self.press("tab", cx);
-        self.input("correct horse", cx);
-        self.press("tab", cx);
-        self.input("correct horse", cx);
-        self.press("enter", cx);
-        self.wait(cx);
-    }
-
-    /// Presses these keys one after the other, drawing after each.
-    fn press(&self, keys: &str, cx: &mut TestAppContext) {
-        for k in keys.split(' ') {
-            cx.update_window(self.window.into(), |_, window, cx| window.press(k, cx)).unwrap();
-            cx.run_until_parked();
-        }
-    }
-
-    fn input(&self, text: &str, cx: &mut TestAppContext) {
-        cx.update_window(self.window.into(), |_, window, cx| window.input(text, cx)).unwrap();
-        cx.run_until_parked();
-    }
-
-    /// Lets the work that waits for a "Checking…" to be drawn happen.
-    fn wait(&self, cx: &mut TestAppContext) {
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-    }
-
-    fn read<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&Shell) -> R) -> R {
-        self.shell.read_with(cx, |s, _| f(s))
-    }
-
-    /// The value of field `i` of the open form.
-    fn field(&self, i: usize, cx: &mut TestAppContext) -> String {
-        self.read(cx, |s| s.ws.form.as_ref().unwrap().fields[i].value().unwrap_or_default().to_string())
-    }
-}
+use idazmahai_engine::workspace::Access;
 
 #[gpui_kit::test]
 fn recovery_key_is_confirmed_and_the_lock_asks_for_the_password(cx: &mut TestAppContext) {
@@ -130,7 +45,8 @@ fn every_tab_and_its_new_form_opens(cx: &mut TestAppContext) {
             ui.press("n escape escape", cx);
             let open = ui.read(cx, |s| s.ws.form.is_some() || s.editors.is_some() || s.asking.is_some());
             assert!(!open, "{m:?} {i}: an untouched form closes without a question");
-            ui.press("l", cx);
+            // Not `l`: a tab may use it, like the calendar for its weeks.
+            ui.press("right", cx);
         }
         assert!(ui.read(cx, |s| s.settings), "{m:?}: Settings is the last tab");
     }
@@ -254,4 +170,42 @@ fn a_forgotten_password_is_reset_with_the_key(cx: &mut TestAppContext) {
     ui.press("enter", cx);
     ui.wait(cx);
     assert_eq!(ui.read(cx, |s| s.ws.access()), Access::Open);
+}
+
+#[gpui_kit::test]
+fn two_factor_from_the_qr_code_to_logging_in(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx);
+    ui.press("g p l j enter t alt-c", cx);
+    // The secret that the code shows, as the Copy button gives it.
+    let base32 = cx.read_from_clipboard().and_then(|c| c.text()).expect("the secret was copied");
+    let code = |cx: &mut TestAppContext| {
+        let now = ui.read(cx, |s| s.ws.clock().now().as_second()) as u64;
+        let secret = totp_rs::Secret::Encoded(base32.clone()).to_bytes().unwrap();
+        totp_rs::TOTP::new_unchecked(totp_rs::Algorithm::SHA1, 6, 0, 30, secret, None, String::new()).generate(now)
+    };
+    // A wrong code can be corrected without scanning again.
+    let good = code(cx);
+    ui.input(if good == "000000" { "111111" } else { "000000" }, cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert!(!ui.read(cx, |s| s.ws.needs_code));
+    ui.press("ctrl-a", cx);
+    ui.input(&good, cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert!(ui.read(cx, |s| s.ws.needs_code && s.gate.showing_key()));
+    ui.press("c space enter ctrl-l", cx);
+    let codes = cx.read_from_clipboard().and_then(|c| c.text()).expect("the codes were copied");
+    assert_eq!(codes.lines().count(), 10);
+
+    // Without the phone, a recovery code opens the app, once.
+    for (code, opens) in [(codes.lines().next().unwrap(), true), (codes.lines().next().unwrap(), false)] {
+        ui.input("correct horse", cx);
+        ui.press("enter", cx);
+        ui.input(code, cx);
+        ui.press("enter", cx);
+        ui.wait(cx);
+        assert_eq!(ui.read(cx, |s| s.ws.access() == Access::Open), opens);
+        ui.press("ctrl-l", cx);
+    }
 }

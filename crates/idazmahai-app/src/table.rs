@@ -92,10 +92,23 @@ pub fn header(cols: &[Col]) -> Div {
 impl Shell {
     /// The table of the current view, or what it says when there is nothing in it.
     pub fn table(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body = if self.ws.rows.is_empty() {
+            self.no_rows(cx)
+        } else {
+            uniform_list("rows", self.ws.rows.len(), cx.processor(Self::table_rows))
+                .track_scroll(&self.table_scroll)
+                .flex_1()
+                .into_any_element()
+        };
+        div().flex_1().min_h_0().flex().flex_col().child(self.table_head(cx)).child(body).into_any_element()
+    }
+
+    /// The header of the current table. Pressing a column sorts by it.
+    pub fn table_head(&self, cx: &mut Context<Self>) -> Div {
         let ws = &self.ws;
         let all = ws.view().columns();
         let shown = ws.shown_columns();
-        let head = div()
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -126,24 +139,15 @@ impl Shell {
                         s.ws.set_sort(next);
                         cx.notify();
                     }))
-            }));
-        let body = if ws.rows.is_empty() {
-            let filtered = !ws.search.is_empty() || ws.status_filter.is_some();
-            empty(if filtered {
-                "Nothing matches. Esc shows everything again.".into()
-            } else {
-                sentence(ws.view().empty())
-            })
-        } else {
-            uniform_list("rows", ws.rows.len(), cx.processor(Self::table_rows))
-                .track_scroll(&self.table_scroll)
-                .flex_1()
-                .into_any_element()
-        };
-        div().flex_1().min_h_0().flex().flex_col().child(head).child(body).into_any_element()
+            }))
     }
 
     fn table_rows(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.rows_in(range, cx)
+    }
+
+    /// Rows `range` of the current table, for a module that puts something between them.
+    pub fn rows_in(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let all = self.ws.view().columns();
         let shown = self.ws.shown_columns();
         range
