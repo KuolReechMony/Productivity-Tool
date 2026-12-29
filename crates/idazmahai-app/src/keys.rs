@@ -92,6 +92,11 @@ pub fn taken(a: Action, k: &str) -> Option<String> {
             if k == "t" && v.week().is_some() && offered.iter().any(|(x, _)| *x == a) {
                 return Some("go to this week".into());
             }
+            // Contacts and links are copied with keys of their own.
+            let copies = matches!((v.name(), k), ("Contacts", "y" | "c") | ("Links", "y"));
+            if m.module == Module::Account && copies && offered.iter().any(|(x, _)| *x == a) {
+                return Some("copy".into());
+            }
             if offered.iter().any(|(x, _)| *x == a)
                 && let Some((_, label)) = offered.iter().find(|(x, _)| *x != a && key(*x) == k)
             {

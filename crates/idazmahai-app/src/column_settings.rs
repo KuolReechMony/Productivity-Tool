@@ -59,6 +59,9 @@ impl Shell {
             let key = ws.table_name(view);
             let cols = v.columns().into_iter().enumerate().filter(|(_, c)| !c.name.is_empty());
             let cols: Vec<_> = cols.map(|(i, c)| (i, c, ws.columns.shown(&key, &c))).collect();
+            if cols.is_empty() {
+                continue;
+            }
             // The first one starts open, the others folded.
             let open = out.is_empty() != self.settings_folds.contains(&key);
             out.push(Table { view, name, cols, open });
