@@ -16,6 +16,7 @@ use idazmahai_engine::picker::{Calendar, List, Picker, Row};
 use idazmahai_engine::screen::{Ask, Tone};
 use idazmahai_engine::workspace::Workspace;
 
+use crate::modules::me::week;
 use crate::shell::Shell;
 use crate::stats::Period;
 use crate::theme::*;
@@ -645,6 +646,8 @@ impl Shell {
             )
             .child(self.input_box(Slot::Form(i), f, look, cx))
             .children(problem.map(|m| div().pt_1().text_size(px(12.)).text_color(error()).child(m)))
+            // Opening hours as a week, while they are typed.
+            .children(f.value().filter(|_| f.kind == Kind::Hours).and_then(week).map(|w| w.pt_1()))
     }
 
     pub(crate) fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
