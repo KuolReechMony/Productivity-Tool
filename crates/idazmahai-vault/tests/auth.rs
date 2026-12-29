@@ -38,7 +38,7 @@ fn with_totp(c: &FakeClock) -> (AuthConfig, DataKey, String, Vec<SecretString>) 
     let e = v().begin_totp_enrollment(&a, &k).unwrap();
     let b32 = e.base32.expose_secret().to_string();
     assert!(e.uri.expose_secret().starts_with("otpauth://totp/Idazmahai:kuol?"));
-    let codes = v().confirm_totp(&mut a, c, &k, e, &code(&b32, c, 0)).unwrap();
+    let codes = v().confirm_totp(&mut a, c, &k, &e, &code(&b32, c, 0)).unwrap();
     (a, k, b32, codes)
 }
 
@@ -129,7 +129,7 @@ fn rule_au5_totp_saved_only_after_a_valid_code() {
     let c = c();
     let (mut a, k) = setup(&c);
     let e = v().begin_totp_enrollment(&a, &k).unwrap();
-    assert!(v().confirm_totp(&mut a, &c, &k, e, "000000").unwrap_err().has_rule("AU5"));
+    assert!(v().confirm_totp(&mut a, &c, &k, &e, "000000").unwrap_err().has_rule("AU5"));
     assert!(a.totp.is_none());
 
     let (mut a, _, b32, _) = with_totp(&c);

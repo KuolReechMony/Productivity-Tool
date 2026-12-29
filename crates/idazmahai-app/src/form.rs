@@ -2,6 +2,8 @@
 //! itself while it is typed in (the engine does the checking) and says what is wrong under it;
 //! Save stays off until nothing is. Date fields open a calendar and list fields a list.
 
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -16,6 +18,7 @@ use idazmahai_engine::picker::{Calendar, List, Picker, Row};
 use idazmahai_engine::screen::{Ask, Tone};
 use idazmahai_engine::workspace::Workspace;
 
+use crate::modules::ModuleUi;
 use crate::shell::Shell;
 use crate::stats::Period;
 use crate::theme::*;
@@ -37,8 +40,29 @@ pub enum Slot {
     Period,
 }
 
+/// An input that a module draws itself for one field ([`ModuleUi::input`]): rows of ingredients, a
+/// page editor, a search. It is made when the form opens and dropped when it closes. Its value is
+/// text like any other field's: hand it to [`Shell::type_field`] whenever it changes, and the
+/// engine checks it. The label, and what is wrong, are drawn around it.
+pub trait OwnInput {
+    /// Draws it as field `i`.
+    fn render(&self, shell: &Shell, i: usize, look: Look, cx: &mut Context<Shell>) -> AnyElement;
+    /// Takes the keys, on reaching the field. One without an input inside calls `window.blur(cx)`
+    /// and gets its keys through [`OwnInput::key`].
+    fn focus(&self, window: &mut Window, cx: &mut Context<Shell>);
+    /// A key while the field is current, before the form sees it. True if it was used.
+    fn key(&self, _shell: &mut Shell, _i: usize, _key: &str, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
+        false
+    }
+    /// It says itself what is wrong, so the form only lists it beside Save.
+    fn shows_problems(&self) -> bool {
+        false
+    }
+}
+
 /// The input of one field.
 pub struct Editor {
+    own: Option<Rc<dyn OwnInput>>,
     pub(crate) line: Option<Entity<InputState>>,
     area: Option<Entity<TextareaState>>,
     pub(crate) picker: Option<Picker>,
@@ -80,12 +104,12 @@ impl Editor {
         cx: &mut Context<Shell>,
     ) -> Self {
         if matches!(slot, Slot::Form(_)) && f.segmented() {
-            return Self { line: None, area: None, picker: None, _changes: None };
+            return Self { own: None, line: None, area: None, picker: None, _changes: None };
         }
         let list = matches!(f.kind, Kind::Choice | Kind::Multi);
         let picker = Picker::for_field_in(f, ws.clock().now_civil(), mode);
         let text = if list { String::new() } else { f.value().unwrap_or_default().to_string() };
-        let mut out = Self { line: None, area: None, picker, _changes: None };
+        let mut out = Self { own: None, line: None, area: None, picker, _changes: None };
         if f.kind == Kind::Bool || f.read_only {
             return out;
         }
@@ -112,8 +136,14 @@ impl Editor {
         out
     }
 
+    fn own(own: Rc<dyn OwnInput>) -> Self {
+        Self { own: Some(own), line: None, area: None, picker: None, _changes: None }
+    }
+
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
-        if let Some(l) = &self.line {
+        if let Some(o) = &self.own {
+            o.focus(window, cx);
+        } else if let Some(l) = &self.line {
             l.update(cx, |l, cx| l.focus(window, cx));
         } else if let Some(a) = &self.area {
             a.update(cx, |a, cx| a.focus(window, cx));
@@ -146,11 +176,14 @@ impl Editor {
 
 impl Editors {
     /// Inputs for the workspace's open form.
-    pub fn new(ws: &Workspace, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub fn new(ws: &Workspace, ui: &dyn ModuleUi, window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let form = ws.form.as_ref().expect("a form is open");
         let now = ws.clock().now_civil();
         let items = (0..form.fields.len())
             .map(|i| {
+                if let Some(own) = ui.input(form, i, window, cx) {
+                    return Editor::own(own);
+                }
                 let mode = date_mode(&form.fields, i, now);
                 Editor::new(Slot::Form(i), &form.fields[i], mode, false, ws, window, cx)
             })
@@ -209,11 +242,12 @@ fn units(f: &Field) -> usize {
     }
 }
 
-/// The fields in rows of three columns, in order; a row's last field takes what is left.
-fn rows(fields: &[Field]) -> Vec<Vec<(usize, usize)>> {
+/// These fields, with their place in the form, in rows of three columns, in order; a
+/// row's last field takes what is left.
+fn rows<'a>(fields: impl Iterator<Item = (usize, &'a Field)>) -> Vec<Vec<(usize, usize)>> {
     let mut out: Vec<Vec<(usize, usize)>> = vec![];
     let mut left = 0;
-    for (i, f) in fields.iter().enumerate() {
+    for (i, f) in fields {
         let u = units(f);
         if u > left {
             if let Some(last) = out.last_mut().and_then(|r| r.last_mut()) {
@@ -298,13 +332,29 @@ impl Shell {
                 let (Some(form), Some(ed)) = (&self.ws.form, &self.editors) else { return };
                 for (j, (f, e)) in form.fields.iter().zip(&ed.items).enumerate() {
                     let v = f.value().unwrap_or_default();
-                    if j != i && !e.is_list() && f.kind != Kind::Bool && e.text(cx) != v {
+                    if j != i && e.own.is_none() && !e.is_list() && f.kind != Kind::Bool && e.text(cx) != v {
                         e.set_text(v, window, cx);
                     }
                 }
             }
         }
         cx.notify();
+    }
+
+    /// An [`OwnInput`]'s value changed: `value` is checked and staged as field `i`.
+    pub fn type_field(&mut self, i: usize, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reach_field(i);
+        self.stage(Slot::Form(i), value, window, cx);
+    }
+
+    /// An [`OwnInput`] got the keys by a click: field `i` is the current one now.
+    pub fn reach_field(&mut self, i: usize) {
+        if let Some(ed) = self.editors.as_mut()
+            && ed.at != i
+        {
+            ed.at = i;
+            ed.open = true;
+        }
     }
 
     /// Why `day` can't be picked, if it can't.
@@ -450,7 +500,7 @@ impl Shell {
 
     /// Keys while the form is open. True if used; the rest is typed.
     pub fn form_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (Some(form), Some(ed)) = (&self.ws.form, self.editors.as_mut()) else { return false };
+        let (Some(_), Some(ed)) = (&self.ws.form, self.editors.as_mut()) else { return false };
         if ed.leaving {
             match key {
                 "q" => self.close_form(window, cx),
@@ -463,6 +513,13 @@ impl Shell {
             return true;
         }
         let at = ed.at;
+        if let Some(own) = ed.items[at].own.clone()
+            && own.key(self, at, key, window, cx)
+        {
+            cx.notify();
+            return true;
+        }
+        let (Some(form), Some(ed)) = (&self.ws.form, self.editors.as_mut()) else { return true };
         let kind = form.fields[at].kind;
         let slot = Slot::Form(at);
         match key {
@@ -471,7 +528,7 @@ impl Shell {
             "escape" => self.leave_form(window, cx),
             "tab" => self.move_field(1, window, cx),
             "shift-tab" => self.move_field(-1, window, cx),
-            _ if kind == Kind::Bool => {
+            _ if kind == Kind::Bool && ed.items[at].own.is_none() => {
                 let on = form.fields[at].value() == Some("yes");
                 match key {
                     "space" | "left" | "right" => self.stage(slot, if on { "no" } else { "yes" }, window, cx),
@@ -534,13 +591,20 @@ impl Shell {
     pub fn form_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (form, ed) = (self.ws.form.as_ref()?, self.editors.as_ref()?);
         let changes = form.fields.iter().filter(|f| f.touched && f.changed()).count();
-        let mut body = vec![];
-        for r in rows(&form.fields) {
-            body.push(div().flex().gap_3().children(r.into_iter().map(|(i, u)| {
-                // Three columns: a field of two is as wide as two and the gap between them.
-                div().w(relative(u as f32 / 3.)).min_w_0().child(self.field(form, ed, i, cx))
-            })));
-        }
+        let ui = self.ui();
+        let body = match ui.form_body(self, cx) {
+            Some(own) => vec![own],
+            None => rows(form.fields.iter().enumerate().filter(|(i, _)| form.shown(*i)))
+                .into_iter()
+                .map(|r| {
+                    let fields = r.into_iter().map(|(i, u)| {
+                        // Three columns: a field of two is as wide as two and the gap between them.
+                        div().w(relative(u as f32 / 3.)).min_w_0().child(self.field(form, ed, i, cx))
+                    });
+                    div().flex().gap_3().children(fields).into_any_element()
+                })
+                .collect(),
+        };
         let foot = if ed.leaving {
             div()
                 .flex()
@@ -569,7 +633,7 @@ impl Shell {
                 })))
         } else {
             let can = form.can_save() && !form.no_change;
-            let save = button("save", "Save", "Ctrl+S", if can { Btn::Main } else { Btn::Off });
+            let save = button("save", form.save_label, "Ctrl+S", if can { Btn::Main } else { Btn::Off });
             div()
                 .flex()
                 .flex_none()
@@ -603,7 +667,10 @@ impl Shell {
         Some(
             div()
                 .flex_none()
-                .max_h(relative(0.66))
+                .map(|d| match ui.form_share(self) {
+                    Some(share) => d.h(relative(share)),
+                    None => d.max_h(relative(0.66)),
+                })
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -641,6 +708,15 @@ impl Shell {
         )
     }
 
+    /// Field `i` of the open form with its label and what is wrong with it, for a module that
+    /// arranges its form itself ([`ModuleUi::form_body`]).
+    pub fn form_field(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        match (&self.ws.form, &self.editors) {
+            (Some(form), Some(ed)) if form.shown(i) => self.field(form, ed, i, cx),
+            _ => div(),
+        }
+    }
+
     fn field(&self, form: &Form, ed: &Editors, i: usize, cx: &mut Context<Self>) -> Div {
         let f = &form.fields[i];
         let on = ed.at == i && !ed.leaving;
@@ -650,6 +726,12 @@ impl Shell {
         });
         let edited = !form.is_new && f.changed();
         let look = Look { on, bad: problem.is_some(), edited };
+        let own = ed.items.get(i).and_then(|e| e.own.clone());
+        let input = match &own {
+            Some(o) => o.render(self, i, look, cx),
+            None => self.input_box(Slot::Form(i), f, look, cx),
+        };
+        let problem = problem.filter(|_| !own.is_some_and(|o| o.shows_problems()));
         div()
             .flex()
             .flex_col()
@@ -665,25 +747,19 @@ impl Shell {
                     .when(edited, |d| d.child(div().text_color(warn()).child("· edited")))
                     .when(f.read_only, |d| d.child(div().text_color(faint()).child("· can't be changed here"))),
             )
-            .child(self.input_box(Slot::Form(i), f, look, cx))
+            .child(input)
             .children(problem.map(|m| div().pt_1().text_size(px(12.)).text_color(error()).child(m)))
     }
 
     pub(crate) fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = self.editor(slot) else { return div().into_any_element() };
-        let border = match look {
-            Look { bad: true, .. } => error(),
-            Look { on: true, .. } => accent(),
-            Look { edited: true, .. } => fade(warn(), 0.6),
-            _ => line(),
-        };
         let boxed = div()
             .flex()
             .items_center()
             .min_h(px(30.))
             .rounded(px(4.))
             .border_1()
-            .border_color(border)
+            .border_color(look.border())
             .bg(if look.bad { error_bg() } else { raised() });
         if f.kind == Kind::Bool {
             let yes = f.value() == Some("yes");
@@ -1038,10 +1114,26 @@ impl Shell {
 }
 
 /// How an input's box is drawn.
-pub(crate) struct Look {
-    pub(crate) on: bool,
-    pub(crate) bad: bool,
-    pub(crate) edited: bool,
+#[derive(Clone, Copy)]
+pub struct Look {
+    /// It is the current field.
+    pub on: bool,
+    /// Something is wrong with its value.
+    pub bad: bool,
+    /// It differs from the saved value.
+    pub edited: bool,
+}
+
+impl Look {
+    /// The colour of its border.
+    pub fn border(self) -> gpui_kit::Rgba {
+        match self {
+            Look { bad: true, .. } => error(),
+            Look { on: true, .. } => accent(),
+            Look { edited: true, .. } => fade(warn(), 0.6),
+            _ => line(),
+        }
+    }
 }
 
 fn day_cell(text: String) -> Div {
@@ -1065,8 +1157,11 @@ mod tests {
     fn fields_fill_rows_of_three() {
         let f = |k| Field::new("x", k);
         let v = [f(Kind::Text), f(Kind::Long), f(Kind::Date), f(Kind::Date), f(Kind::Text), f(Kind::Int)];
-        assert_eq!(rows(&v), [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]);
+        assert_eq!(
+            rows(v.iter().enumerate()),
+            [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]
+        );
         let v = [f(Kind::Text).thirds(1), f(Kind::Text), f(Kind::Text).thirds(3), f(Kind::Date)];
-        assert_eq!(rows(&v), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
+        assert_eq!(rows(v.iter().enumerate()), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
     }
 }

@@ -112,7 +112,7 @@ impl<'a> Account<'a> {
     pub async fn confirm_totp(
         &self,
         key: &DataKey,
-        enrollment: TotpEnrollment,
+        enrollment: &TotpEnrollment,
         code: &str,
     ) -> Result<DomainResult<Vec<SecretString>>> {
         self.attempt("enable_totp", |v, a, c| v.confirm_totp(a, c, key, enrollment, code)).await

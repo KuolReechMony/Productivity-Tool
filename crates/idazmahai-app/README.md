@@ -37,6 +37,12 @@ Col::on("Due", W::Len(12)).number().about("When it is due") // shown until switc
 Col::off("Created", W::Len(12)).number()                    // hidden until switched on
 ```
 
+`Cell::share(0.4)` draws a thin bar under a cell's text, 40 % full, in the cell's tone.
+
+A form field that depends on another is shown with `Form::show_if(i, |p| p.choice(0) == Some("Transfer"))`:
+while hidden it isn't drawn, Tab skips it and the plan reads it as empty. `Form::save_label("Record payment")`
+names the button of a short form that does one thing.
+
 Attachments (tags, links, locations, contacts, …) are `Detail::Attached(kind, Vec<Linked>)`, never
 text in the saved values: the app shows the count, and pressing it lists them. Use
 `Names::attached` and `ref_details` in `modules/common.rs`.
@@ -58,6 +64,9 @@ method has a default that means "as usual":
 | `details` | a right panel of its own |
 | `bottom`, `bottom_key`, `locked` | a panel of its own under the table, and its keys |
 | `run` | an action the module does itself, from any key, button or command |
+| `details_share` | a wider right panel, for reading |
+| `input` | an input of its own for a field of a form (`OwnInput`): rows, an editor, a search |
+| `form_body`, `form_share` | the fields in another arrangement, or a taller form |
 | `key` | keys that only this module has |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.

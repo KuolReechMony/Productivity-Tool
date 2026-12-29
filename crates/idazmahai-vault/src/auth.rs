@@ -319,14 +319,14 @@ impl Vault {
         auth: &mut AuthConfig,
         clock: &dyn Clock,
         key: &DataKey,
-        enrollment: TotpEnrollment,
+        enrollment: &TotpEnrollment,
         code: &str,
     ) -> DomainResult<Vec<SecretString>> {
         auth.meta.ensure_active()?;
         let secret = enrollment.secret.expose_secret();
         let t = totp(secret, TOTP_DIGITS, TOTP_PERIOD, auth.username.as_str())?;
         let step = match_step(&t, TOTP_PERIOD, code, now_secs(clock))
-            .ok_or_else(|| DomainError::rule("AU5", "the code doesn't match; scan the QR code again"))?;
+            .ok_or_else(|| DomainError::rule("AU5", "that code isn't right; check the time on your phone"))?;
         let (codes, hashes) = self.new_recovery_codes(key)?;
         auth.totp = Some(TotpConfig {
             secret: Redacted(encrypt(key, secret)),
