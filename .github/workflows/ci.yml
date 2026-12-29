@@ -94,7 +94,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # Not the newest one: the app only starts where glibc is at least as new as here.
+          - os: ubuntu-24.04
             name: linux-x86_64
           - os: windows-latest
             name: windows-x86_64
@@ -114,7 +115,7 @@ jobs:
         with:
           shared-key: release-${{ matrix.os }}
       - name: Libraries gpui links to
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo build --release --locked -p idazmahai-app
       - name: Pack
