@@ -76,7 +76,10 @@ impl Store {
 
     /// Begins a write transaction. Drop without [`WriteTx::commit`] to roll back.
     pub async fn write(&self) -> StoreResult<WriteTx<'_>> {
-        Ok(WriteTx { tx: self.writer.begin().await?, store: self, create_action: "create" })
+        // Takes the write lock at once. A transaction that reads first and asks for it later isn't
+        // allowed to wait for another store on the same file: it fails with "database is locked".
+        let tx = self.writer.begin_with("BEGIN IMMEDIATE").await?;
+        Ok(WriteTx { tx, store: self, create_action: "create" })
     }
 
     /// Writes a consistent copy of the whole database to a new file at `to`. It runs on the writer:

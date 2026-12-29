@@ -531,30 +531,27 @@ impl Ui {
         let jobs = integrations::sync_jobs(&shell.ws.cx(), item.id);
         let testing = state.testing == Some(item.id);
         let status = if testing { badge("Testing…", Tone::Accent) } else { badge(item.status.clone(), item.glyph.1) };
-        panel_of(
-            shell,
-            head(&item.title).child(status),
-            vec![
-                card(values),
-                section(
-                    "Sync jobs",
-                    card(jobs.into_iter().map(|j| {
-                        let tone = if j.failing { Tone::Error } else { Tone::Ok };
-                        let (at, how) = j.last.unwrap_or_else(|| (String::new(), "Not run yet".into()));
-                        let tone = if at.is_empty() { Tone::Dim } else { tone };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .px_3()
-                            .py(px(6.))
-                            .child(pair(&j.name, false, &sentence(&how), tone))
-                            .when(!at.is_empty(), |d| d.child(pair("Last run", true, &at, Tone::Dim)))
-                            .child(pair("Next run", true, j.next.as_deref().unwrap_or("Not planned"), Tone::Dim))
-                    })),
-                ),
-            ],
-        )
+        let mut parts = vec![card(values)];
+        if item.id != integrations::SERVER {
+            parts.push(section(
+                "Sync jobs",
+                card(jobs.into_iter().map(|j| {
+                    let tone = if j.failing { Tone::Error } else { Tone::Ok };
+                    let (at, how) = j.last.unwrap_or_else(|| (String::new(), "Not run yet".into()));
+                    let tone = if at.is_empty() { Tone::Dim } else { tone };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px_3()
+                        .py(px(6.))
+                        .child(pair(&j.name, false, &sentence(&how), tone))
+                        .when(!at.is_empty(), |d| d.child(pair("Last run", true, &at, Tone::Dim)))
+                        .child(pair("Next run", true, j.next.as_deref().unwrap_or("Not planned"), Tone::Dim))
+                })),
+            ));
+        }
+        panel_of(shell, head(&item.title).child(status), parts)
     }
 }
 

@@ -167,3 +167,22 @@ fn deleting_forever_asks_first(cx: &mut TestAppContext) {
     ui.press("escape r", cx);
     assert!(ui.read(cx, |s| s.ws.rows.is_empty()), "restored");
 }
+
+#[gpui_kit::test]
+fn the_server_is_connected_to_and_given_up(cx: &mut TestAppContext) {
+    let http = Recorded::new().route("/api/login", 200, r#"{"token":"tok"}"#).route("/api/desktop", 200, "{}");
+    let ui = open("Integrations", http, cx);
+    let row = ui.read(cx, |s| s.ws.rows.iter().position(|r| r.title == "Idazmahai server").unwrap());
+    cx.update_window(ui.window.into(), |_, _, cx| ui.shell.update(cx, |s, cx| s.select(row, cx))).unwrap();
+    ui.press("K", cx);
+    ui.input("home.example.com", cx);
+    ui.press("tab", cx);
+    ui.input("a long password", cx);
+    ui.press("enter", cx);
+    let server = |cx: &mut TestAppContext| (cell(&ui, "Idazmahai server", 2, cx), cell(&ui, "Idazmahai server", 3, cx));
+    assert_eq!(server(cx), ("Working".into(), "Saved".into()), "{}", toast(&ui, cx));
+    ui.press("X", cx);
+    assert_eq!(server(cx).0, "Working", "it asks first");
+    ui.press("X", cx);
+    assert_eq!(server(cx), ("Off".into(), "Missing".into()));
+}

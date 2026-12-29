@@ -155,9 +155,12 @@ fn server_row(cx: &Ctx<'_>) -> Item {
     let key = if at.is_some() { "Saved" } else { "Missing" };
     let mut d = vec![Detail::Kv("Status".into(), status.into(), glyph.1), kv("Used for", purpose)];
     d.extend(trouble.map(|t| Detail::Kv("Problem".into(), t, Tone::Error)));
-    d.push(kv("Address", at.clone().unwrap_or_default()));
+    if let Some(at) = &at {
+        d.push(kv("Address", at.clone()));
+    }
+    d.push(kv("Key", key));
     if at.is_none() {
-        d.push(kv("How to get one", "Run idazmahai-server on a computer that is always on (see the README)"));
+        d.push(kv("How to get one", "Run idazmahai-server on a computer that is always on (see docs/SERVER.md)"));
     }
     Item {
         id: SERVER,

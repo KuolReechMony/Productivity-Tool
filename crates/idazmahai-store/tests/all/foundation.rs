@@ -485,3 +485,24 @@ async fn sessions_tag_change_log_rows() {
     assert_eq!(got, sid.as_bytes().to_vec());
     let _ = tag.meta();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_stores_on_one_file_wait_for_each_other() {
+    let a = store().await;
+    let b = idazmahai_store::Store::open(&a.dir.path().join("t.db"), a.store.clock_arc()).await.unwrap();
+    let first = Tag::try_new(b.clock(), s("first")).unwrap();
+    let mut tx = a.store.write().await.unwrap();
+    tx.create(&first).await.unwrap();
+    let other = tokio::spawn(async move {
+        // Reads before it writes, which can't be put off to later by SQLite.
+        let mut tx = b.write().await?;
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tags").fetch_one(tx.conn()).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tx.create(&Tag::try_new(b.clock(), s("second")).unwrap()).await?;
+        tx.commit().await?;
+        Ok::<_, StoreError>(n)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tx.commit().await.unwrap();
+    assert_eq!(other.await.unwrap().unwrap(), 1, "it saw what the other one wrote");
+}
