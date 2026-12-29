@@ -37,6 +37,12 @@ Col::on("Due", W::Len(12)).number().about("When it is due") // shown until switc
 Col::off("Created", W::Len(12)).number()                    // hidden until switched on
 ```
 
+`Cell::share(0.4)` draws a thin bar under a cell's text, 40 % full, in the cell's tone.
+
+A form field that depends on another is shown with `Form::show_if(i, |p| p.choice(0) == Some("Transfer"))`:
+while hidden it isn't drawn, Tab skips it and the plan reads it as empty. `Form::save_label("Record payment")`
+names the button of a short form that does one thing.
+
 Attachments (tags, links, locations, contacts, …) are `Detail::Attached(kind, Vec<Linked>)`, never
 text in the saved values: the app shows the count, and pressing it lists them. Use
 `Names::attached` and `ref_details` in `modules/common.rs`.

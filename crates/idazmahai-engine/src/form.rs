@@ -365,6 +365,9 @@ impl Peers<'_> {
 /// Works out the dates a field may hold from the other fields.
 type LimitFn = Box<dyn Fn(&Peers<'_>) -> Limits>;
 
+/// Whether a field has a place in the form, given the others.
+type ShowFn = Box<dyn Fn(&Peers<'_>) -> bool>;
+
 /// A problem found by the dry run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -707,6 +710,11 @@ pub struct Form {
     rules: Vec<(&'static str, usize)>,
     plan: PlanFn,
     limits: Vec<(usize, LimitFn)>,
+    shows: Vec<(usize, ShowFn)>,
+    /// The fields that have no place in the form right now.
+    hidden: Vec<usize>,
+    /// What the button that saves says.
+    pub save_label: &'static str,
     /// The dates read by the last dry run.
     dates: Dates,
     /// Problems from the last dry run.
@@ -729,6 +737,9 @@ impl Form {
             rules: vec![],
             plan: Box::new(|_| None),
             limits: vec![],
+            shows: vec![],
+            hidden: vec![],
+            save_label: "Save",
             dates: vec![],
             problems: vec![],
             warnings: vec![],
@@ -759,11 +770,40 @@ impl Form {
         self.limits.push((i, Box::new(f)));
         self
     }
+    /// Shows field `i` only while `f` says so, given the other fields' values. A hidden field isn't
+    /// drawn or stopped at, and the plan reads it as empty, so a saved value is cleared on save;
+    /// what was typed comes back if the field does.
+    pub fn show_if(mut self, i: usize, f: impl Fn(&Peers<'_>) -> bool + 'static) -> Self {
+        self.shows.push((i, Box::new(f)));
+        self
+    }
+    /// What the button that saves says instead of "Save" (`Record payment`).
+    pub fn save_label(mut self, label: &'static str) -> Self {
+        self.save_label = label;
+        self
+    }
+    /// Whether field `i` has a place in the form right now (see [`Form::show_if`]).
+    pub fn shown(&self, i: usize) -> bool {
+        !self.hidden.contains(&i)
+    }
+    /// The fields as the plan reads them, hidden ones empty, and which those are.
+    fn visible(&self, fields: &[Field], now: DateTime) -> (Vec<Field>, Vec<usize>) {
+        let mut out = fields.to_vec();
+        let mut hidden = vec![];
+        for (i, f) in &self.shows {
+            if !f(&Peers { fields: &out, dates: &[], now, fresh: true, seen: Default::default() }) {
+                out[*i].pending = Some(None);
+                out[*i].required = false;
+                hidden.push(*i);
+            }
+        }
+        (out, hidden)
+    }
     /// Sets the plan, runs the first dry run and selects the first editable field.
     pub fn plan(mut self, clock: &dyn Clock, p: impl Fn(&mut Vals<'_>) -> Option<Out> + 'static) -> Self {
         self.plan = Box::new(p);
-        self.sel = self.fields.iter().position(|f| !f.read_only).unwrap_or(0);
         self.revalidate(clock);
+        self.sel = (0..self.fields.len()).find(|&i| self.stops_at(i)).unwrap_or(0);
         self
     }
 
@@ -774,6 +814,7 @@ impl Form {
     }
 
     fn run_on(&self, fields: &[Field], clock: &dyn Clock) -> (Option<Out>, Vec<Problem>, Vec<String>, Dates) {
+        let fields = &self.visible(fields, clock.now_civil()).0[..];
         let mut v = Vals::new(fields, clock, &self.rules);
         let mut out = (self.plan)(&mut v);
         // The plan stops at the first unreadable or missing field, so the limits are checked
@@ -818,8 +859,9 @@ impl Form {
         if field.read_only {
             return Some("can't be changed here".into());
         }
+        let (fields, _) = self.visible(&self.fields, clock.now_civil());
         let peers = Peers {
-            fields: &self.fields,
+            fields: &fields,
             dates: &self.dates,
             now: clock.now_civil(),
             fresh: true,
@@ -835,6 +877,7 @@ impl Form {
     pub fn revalidate(&mut self, clock: &dyn Clock) {
         let (out, p, w, dates) = self.run_on(&self.fields, clock);
         self.dates = dates;
+        self.hidden = self.visible(&self.fields, clock.now_civil()).1;
         self.no_change = matches!(out, Some(Out::NoChange));
         self.problems = p;
         self.warnings = w;
@@ -887,13 +930,17 @@ impl Form {
         }
         self.revalidate(clock);
     }
+    /// Whether field `i` can be filled in now.
+    fn stops_at(&self, i: usize) -> bool {
+        !self.fields[i].read_only && self.shown(i)
+    }
     /// Moves the selection to the next/previous editable field.
     pub fn move_sel(&mut self, d: isize) {
         let n = self.fields.len() as isize;
         let mut i = self.sel as isize;
         for _ in 0..n {
             i = (i + d).clamp(0, n - 1);
-            if !self.fields[i as usize].read_only {
+            if self.stops_at(i as usize) {
                 self.sel = i as usize;
                 return;
             }
