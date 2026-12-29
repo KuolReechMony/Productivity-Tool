@@ -6,14 +6,15 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, MouseButton, ScrollHandle, Stateful, Window, div, point, px, relative,
+    AnyElement, App, Bounds, Context, Div, FontWeight, MouseButton, Pixels, ScrollHandle, Stateful, Window, canvas,
+    div, point, px, relative,
 };
 use idazmahai_core::Id;
 use idazmahai_core::events::EventData;
 use idazmahai_core::time::{Date, DateTime, Span, Time};
 use idazmahai_engine::action::Action;
 use idazmahai_engine::input::{fmt_dt, parse_datetime};
-use idazmahai_engine::modules::events::{END, START, Week, visible_hours};
+use idazmahai_engine::modules::events::{END, SESSION, START, Week, opens_whole};
 use idazmahai_engine::screen::{Item, Tone};
 
 use super::ModuleUi;
@@ -22,25 +23,70 @@ use crate::shell::Shell;
 use crate::theme::*;
 use crate::widgets::*;
 
-/// The least height of an hour; hours grow to fill the space there is.
-const HOUR: f32 = 44.;
+/// Hours in a day.
+const DAY: f32 = 24.;
+/// The first hour in view when the calendar opens, and how many are.
+const OPENS_AT: f32 = 7.;
+const IN_VIEW: f32 = 10.;
+/// The least height of a block.
+const LINE: f32 = 16.;
+/// The height of a line of text in a block.
+const TEXT: f32 = 13.;
+/// The least width of a block that shows when it ends, and not only when it starts.
+const BOTH_TIMES: f32 = 94.;
 /// Width of the hours on the left.
 const HOURS: f32 = 56.;
-/// The least time a block takes, so that its title can be read.
-const SHORTEST: f32 = 0.5;
+/// The least height of an hour. Hours grow to fill the space there is.
+fn least(whole: bool) -> f32 {
+    if whole { 13. } else { 44. }
+}
+
+/// The height of a day, as a part of the space there is.
+fn stretch(whole: bool) -> f32 {
+    if whole { 1. } else { DAY / IN_VIEW }
+}
+
+/// Where to scroll to the next time the calendar is drawn.
+#[derive(Clone, Copy)]
+enum Goal {
+    /// This hour is the first in view.
+    Top(f32),
+    /// These hours are in view.
+    See(f32, f32),
+}
+
+/// How far down to scroll, from being at `top`, when `view` is the height there is.
+fn scrolled(goal: Goal, hour: f32, view: f32, top: f32) -> f32 {
+    let to = match goal {
+        Goal::Top(h) => h * hour,
+        Goal::See(a, b) => {
+            let (a, b) = ((a - 0.25).max(0.) * hour, b * hour);
+            // The start matters more than the end.
+            if a < top { a } else { top.max(b - view).min(a) }
+        }
+    };
+    to.clamp(0., (DAY * hour - view).max(0.))
+}
 
 /// The free time being dragged over: the day, and the half hours it began and is at.
 type Drag = Option<(Date, i32, i32)>;
+
+type Seen = (Date, Option<Id>, Option<(DateTime, DateTime)>);
 
 /// Events, on top of the shared layout.
 #[derive(Default)]
 pub struct Ui {
     drag: Rc<Cell<Drag>>,
     scroll: ScrollHandle,
-    /// The week, first hour and new event last scrolled to.
-    seen: Cell<Option<(Date, i32, bool)>>,
-    /// The event last scrolled to.
-    at: Cell<Option<Id>>,
+    /// The user's choice of seeing the whole day; `None` is what Settings says.
+    whole: Cell<Option<bool>>,
+    /// Height of an hour when last drawn.
+    hour: Rc<Cell<f32>>,
+    /// Width of the week when last drawn.
+    wide: Rc<Cell<f32>>,
+    goal: Rc<Cell<Option<Goal>>>,
+    /// The week, selected row and new event last scrolled for.
+    seen: Cell<Option<Seen>>,
 }
 
 /// A stretch of one day taken by an event, in hours from midnight.
@@ -61,8 +107,8 @@ fn part(day: Date, start: DateTime, end: DateTime) -> Option<Part> {
 }
 
 /// Puts parts that overlap side by side: for each, its lane and how many lanes it shares the
-/// width with. `parts` start in order.
-fn lanes(parts: &[Part]) -> Vec<(usize, usize)> {
+/// width with. `parts` start in order, and each takes at least `shortest` hours.
+fn lanes(parts: &[Part], shortest: f32) -> Vec<(usize, usize)> {
     let mut out = vec![(0, 1); parts.len()];
     let mut group = 0;
     let mut ends: Vec<f32> = vec![];
@@ -72,7 +118,7 @@ fn lanes(parts: &[Part]) -> Vec<(usize, usize)> {
             ends.clear();
             group = i;
         }
-        let end = p.to.max(p.from + SHORTEST);
+        let end = p.to.max(p.from + shortest);
         let lane = match ends.iter().position(|e| *e <= p.from) {
             Some(l) => {
                 ends[l] = end;
@@ -175,23 +221,78 @@ fn editing(shell: &Shell) -> bool {
 }
 
 impl Ui {
-    /// The first and last hour to draw: the chosen ones, and more if something is outside.
-    fn range(&self, shell: &Shell, week: &Week) -> (i32, i32) {
-        let (a, b) = visible_hours(&shell.ws.options);
-        let mut out = (i32::from(a), i32::from(b));
-        let events = shell.ws.rows.iter().filter_map(|r| week.times(r.id));
-        for (start, end) in events.chain(draft(shell)) {
-            for p in (0..7).filter_map(|d| part(plus(week.first(), d), start, end)) {
-                out = (out.0.min(p.from.floor() as i32), out.1.max(p.to.ceil() as i32));
-            }
-        }
-        out
+    /// The whole day is squeezed into view, and not only its working hours.
+    fn whole(&self, shell: &Shell) -> bool {
+        self.whole.get().unwrap_or_else(|| opens_whole(&shell.ws.options))
     }
 
-    fn day(&self, shell: &Shell, week: &Week, day: Date, hours: (i32, i32), cx: &mut Context<Shell>) -> Div {
+    /// Scrolls by half of what is in view.
+    fn page(&self, by: f32, cx: &mut Context<Shell>) {
+        let top = -f32::from(self.scroll.offset().y) / self.hour.get().max(1.);
+        self.goal.set(Some(Goal::Top(top + by * IN_VIEW / 2.)));
+        cx.notify();
+    }
+
+    fn toggle_whole(&self, shell: &Shell, cx: &mut Context<Shell>) {
+        self.whole.set(Some(!self.whole(shell)));
+        self.goal.set(Some(Goal::Top(OPENS_AT)));
+        cx.notify();
+    }
+
+    /// Scrolls to a new event, or to the one that was just selected.
+    fn follow(&self, shell: &Shell, week: &Week) {
+        let new = draft(shell);
+        let chosen = shell.ws.selected().map(|r| r.id);
+        let now = (week.first(), chosen, new);
+        let Some(before) = self.seen.replace(Some(now)) else {
+            self.goal.set(Some(Goal::Top(OPENS_AT)));
+            return;
+        };
+        let target = if new.is_some() {
+            new.filter(|_| new != before.2)
+        } else if chosen != before.1 && (before.0 == now.0 || shell.ws.cursor > 0) {
+            // Another week starts with its first row selected; that is not the user's choice.
+            chosen.and_then(|id| week.times(id))
+        } else {
+            None
+        };
+        // One that began before this week is at the top of its first day.
+        let on = |(a, b): (DateTime, DateTime)| part(a.date().max(week.first()), a, b);
+        if let Some(p) = target.and_then(on) {
+            self.goal.set(Some(Goal::See(p.from, p.to)));
+        }
+    }
+
+    /// Scrolls once the height there is, is known: before the hours are drawn over it.
+    fn measure(&self, whole: bool) -> impl IntoElement + use<> {
+        let (scroll, hour, goal) = (self.scroll.clone(), self.hour.clone(), self.goal.clone());
+        let wide = self.wide.clone();
+        let before = move |at: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+            let view = f32::from(at.size.height);
+            let now = (view * stretch(whole) / DAY).max(least(whole));
+            let old = hour.replace(now);
+            let mut top = -f32::from(scroll.offset().y);
+            let width = f32::from(at.size.width);
+            if wide.replace(width) != width || old != now {
+                // The same hour stays at the top. What fits in a block has changed too.
+                top *= if old > 0. { now / old } else { 1. };
+                window.on_next_frame(|window, _| window.refresh());
+            }
+            let goal = goal.take().unwrap_or(Goal::Top(top / now));
+            scroll.set_offset(point(px(0.), px(-scrolled(goal, now, view, top))));
+        };
+        canvas(before, |_, _, _, _| {}).absolute().size_full()
+    }
+
+    fn day(&self, shell: &Shell, week: &Week, day: Date, cx: &mut Context<Shell>) -> Div {
         let now = shell.ws.clock().now_civil();
-        let tall = (hours.1 - hours.0) as f32;
-        let place_at = |p: Part| (relative((p.from - hours.0 as f32) / tall), relative((p.to - p.from) / tall));
+        let hour = self.hour.get().max(least(true));
+        let place_at = |p: Part| (relative(p.from / DAY), relative((p.to - p.from) / DAY));
+        let column = (self.wide.get() - HOURS) / 7.;
+        let room = |p: Part, of: usize| Room {
+            lines: (((p.to - p.from) * hour - 4.) / TEXT) as usize,
+            both: column / of as f32 >= BOTH_TIMES,
+        };
         let mut events: Vec<(usize, &Item, DateTime, DateTime, Part)> = shell
             .ws
             .rows
@@ -204,14 +305,14 @@ impl Ui {
             .collect();
         // Rows may be sorted by something else.
         events.sort_by(|x, y| x.4.from.total_cmp(&y.4.from));
-        let at = lanes(&events.iter().map(|e| e.4).collect::<Vec<_>>());
-        let free: Vec<_> = (hours.0 * 2..hours.1 * 2).map(|half| self.free(day, half, cx)).collect();
+        let at = lanes(&events.iter().map(|e| e.4).collect::<Vec<_>>(), LINE / hour);
+        let free: Vec<_> = (0..48).map(|half| self.free(day, half, cx)).collect();
         let blocks = events.into_iter().zip(at).map(|((i, r, a, b, p), (lane, of))| {
             let (top, h) = place_at(p);
             let on = i == shell.ws.cursor && shell.ws.form.as_ref().is_none_or(|f| !f.is_new);
-            event_block(r, a, b, p, on)
+            event_block(r, a, b, room(p, of), on)
                 .id(("event", i))
-                .occlude()
+                .block_mouse_except_scroll()
                 .top(top)
                 .h(h)
                 .left(relative(lane as f32 / of as f32))
@@ -231,11 +332,10 @@ impl Ui {
             frame().top(top).h(h).left_0().w_full().child(
                 inside(true, Tone::Accent)
                     .child(div().truncate().text_color(accent()).child("New event"))
-                    .child(figures(hours_text(a, b), accent())),
+                    .when(room(p, 1).lines > 1, |d| d.child(figures(room(p, 1).time(a, b), accent()))),
             )
         });
         let line_now = part(day, now, now.saturating_add(Span::new().minutes(1)))
-            .filter(|p| p.from >= hours.0 as f32 && p.from < hours.1 as f32)
             .map(|p| div().absolute().left_0().w_full().h(px(1.)).bg(accent()).top(place_at(p).0));
         div()
             .relative()
@@ -307,7 +407,14 @@ impl Ui {
                     .child(
                         div()
                             .min_w_0()
-                            .child(div().truncate().child(r.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(is_session(r), |d| d.child(icon("school", 15., accent())))
+                                    .child(div().min_w_0().truncate().child(r.title.clone())),
+                            )
                             .child(figures(when, if state == Tone::Accent { accent() } else { dim() })),
                     )
                     .child(badge(r.status.clone(), state))
@@ -323,7 +430,7 @@ impl Ui {
         });
         let today = shell.ws.clock().today();
         let this = week.first() <= today && today <= week.last();
-        let title = if this { "Events this week".to_string() } else { format!("Events in week {}", week.number()) };
+        let title = if this { "This week".to_string() } else { format!("Week {}", week.number()) };
         div()
             .size_full()
             .flex()
@@ -340,7 +447,7 @@ impl Ui {
                     .border_b_1()
                     .border_color(line())
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(figures(events(n), dim())),
+                    .child(figures(counts(rows), dim())),
             )
             .child(div().id("week-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(list).when(
                 n == 0,
@@ -367,8 +474,16 @@ impl Ui {
     }
 }
 
-fn events(n: usize) -> String {
-    if n == 1 { "1 event".into() } else { format!("{n} events") }
+fn is_session(r: &Item) -> bool {
+    r.record == SESSION
+}
+
+/// `3 events`, `1 event · 12 classes`.
+fn counts(rows: &[Item]) -> String {
+    let some = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    let classes = rows.iter().filter(|r| is_session(r)).count();
+    let events = some(rows.len() - classes, "event", "events");
+    if classes == 0 { events } else { format!("{events} · {}", some(classes, "class", "classes")) }
 }
 
 fn length(a: DateTime, b: DateTime) -> String {
@@ -388,9 +503,22 @@ fn figures(text: String, color: gpui_kit::Rgba) -> Div {
     div().truncate().font_family(MONO).text_size(px(12.)).text_color(color).child(text)
 }
 
+/// What fits in a block.
+#[derive(Clone, Copy)]
+struct Room {
+    lines: usize,
+    both: bool,
+}
+
+impl Room {
+    fn time(self, a: DateTime, b: DateTime) -> String {
+        if self.both { hours_text(a, b) } else { a.strftime("%H:%M").to_string() }
+    }
+}
+
 /// The place of a block in its day, with a little room around it. Set its top, height and left.
 fn frame() -> Div {
-    div().absolute().min_h(px(22.)).px(px(2.)).py(px(1.))
+    div().absolute().min_h(px(LINE)).px(px(2.)).py(px(0.5))
 }
 
 /// The box of a block.
@@ -409,20 +537,33 @@ fn inside(on: bool, t: Tone) -> Div {
         .border_color(edge)
         .bg(back)
         .text_size(px(12.))
-        .line_height(px(17.))
+        .line_height(px(TEXT))
 }
 
-fn event_block(r: &Item, a: DateTime, b: DateTime, p: Part, on: bool) -> Div {
+fn event_block(r: &Item, a: DateTime, b: DateTime, room: Room, on: bool) -> Div {
     let state = r.glyph.1;
     let color = match state {
         Tone::Fg => dim(),
         t => tone(t),
     };
+    // A long title takes the lines that the time leaves.
+    let title = div().min_w_0().font_weight(FontWeight::MEDIUM);
+    let title = match room.lines {
+        0..=2 => title.truncate(),
+        n => title.line_clamp(n - 1),
+    };
     frame().cursor_pointer().child(
         inside(on, state)
-            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(r.title.clone()))
-            // A shorter one has no room for a second line; its time is in the list.
-            .when(p.to - p.from >= 1., |d| d.child(figures(hours_text(a, b), color))),
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_1()
+                    .when(is_session(r), |d| d.child(icon("school", 13., accent())))
+                    .child(title.child(r.title.clone())),
+            )
+            // The time of a short one is only in the list.
+            .when(room.lines > 1, |d| d.child(figures(room.time(a, b), color))),
     )
 }
 
@@ -452,6 +593,7 @@ impl ModuleUi for Ui {
                 .child(icon(name, 16., fg()))
                 .on_click(cx.listener(move |s, _, _, cx| turn(s, by, cx)))
         };
+        let whole = if self.whole(shell) { "07:00 – 17:00" } else { "Whole day" };
         let right = match dragged(self.drag.get()).or_else(|| draft(shell)) {
             Some((a, b)) => figures(format!("{} · {}", a.strftime("%a %-d"), hours_text(a, b)), accent()),
             None => figures(shell.ws.clock().tz().iana_name().unwrap_or("Local time").to_string(), dim()),
@@ -474,8 +616,10 @@ impl ModuleUi for Ui {
                 .child(arrow("week-on", "chevron_right", 1, cx))
                 .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(week_text(week)))
                 .child(badge(format!("W{}", week.number()), Tone::Accent))
-                .child(div().flex_1())
-                .child(right)
+                .child(div().flex_1().min_w_0().flex().justify_end().child(right))
+                .child(button("whole-day", whole, "w", Btn::Plain).on_click(cx.listener(|s, _, window, cx| {
+                    s.ui().key(s, "w", window, cx);
+                })))
                 .into_any_element(),
         )
     }
@@ -487,29 +631,8 @@ impl ModuleUi for Ui {
         let shell = &*shell;
         let week = shell.ws.view().week()?;
         let today = shell.ws.clock().today();
-        let hours = self.range(shell, week);
-        let new = draft(shell);
-        let seen = (week.first(), hours.0, new.is_some());
-        if self.seen.replace(Some(seen)) != Some(seen) {
-            // Starts at the new event, or at the morning if the night is shown too.
-            let from = new.map_or(8, |(a, _)| i32::from(a.hour()) - 1).max(hours.0) - hours.0;
-            self.scroll.set_offset(point(px(0.), px(-HOUR * from as f32)));
-        }
-        // The selected event stays in sight.
-        let chosen = shell.ws.selected().map(|r| r.id);
-        if self.at.replace(chosen) != chosen
-            && new.is_none()
-            && let Some((a, _)) = chosen.and_then(|id| week.times(id))
-        {
-            let (view, tall) = (f32::from(self.scroll.bounds().size.height), HOUR * (hours.1 - hours.0) as f32);
-            // An event from the week before begins at the top.
-            let hour = if a.date() < week.first() { 0. } else { f32::from(a.hour()) };
-            let y = (hour - hours.0 as f32) * HOUR;
-            let top = -f32::from(self.scroll.offset().y);
-            if view > 0. && tall > view && (y < top || y + HOUR > top + view) {
-                self.scroll.set_offset(point(px(0.), px(-(y - HOUR).clamp(0., tall - view))));
-            }
-        }
+        let whole = self.whole(shell);
+        self.follow(shell, week);
         let (up, out) = (self.drag.clone(), self.drag.clone());
         let days: Vec<Date> = (0..7).map(|d| plus(week.first(), d)).collect();
         let head = days.iter().map(|d| {
@@ -526,19 +649,22 @@ impl ModuleUi for Ui {
                 .child(d.strftime("%a").to_string())
                 .child(div().font_family(MONO).child(d.strftime("%d").to_string()))
         });
-        let gutter = (hours.0..hours.1).map(|h| {
+        // Every other hour when there is no room for all.
+        let every = if self.hour.get() < 16. { 2 } else { 1 };
+        let gutter = (0..24).map(|h| {
             div()
                 .flex_1()
                 .min_h_0()
                 .border_b_1()
                 .border_color(line())
-                .pt(px(2.))
+                .line_height(px(15.))
+                .overflow_hidden()
                 .pr_2()
                 .text_right()
                 .font_family(MONO)
                 .text_size(px(12.))
                 .text_color(dim())
-                .child(format!("{h:02}:00"))
+                .when(h % every == 0, |d| d.child(format!("{h:02}:00")))
         });
         Some(
             div()
@@ -559,41 +685,39 @@ impl ModuleUi for Ui {
                         .children(head),
                 )
                 .child(
-                    div()
-                        .id("week")
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |s, _, window, cx| {
-                                if let Some((a, b)) = dragged(up.take()) {
-                                    place(s, a, b, window, cx);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(move |_, _, _, cx| {
-                                if out.take().is_some() {
+                    div().relative().flex_1().min_h_0().child(self.measure(whole)).child(
+                        div()
+                            .id("week")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |s, _, window, cx| {
+                                    if let Some((a, b)) = dragged(up.take()) {
+                                        place(s, a, b, window, cx);
+                                    }
                                     cx.notify();
-                                }
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_grow(1.)
-                                .flex_shrink_0()
-                                .min_h(px(HOUR * (hours.1 - hours.0) as f32))
-                                .child(div().w(px(HOURS)).flex_none().flex().flex_col().bg(bar()).children(gutter))
-                                .children(days.iter().map(|d| self.day(shell, week, *d, hours, cx)))
-                                .into_any_element(),
-                        ),
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(move |_, _, _, cx| {
+                                    if out.take().is_some() {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .w_full()
+                                    .h(relative(stretch(whole)))
+                                    .min_h(px(least(whole) * DAY))
+                                    .child(div().w(px(HOURS)).flex_none().flex().flex_col().bg(bar()).children(gutter))
+                                    .children(days.iter().map(|d| self.day(shell, week, *d, cx))),
+                            ),
+                    ),
                 )
                 .into_any_element(),
         )
@@ -608,20 +732,21 @@ impl ModuleUi for Ui {
     }
 
     fn extra(&self, shell: &mut Shell, item: &Item, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
-        // Stats' rows aren't events.
         let ws = &shell.ws;
         let id: Id = item.id;
-        let e: EventData = ws.db().get(id).ok()??;
-        let now = ws.clock().now();
-        let days = (e.start.date() - ws.clock().today()).get_days();
-        let day = |t: idazmahai_core::time::Timestamp| t.to_zoned(ws.clock().tz()).date().to_string();
-        let stats = div()
-            .grid()
-            .grid_cols(2)
-            .gap(px(8.))
-            .child(stat("Created", dates(&day(e.meta.created_at)), Tone::Fg))
-            .child(stat("Times rescheduled", ws.times("reschedule").to_string(), Tone::Fg))
-            .when(e.start_at() > now, |d| d.child(stat("Days until it starts", days.to_string(), Tone::Fg)));
+        let e = ws.db().get::<EventData>(id).ok().flatten();
+        let stats = e.map(|e| {
+            let now = ws.clock().now();
+            let days = (e.start.date() - ws.clock().today()).get_days();
+            let day = |t: idazmahai_core::time::Timestamp| t.to_zoned(ws.clock().tz()).date().to_string();
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap(px(8.))
+                .child(stat("Created", dates(&day(e.meta.created_at)), Tone::Fg))
+                .child(stat("Times rescheduled", ws.times("reschedule").to_string(), Tone::Fg))
+                .when(e.start_at() > now, |d| d.child(stat("Days until it starts", days.to_string(), Tone::Fg)))
+        });
         let back = (in_calendar(shell) && shell.ws.form.is_none()).then(|| {
             div().flex().child(button("back-to-week", "Back to the week", "Esc", Btn::Plain).on_click(cx.listener(
                 |s, _, _, cx| {
@@ -630,15 +755,16 @@ impl ModuleUi for Ui {
                 },
             )))
         });
-        Some(
+        // Stats' rows aren't events, and a course session's are in School.
+        (stats.is_some() || back.is_some()).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(crate::details::block("Stats").child(stats))
+                .children(stats.map(|x| crate::details::block("Stats").child(x)))
                 .children(back)
-                .into_any_element(),
-        )
+                .into_any_element()
+        })
     }
 
     fn hints(&self, shell: &Shell) -> Vec<(&'static str, &'static str)> {
@@ -646,7 +772,15 @@ impl ModuleUi for Ui {
             return vec![];
         }
         let last = if shell.ws.details { ("escape", "back to the week") } else { ("enter", "details") };
-        vec![("h/l", "week"), ("t", "today"), ("j/k", "event"), last, (keys::key(Action::New), "new"), ("←/→", "tabs")]
+        vec![
+            ("h/l", "week"),
+            ("t", "today"),
+            ("w", "whole day"),
+            ("j/k", "event"),
+            last,
+            (keys::key(Action::New), "new"),
+            ("←/→", "tabs"),
+        ]
     }
 
     fn status(&self, shell: &Shell) -> Option<String> {
@@ -656,7 +790,7 @@ impl ModuleUi for Ui {
         let week = shell.ws.view().week()?;
         let rows = &shell.ws.rows;
         let total = rows.iter().filter_map(|r| week.times(r.id)).map(|(a, b)| b.duration_since(a).as_mins()).sum();
-        let n = events(rows.len());
+        let n = counts(rows);
         Some(format!("Week {} · {n} · {} scheduled", week.number(), minutes_text(total)))
     }
 
@@ -668,6 +802,9 @@ impl ModuleUi for Ui {
             "h" => turn(shell, -1, cx),
             "l" => turn(shell, 1, cx),
             "t" => turn(shell, 0, cx),
+            "w" => self.toggle_whole(shell, cx),
+            "pageup" => self.page(-1., cx),
+            "pagedown" => self.page(1., cx),
             "escape" if shell.ws.details => shell.ws.details = false,
             _ => return false,
         }
@@ -682,9 +819,25 @@ mod tests {
     #[test]
     fn overlapping_events_share_the_width() {
         let p = |from, to| Part { from, to };
-        assert_eq!(lanes(&[p(9., 10.), p(10., 11.)]), [(0, 1), (0, 1)]);
-        assert_eq!(lanes(&[p(9., 11.), p(10., 12.), p(11., 12.), p(13., 14.)]), [(0, 2), (1, 2), (0, 2), (0, 1)]);
-        assert_eq!(lanes(&[p(9., 9.1), p(9.2, 10.)]), [(0, 2), (1, 2)], "a short one still needs room for its title");
+        assert_eq!(lanes(&[p(9., 10.), p(10., 11.)], 0.5), [(0, 1), (0, 1)]);
+        assert_eq!(lanes(&[p(9., 11.), p(10., 12.), p(11., 12.), p(13., 14.)], 0.5), [(0, 2), (1, 2), (0, 2), (0, 1)]);
+        assert_eq!(
+            lanes(&[p(9., 9.1), p(9.2, 10.)], 0.5),
+            [(0, 2), (1, 2)],
+            "a short one still needs room for its title"
+        );
+    }
+
+    #[test]
+    fn scrolling_keeps_an_event_in_view() {
+        // Ten hours of 50 px in view.
+        let to = |goal, top| scrolled(goal, 50., 500., top);
+        assert_eq!(to(Goal::Top(7.), 0.), 350.);
+        assert_eq!(to(Goal::Top(20.), 0.), 700., "not past midnight");
+        assert_eq!(to(Goal::See(9., 10.), 350.), 350., "it already is");
+        assert_eq!(to(Goal::See(18., 19.), 350.), 450.);
+        assert_eq!(to(Goal::See(2., 3.), 350.), 87.5);
+        assert_eq!(scrolled(Goal::Top(7.), 20., 480., 0.), 0., "the whole day fits");
     }
 
     #[test]

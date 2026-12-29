@@ -89,8 +89,12 @@ pub fn taken(a: Action, k: &str) -> Option<String> {
     for m in idazmahai_engine::modules::all() {
         for v in &m.views {
             let offered = v.actions();
-            if k == "t" && v.week().is_some() && offered.iter().any(|(x, _)| *x == a) {
-                return Some("go to this week".into());
+            let calendar = [("t", "go to this week"), ("w", "whole day")];
+            if let Some((_, what)) = calendar.into_iter().find(|(t, _)| *t == k)
+                && v.week().is_some()
+                && offered.iter().any(|(x, _)| *x == a)
+            {
+                return Some(what.into());
             }
             // Contacts and links are copied with keys of their own.
             let copies = matches!((v.name(), k), ("Contacts", "y" | "c") | ("Links", "y"));

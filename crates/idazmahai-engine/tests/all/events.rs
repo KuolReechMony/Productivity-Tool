@@ -88,3 +88,38 @@ fn a_new_event_starts_in_the_week_on_show() {
     t.save();
     assert_eq!(t.titles(), ["Workshop"], "the calendar goes to its week");
 }
+
+#[test]
+fn course_sessions_are_in_the_calendar() {
+    let mut t = fresh();
+    t.go(Module::College, "Courses");
+    t.create(&[(0, "CS 412"), (1, "Systems"), (2, "Fall"), (3, "2026-12-01"), (4, "2027-01-31")]);
+    t.go(Module::College, "Sessions");
+    for day in ["2026-12-15", "2026-12-16", "2026-12-22"] {
+        t.create(&[(0, "CS 412"), (3, "Clocks"), (4, &format!("{day} 09:00")), (5, &format!("{day} 10:00"))]);
+    }
+    t.go(Module::Events, "Upcoming");
+    add(&mut t, "Dentist", "2026-12-15 12:00", "2026-12-15 13:00");
+    assert_eq!(t.titles(), ["Dentist"], "only the Calendar has sessions");
+    t.go(Module::Events, "Calendar");
+    let records = |t: &T| t.ws.rows.iter().map(|r| r.record).collect::<Vec<_>>();
+    assert_eq!(records(&t), ["CourseSession", "Event", "CourseSession"], "of this week, by their start");
+    assert!(t.ws.rows.iter().all(|r| r.cells.len() == t.ws.view().columns().len()));
+    let id = t.ws.rows[0].id;
+    let times = t.ws.view().week().unwrap().times(id).unwrap();
+    assert_eq!(times, (date(2026, 12, 15).at(9, 0, 0, 0), date(2026, 12, 15).at(10, 0, 0, 0)));
+
+    // They are School's: its actions and its form.
+    t.ws.select_row(0);
+    assert_eq!(offered(&t), [Action::Cancel, Action::OpenInModule]);
+    t.act(Action::Edit);
+    assert_eq!(t.ws.form.as_ref().unwrap().record, "session");
+    t.ws.discard();
+    t.done(Action::Cancel);
+    assert_eq!(records(&t), ["Event", "CourseSession"], "a cancelled one isn't on");
+    t.ws.select_row(1);
+    let id = t.ws.rows[1].id;
+    t.done(Action::OpenInModule);
+    assert_eq!((t.ws.module().module, t.ws.view().name()), (Module::College, "Sessions"));
+    assert_eq!(t.ws.selected().unwrap().id, id);
+}
