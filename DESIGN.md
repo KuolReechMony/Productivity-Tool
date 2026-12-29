@@ -13,9 +13,8 @@ recorded in an append-only history, and secrets (API keys, the two-factor secret
 that only exists while the app is unlocked. It runs on Linux (Fedora is the main target) and
 Windows.
 
-This repository holds everything but the interface. The terminal app that used to be here is
-gone; a desktop app built with gpui will take its place. What follows describes behaviour any
-interface gets from the engine; keys and layout are the interface's own.
+The interface is a desktop app built with gpui. What follows describes behaviour any interface
+gets from the engine; keys and layout are the interface's own (`crates/idazmahai-app/README.md`).
 
 ## 2. Ideas that apply everywhere
 
@@ -272,11 +271,12 @@ idazmahai-vault   password and two-factor login, recovery, the key hierarchy, se
 idazmahai-engine  everything an interface needs and no interface: the workspace (login, lists,
                   search, actions, forms), every module's views, statistics and notifications,
                   paths, config, doctor/backup, feed clients and the sync worker (`feeds/`).
+idazmahai-app     the desktop app: draws the engine with gpui and passes on what is typed.
 xtask             `cargo xtask rule-coverage`.
 ```
 `core` depends on nothing in the workspace; `store` and `vault` depend only on `core`;
-`engine` puts them together and knows no key, colour or window. The desktop app will be a crate
-that depends on `engine`.
+`engine` puts them together and knows no key, colour or window. `app` depends on `engine`
+and holds no rule of its own.
 
 ### Where a rule is enforced
 In the lowest layer that can see everything it needs: in `core` if one record is enough

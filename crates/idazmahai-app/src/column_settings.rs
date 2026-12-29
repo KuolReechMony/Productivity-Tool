@@ -34,9 +34,15 @@ impl Shell {
             }
             seen.push(table);
             let name = ws.table_name(view);
-            rows.extend(v.columns().into_iter().enumerate().filter(|(_, c)| !c.name.is_empty()).map(|(index, col)| {
-                Row { view, table, index, col, shown: ws.columns.shown(&name, &col) }
-            }));
+            rows.extend(
+                v.columns().into_iter().enumerate().filter(|(_, c)| !c.name.is_empty()).map(|(index, col)| Row {
+                    view,
+                    table,
+                    index,
+                    col,
+                    shown: ws.columns.shown(&name, &col),
+                }),
+            );
         }
         rows
     }
@@ -156,18 +162,12 @@ impl Shell {
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(r.col.name))
                     .child(badge(state, t)),
             )
-            .child(
-                div()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(!r.col.about.is_empty(), |d| d.child(r.col.about))
-                    .child(div().text_color(dim()).text_size(px(12.)).child(format!(
-                        "A column of {}. Hiding it only changes the table: its value stays in the details.",
-                        r.table
-                    ))),
-            )
+            .child(div().p_4().flex().flex_col().gap_3().when(!r.col.about.is_empty(), |d| d.child(r.col.about)).child(
+                div().text_color(dim()).text_size(px(12.)).child(format!(
+                    "A column of {}. Hiding it only changes the table: its value stays in the details.",
+                    r.table
+                )),
+            ))
             .into_any_element()
     }
 }

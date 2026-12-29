@@ -140,9 +140,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Someone is here: puts off the auto-lock.
+    /// Someone is here: puts off the auto-lock, and keeps an opened security row open.
     pub fn touch(&mut self) {
         self.last_input = Instant::now();
+        self.ws.keep_peek();
     }
 
     /// Locks and shows the login. An open form is kept for after.
@@ -658,6 +659,8 @@ impl Shell {
             vec![("enter", "open"), ("y", "copy"), ("escape", "back")]
         } else if self.settings {
             vec![("j/k", "move"), ("space", "switch"), ("?", "all keys")]
+        } else if !ws.view().lifecycle() {
+            vec![("j/k", "move"), ("/", "search"), ("?", "all keys")]
         } else {
             vec![("j/k", "move"), ("n", "new"), ("e", "edit"), ("/", "search"), ("?", "all keys")]
         };
@@ -724,11 +727,7 @@ impl Shell {
                 .child(icon("search", 15., dim()))
                 .child(Input::new(i).appearance(false))
         });
-        let right = if self.settings {
-            self.column_about()
-        } else {
-            self.right_panel(window, cx)
-        };
+        let right = if self.settings { self.column_about() } else { self.right_panel(window, cx) };
         let bottom = if self.asking.is_some() { self.asking_panel(cx) } else { self.form_panel(cx) };
         div()
             .size_full()
@@ -786,7 +785,9 @@ pub fn status_bar(text: String, color: gpui_kit::Rgba, hints: &[(&str, &str)]) -
         .text_size(px(12.))
         .text_color(dim())
         .child(div().min_w_0().truncate().text_color(color).child(text))
-        .child(div().flex().flex_none().gap_3().children(hints.iter().map(|(k, w)| hint(keys::shown(k), w.to_string()))))
+        .child(
+            div().flex().flex_none().gap_3().children(hints.iter().map(|(k, w)| hint(keys::shown(k), w.to_string()))),
+        )
 }
 
 /// A box over the dimmed screen.

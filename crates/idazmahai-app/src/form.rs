@@ -5,8 +5,8 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Window, anchored, deferred, div, px,
-    relative,
+    Anchor, AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Window, anchored, deferred, div,
+    px, relative,
 };
 use idazmahai_core::Id;
 use idazmahai_core::time::Date;
@@ -96,8 +96,7 @@ impl Editor {
                 Kind::Choice | Kind::Multi if f.creates.is_some() => "type to find or create",
                 k => k.hint(),
             };
-            let line =
-                cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text).masked(masked));
+            let line = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(text).masked(masked));
             out._changes = Some(cx.subscribe_in(&line, window, move |s, line, e: &InputEvent, window, cx| {
                 let text = line.read(cx).value().to_string();
                 s.input_event(slot, e, text, window, cx);
@@ -293,14 +292,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Why `text` (a day the calendar offers) can't be picked, if it can't.
-    fn day_problem(&self, slot: Slot, text: &str) -> Option<String> {
+    /// Why `day` can't be picked, if it can't.
+    fn day_problem(&self, slot: Slot, day: Date) -> Option<String> {
+        let clock = self.ws.clock();
         match slot {
-            Slot::Ask => self.asking.as_ref()?.ask.check(text, self.ws.clock()),
-            Slot::Form(i) => {
-                let p = self.ws.form.as_ref()?.preview(i, text, self.ws.clock());
-                p.problems.into_iter().find(|p| p.field == Some(i) && p.message != "required").map(|p| p.message)
-            }
+            Slot::Ask => self.asking.as_ref()?.ask.day_problem(day, clock),
+            Slot::Form(i) => self.ws.form.as_ref()?.day_problem(i, day, clock),
         }
     }
 
@@ -312,7 +309,7 @@ impl Shell {
         c.shift_days(days);
         let on = if days == 0 { months.signum() } else { days.signum() };
         for _ in 0..SKIP_DAYS {
-            if self.day_problem(slot, &c.text()).is_none() {
+            if self.day_problem(slot, c.cursor).is_none() {
                 self.pick_day(slot, c, window, cx);
                 return;
             }
@@ -542,12 +539,22 @@ impl Shell {
                 .pt_2()
                 .border_t_1()
                 .border_color(line())
-                .child(div().flex_1().min_w_0().flex().flex_wrap().gap_x_3().text_size(px(12.)).children(
-                    form.problems
-                        .iter()
-                        .map(|p| div().text_color(error()).child(format!("• {}", full_problem(form, p.field, &p.message))))
-                        .chain(form.warnings.iter().map(|w| div().text_color(warn()).child(format!("• {}", sentence(w))))),
-                ))
+                .child(
+                    div().flex_1().min_w_0().flex().flex_wrap().gap_x_3().text_size(px(12.)).children(
+                        form.problems
+                            .iter()
+                            .map(|p| {
+                                div()
+                                    .text_color(error())
+                                    .child(format!("• {}", full_problem(form, p.field, &p.message)))
+                            })
+                            .chain(
+                                form.warnings
+                                    .iter()
+                                    .map(|w| div().text_color(warn()).child(format!("• {}", sentence(w)))),
+                            ),
+                    ),
+                )
                 .child(
                     button("cancel", "Cancel", "Esc", Btn::Plain)
                         .on_click(cx.listener(|s, _, window, cx| s.leave_form(window, cx))),
@@ -669,13 +676,18 @@ impl Shell {
         let Some(l) = &e.line else { return boxed.into_any_element() };
         let input = Input::new(l).appearance(false);
         if let Some(Picker::List(list)) = &e.picker {
-            let chosen: Vec<String> = if list.multi {
-                list.selected_labels()
-            } else {
-                f.value().map(|_| f.display()).into_iter().collect()
-            };
+            let chosen: Vec<String> =
+                if list.multi { list.selected_labels() } else { f.value().map(|_| f.display()).into_iter().collect() };
             let chip = |s: String| {
-                div().flex_none().max_w_full().truncate().px_2().rounded(px(4.)).bg(selected()).text_size(px(12.)).child(s)
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .truncate()
+                    .px_2()
+                    .rounded(px(4.))
+                    .bg(selected())
+                    .text_size(px(12.))
+                    .child(s)
             };
             return boxed
                 .flex_wrap()
@@ -704,17 +716,9 @@ impl Shell {
             div()
                 .h_0()
                 .child(
-                    deferred(
-                        anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(
-                            div()
-                                .occlude()
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(faint())
-                                .bg(panel())
-                                .child(content),
-                        ),
-                    )
+                    deferred(anchored().anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(
+                        div().occlude().rounded(px(4.)).border_1().border_color(faint()).bg(panel()).child(content),
+                    ))
                     .with_priority(1),
                 )
                 .into_any_element(),
@@ -736,7 +740,7 @@ impl Shell {
                 .child(icon(name, 16., fg()))
                 .on_click(cx.listener(move |s, _, window, cx| s.move_day(slot, 0, months, window, cx)))
         };
-        let why = self.day_problem(slot, &c.text());
+        let why = self.day_problem(slot, c.cursor);
         let mut grid = div().grid().grid_cols(7).gap(px(2.));
         for w in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
             grid = grid.child(day_cell(w.into()).text_color(faint()));
@@ -744,7 +748,7 @@ impl Shell {
         for n in -back..42 - back {
             let d: Date = day(n);
             let there = Calendar { cursor: d, ..c.clone() };
-            let blocked = self.day_problem(slot, &there.text()).is_some();
+            let blocked = self.day_problem(slot, d).is_some();
             let cell = day_cell(d.day().to_string());
             grid = grid.child(
                 cell.id(("day", (n + back) as usize))
@@ -761,9 +765,7 @@ impl Shell {
                         }
                     })
                     .when(!blocked, |s| {
-                        s.on_click(
-                            cx.listener(move |s, _, window, cx| s.pick_day(slot, there.clone(), window, cx)),
-                        )
+                        s.on_click(cx.listener(move |s, _, window, cx| s.pick_day(slot, there.clone(), window, cx)))
                     }),
             );
         }
@@ -784,15 +786,13 @@ impl Shell {
                     .child(arrow("month-on", "chevron_right", 1, cx)),
             )
             .child(grid)
-            .child(
-                div().pt_1().border_t_1().border_color(line()).map(|d| match why {
-                    Some(m) => d.text_color(error()).child(sentence(&m)),
-                    None => d.font_family(MONO).text_color(dim()).child(match c.time {
-                        Some(_) => format!("{} {}", c.cursor.strftime("%a"), c.text()),
-                        None => format!("{} {}", c.cursor.strftime("%a"), c.cursor),
-                    }),
+            .child(div().pt_1().border_t_1().border_color(line()).map(|d| match why {
+                Some(m) => d.text_color(error()).child(sentence(&m)),
+                None => d.font_family(MONO).text_color(dim()).child(match c.time {
+                    Some(_) => format!("{} {}", c.cursor.strftime("%a"), c.text()),
+                    None => format!("{} {}", c.cursor.strftime("%a"), c.cursor),
                 }),
-            )
+            }))
             .into_any_element()
     }
 
@@ -801,7 +801,8 @@ impl Shell {
         let from = l.cursor.saturating_sub(LIST_ROWS - 1);
         let mut out = div().w(px(300.)).flex().flex_col().text_size(px(12.));
         if rows.is_empty() {
-            let text = if l.opts.is_empty() && l.can_create { "Type a name to create the first one" } else { "No match" };
+            let text =
+                if l.opts.is_empty() && l.can_create { "Type a name to create the first one" } else { "No match" };
             return out.p_3().text_color(faint()).child(text).into_any_element();
         }
         for (i, r) in rows.iter().enumerate().skip(from).take(LIST_ROWS) {

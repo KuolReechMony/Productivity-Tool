@@ -112,8 +112,10 @@ fn open(ws: Workspace, config: Config) {
             app_id: Some("idazmahai".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Shell::new(ws, config.auto_lock(), window, cx)))
-            .detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| Shell::new(ws, config.auto_lock(), window, cx))
+        })
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

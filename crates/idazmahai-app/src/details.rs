@@ -237,7 +237,13 @@ fn change(action: &str) -> String {
         "trash" => "Moved to the trash".into(),
         "create" | "archive" | "unarchive" | "complete" | "duplicate" => format!("{}d", sentence(&words)),
         "start" | "restore" | "resume" | "cancel" | "reopen" => {
-            let end = if words.ends_with('e') { "d" } else if words == "cancel" { "led" } else { "ed" };
+            let end = if words.ends_with('e') {
+                "d"
+            } else if words == "cancel" {
+                "led"
+            } else {
+                "ed"
+            };
             format!("{}{end}", sentence(&words))
         }
         _ => sentence(&words),
@@ -264,9 +270,12 @@ fn detail(i: usize, d: &Detail) -> Option<AnyElement> {
     Some(match d {
         Detail::Attached(..) => return None,
         Detail::Kv(k, v, t) | Detail::IconKv(_, k, v, t) => pair(k, v, *t).into_any_element(),
-        Detail::Heading(h) => {
-            div().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(h.clone()).into_any_element()
-        }
+        Detail::Heading(h) => div()
+            .text_size(px(15.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(h.clone())
+            .into_any_element(),
         Detail::Text(t) => div().text_color(dim()).child(t.clone()).into_any_element(),
         Detail::Markdown(m) => {
             TextView::markdown(ElementId::from(("markdown", i)), m.clone()).selectable(true).into_any_element()

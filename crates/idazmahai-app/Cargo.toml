@@ -18,3 +18,8 @@ idazmahai-vault.workspace = true
 gpui-kit = "=1.2.0"
 anyhow = "1"
 secrecy = "0.10"
+
+[dev-dependencies]
+gpui-kit = { version = "=1.2.0", features = ["test-support"] }
+tempfile = "3"
+jiff.workspace = true

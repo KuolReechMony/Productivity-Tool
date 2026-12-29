@@ -220,9 +220,10 @@ impl Gate {
             Stage::TwoFactor => {
                 self.value(What::Code, cx).expose_secret().trim().len() == 6 && self.problem(What::Code, cx).is_none()
             }
-            _ => self.lines.iter().all(|(w, _)| {
-                !self.value(*w, cx).expose_secret().trim().is_empty() && self.problem(*w, cx).is_none()
-            }),
+            _ => self
+                .lines
+                .iter()
+                .all(|(w, _)| !self.value(*w, cx).expose_secret().trim().is_empty() && self.problem(*w, cx).is_none()),
         }
     }
 }
@@ -724,12 +725,14 @@ impl Shell {
                         .border_1()
                         .border_color(line())
                         .overflow_hidden()
-                        .child(half("by-key", "Recovery key", with == RecoverWith::Key).on_click(cx.listener(
-                            |s, _, window, cx| s.prove_with(RecoverWith::Key, window, cx),
-                        )))
-                        .child(half("by-code", "Recovery code", with == RecoverWith::Code).on_click(cx.listener(
-                            |s, _, window, cx| s.prove_with(RecoverWith::Code, window, cx),
-                        )))
+                        .child(
+                            half("by-key", "Recovery key", with == RecoverWith::Key)
+                                .on_click(cx.listener(|s, _, window, cx| s.prove_with(RecoverWith::Key, window, cx))),
+                        )
+                        .child(
+                            half("by-code", "Recovery code", with == RecoverWith::Code)
+                                .on_click(cx.listener(|s, _, window, cx| s.prove_with(RecoverWith::Code, window, cx))),
+                        )
                 });
                 let words = (with == RecoverWith::Key).then(|| {
                     let checked = check_recovery_words(&g.typed_words(cx));

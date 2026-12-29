@@ -41,6 +41,8 @@ jobs:
           shared-key: coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Libraries gpui links to
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo llvm-cov --workspace --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
 
   test:
@@ -61,6 +63,9 @@ jobs:
           # only main writes it, so feature branches can't evict it from the 10 GB quota.
           shared-key: ${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Libraries gpui links to
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
       # Every public item is documented (missing_docs is denied by clippy above); this also

@@ -52,7 +52,11 @@ impl Shell {
             let mut actions = vec![(Action::New, "new"), (Action::Edit, "edit")];
             if ws.view().lifecycle() {
                 let archived = ws.selected().is_some_and(|i| i.archived);
-                actions.push(if archived { (Action::Unarchive, "take out of the archive") } else { (Action::Archive, "archive") });
+                actions.push(if archived {
+                    (Action::Unarchive, "take out of the archive")
+                } else {
+                    (Action::Archive, "archive")
+                });
                 actions.push((Action::Trash, "move to the trash"));
             } else {
                 actions.clear();

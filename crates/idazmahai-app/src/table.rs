@@ -95,7 +95,11 @@ impl Shell {
             }));
         let body = if ws.rows.is_empty() {
             let filtered = !ws.search.is_empty() || ws.status_filter.is_some();
-            empty(if filtered { "Nothing matches. Esc shows everything again.".into() } else { sentence(ws.view().empty()) })
+            empty(if filtered {
+                "Nothing matches. Esc shows everything again.".into()
+            } else {
+                sentence(ws.view().empty())
+            })
         } else {
             uniform_list("rows", ws.rows.len(), cx.processor(Self::table_rows))
                 .track_scroll(&self.table_scroll)
@@ -121,9 +125,7 @@ impl Shell {
                     .border_b_1()
                     .border_color(line())
                     .map(|d| if on { d.bg(selected()) } else { d.hover(|s| s.bg(raised())) })
-                    .children(
-                        shown.iter().filter_map(|&c| Some(cell(&all[c], r.cells.get(c)?, r.archived))),
-                    )
+                    .children(shown.iter().filter_map(|&c| Some(cell(&all[c], r.cells.get(c)?, r.archived))))
                     .on_click(cx.listener(move |s, e: &gpui_kit::ClickEvent, window, cx| {
                         // A form keeps its record: the table can be read but not moved.
                         if s.ws.form.is_none() {

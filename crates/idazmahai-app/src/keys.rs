@@ -132,7 +132,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("h", "previous tab"),
     ("l", "next tab"),
     ("G", "last row"),
-    ("g", "g g first row, g and a letter: a module"),
+    ("g", "then g: first row"),
     ("n", "new"),
     ("e", "edit"),
     ("d", "move to the trash"),
@@ -143,7 +143,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("/", "search"),
     ("f", "filter by status"),
     ("o", "sort by the next column"),
-    ("1", "1 to 9: open that attached list"),
+    ("1 – 9", "open an attached list"),
     ("?", "all keys"),
 ];
 
@@ -156,8 +156,8 @@ pub const FORM: &[(&str, &str)] = &[
     ("tab", "next field"),
     ("shift-tab", "previous field"),
     ("ctrl-s", "save"),
-    ("up", "up and down: the day, or the list"),
-    ("pageup", "PageUp and PageDown: the month"),
+    ("↑ ↓", "the day, or the list"),
+    ("PgUp PgDn", "the month"),
     ("escape", "close"),
 ];
 
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn keys_have_one_name() {
-        let k = |s: &str| name(&Keystroke::parse(s).unwrap());
+        let k = |s: &'static str| name(&Keystroke::parse(s).unwrap());
         assert_eq!(k("ctrl-s"), "ctrl-s");
         assert_eq!(k("shift-c"), "C");
         assert_eq!(k("space"), "space");

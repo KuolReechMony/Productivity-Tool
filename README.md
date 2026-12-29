@@ -1,14 +1,13 @@
 # Idazmahai
 
-The core of an app for tasks, events, money, job search, school, recipes, wikis, checklists,
+An app for tasks, events, money, job search, school, recipes, wikis, checklists,
 belongings and live feeds (soccer, F1, films, weather), for Linux and Windows, written in Rust.
 Everything is stored locally; secrets are encrypted.
 
-**There is no app to run at the moment.** The terminal app has been removed and a desktop app
-built with [gpui](https://www.gpui.rs) will replace it, on top of `idazmahai-engine`. A
-copy that is already installed keeps working (except its `backup` command, which never did), and
-its database and `config.toml` are the ones the new app will open. Its source is in the history:
-`git log -- crates/idazmahai-app`.
+The desktop app, `crates/idazmahai-app`, is built with [gpui](https://www.gpui.rs) on top of
+`idazmahai-engine` and is **still in progress**: every module can be used, but some screens
+(statistics, security, app settings) aren't finished. It opens the database and `config.toml` of
+the terminal app it replaces, whose source is in the history: `git show f339a12^`.
 
 [`DESIGN.md`](DESIGN.md) describes what the app does and how the code is organised. The exact
 rules live in the code: `idazmahai_core::rules::RULES` lists them, and the tests named
@@ -25,6 +24,8 @@ auto_lock_after = "15m"     # "0" = never
 [data]
 dir = ""                    # move the data folder
 backups_keep = 14
+
+[columns]                   # what each table shows; the app writes this from a module's Settings
 ```
 
 A `[ui]` section left by the terminal app is ignored.
@@ -45,12 +46,13 @@ an encrypted disk.
 | | Fedora (and other Linux) | Windows 10/11 |
 |---|---|---|
 | Rust | `rustup` (the repo pins the stable toolchain; edition 2024) | same |
+| Libraries for the window | see `.github/workflows/ci.yml` for the Debian and Ubuntu names | none |
 | C compiler | `gcc` (SQLite is compiled in) | Visual Studio Build Tools, *Desktop development with C++* |
 
 No database server is needed.
 
 ```sh
-cargo build --workspace
+cargo run -p idazmahai-app -- --data-dir /tmp/try   # with a throwaway database
 cargo doc --workspace --no-deps --open     # API reference; start at idazmahai_engine::workspace
 ```
 
@@ -79,6 +81,8 @@ Conventions the checks rely on:
 - `idazmahai-core` does no I/O and never reads the system clock (use `Clock`).
 - Checks, lists, forms and messages belong in `idazmahai-engine`, which never mentions a key or a
   screen; an interface crate only draws and passes on input.
+- [`crates/idazmahai-app/README.md`](crates/idazmahai-app/README.md) says how to change a module's
+  screens.
 - All writes go through `Store::write`, which writes the change log in the same transaction.
 - Secrets never reach logs, the change log or the API call log.
 - Every public item has a `///` comment (missing docs fail the build).

@@ -1,9 +1,7 @@
 //! Small pieces every screen is built from.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, px, svg,
-};
+use gpui_kit::{AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, px, svg};
 use idazmahai_engine::screen::Tone;
 
 use crate::theme::*;
@@ -112,7 +110,15 @@ pub fn hint(key: impl Into<SharedString>, what: impl Into<SharedString>) -> Div 
 
 /// A message centred in an empty space.
 pub fn empty(text: impl Into<SharedString>) -> AnyElement {
-    div().flex_1().flex().items_center().justify_center().p_4().text_color(faint()).child(text.into()).into_any_element()
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .text_color(faint())
+        .child(text.into())
+        .into_any_element()
 }
 
 /// True for text that reads better in the number font: dates, amounts, durations.
