@@ -1,0 +1,17 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Build profiles are here and not in Cargo.toml because the cache in CI starts anew when this file
+# changes, and it has to: they change how the libraries are compiled.
+
+# No debug info for libraries: every test links the whole desktop app, and with it a build takes
+# several GB more. Our own crates keep theirs.
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.sqlx-macros]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

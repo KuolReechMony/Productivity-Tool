@@ -1,0 +1,9 @@
+[package]
+license.workspace = true
+name = "xtask"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+idazmahai-core = { path = "../crates/idazmahai-core" }

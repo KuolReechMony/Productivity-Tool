@@ -1,0 +1,31 @@
+[package]
+name = "idazmahai-app"
+description = "The Idazmahai desktop app, drawn with gpui on top of idazmahai-engine."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "idazmahai"
+path = "src/main.rs"
+
+[dependencies]
+idazmahai-core.workspace = true
+idazmahai-engine.workspace = true
+idazmahai-store.workspace = true
+idazmahai-vault.workspace = true
+gpui-kit = "=1.2.0"
+anyhow = "1"
+secrecy = "0.10"
+toml_edit = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui-kit = { version = "=1.2.0", features = ["test-support"] }
+tempfile = "3"
+totp-rs = "5"
+jiff.workspace = true
