@@ -64,21 +64,33 @@ pub struct Cell {
     pub tone: Tone,
     /// Sort key.
     pub key: Key,
+    /// How much of a whole it is (`0.0..=1.0`), drawn as a thin bar under the text.
+    pub share: Option<f32>,
 }
 
 impl Cell {
     /// Text cell sorted by its text.
     pub fn text(s: impl Into<String>) -> Self {
         let s = s.into();
-        Self { key: if s.is_empty() { Key::None } else { Key::Text(s.to_lowercase()) }, text: s, tone: Tone::Fg }
+        Self {
+            key: if s.is_empty() { Key::None } else { Key::Text(s.to_lowercase()) },
+            text: s,
+            tone: Tone::Fg,
+            share: None,
+        }
     }
     /// Cell with an explicit sort key.
     pub fn keyed(s: impl Into<String>, key: Key) -> Self {
-        Self { text: s.into(), tone: Tone::Fg, key }
+        Self { text: s.into(), tone: Tone::Fg, key, share: None }
     }
     /// Sets the colour.
     pub fn tone(mut self, t: Tone) -> Self {
         self.tone = t;
+        self
+    }
+    /// With a thin bar under the text, `share` of the way full (kept within `0.0..=1.0`).
+    pub fn share(mut self, share: f32) -> Self {
+        self.share = Some(share.clamp(0., 1.));
         self
     }
     /// Dimmed.

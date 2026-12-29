@@ -1,7 +1,7 @@
 //! Small pieces every screen is built from.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, px, svg};
+use gpui_kit::{AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, px, relative, svg};
 use idazmahai_engine::screen::Tone;
 
 use crate::theme::*;
@@ -96,6 +96,17 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .cursor_pointer()
         .map(|d| if on { d.bg(accent()).justify_end() } else { d.bg(raised()).justify_start() })
         .child(div().size(px(12.)).rounded_full().bg(if on { bg() } else { dim() }))
+}
+
+/// A thin bar, `share` of the way full (`0.0..=1.0`). Normal text gets the accent colour.
+pub fn meter(share: f32, t: Tone) -> Div {
+    let color = if t == Tone::Fg { accent() } else { tone(t) };
+    div()
+        .w_full()
+        .h(px(3.))
+        .rounded_full()
+        .bg(line())
+        .child(div().h_full().rounded_full().w(relative(share.clamp(0., 1.))).bg(color))
 }
 
 /// A small heading above a block (`History`).

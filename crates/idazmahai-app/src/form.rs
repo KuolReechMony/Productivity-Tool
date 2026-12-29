@@ -242,11 +242,12 @@ fn units(f: &Field) -> usize {
     }
 }
 
-/// The fields in rows of three columns, in order; a row's last field takes what is left.
-fn rows(fields: &[Field]) -> Vec<Vec<(usize, usize)>> {
+/// These fields, with their place in the form, in rows of three columns, in order; a
+/// row's last field takes what is left.
+fn rows<'a>(fields: impl Iterator<Item = (usize, &'a Field)>) -> Vec<Vec<(usize, usize)>> {
     let mut out: Vec<Vec<(usize, usize)>> = vec![];
     let mut left = 0;
-    for (i, f) in fields.iter().enumerate() {
+    for (i, f) in fields {
         let u = units(f);
         if u > left {
             if let Some(last) = out.last_mut().and_then(|r| r.last_mut()) {
@@ -593,7 +594,7 @@ impl Shell {
         let ui = self.ui();
         let body = match ui.form_body(self, cx) {
             Some(own) => vec![own],
-            None => rows(&form.fields)
+            None => rows(form.fields.iter().enumerate().filter(|(i, _)| form.shown(*i)))
                 .into_iter()
                 .map(|r| {
                     let fields = r.into_iter().map(|(i, u)| {
@@ -632,7 +633,7 @@ impl Shell {
                 })))
         } else {
             let can = form.can_save() && !form.no_change;
-            let save = button("save", "Save", "Ctrl+S", if can { Btn::Main } else { Btn::Off });
+            let save = button("save", form.save_label, "Ctrl+S", if can { Btn::Main } else { Btn::Off });
             div()
                 .flex()
                 .flex_none()
@@ -711,7 +712,7 @@ impl Shell {
     /// arranges its form itself ([`ModuleUi::form_body`]).
     pub fn form_field(&self, i: usize, cx: &mut Context<Self>) -> Div {
         match (&self.ws.form, &self.editors) {
-            (Some(form), Some(ed)) => self.field(form, ed, i, cx),
+            (Some(form), Some(ed)) if form.shown(i) => self.field(form, ed, i, cx),
             _ => div(),
         }
     }
@@ -1156,8 +1157,11 @@ mod tests {
     fn fields_fill_rows_of_three() {
         let f = |k| Field::new("x", k);
         let v = [f(Kind::Text), f(Kind::Long), f(Kind::Date), f(Kind::Date), f(Kind::Text), f(Kind::Int)];
-        assert_eq!(rows(&v), [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]);
+        assert_eq!(
+            rows(v.iter().enumerate()),
+            [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]
+        );
         let v = [f(Kind::Text).thirds(1), f(Kind::Text), f(Kind::Text).thirds(3), f(Kind::Date)];
-        assert_eq!(rows(&v), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
+        assert_eq!(rows(v.iter().enumerate()), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
     }
 }
