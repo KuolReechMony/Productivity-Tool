@@ -39,7 +39,7 @@ pub struct Sheet {
     pub switch: Option<(&'static str, &'static str)>,
     /// What one row is (`step`).
     pub what: &'static str,
-    /// The rows have an order that matters: they are numbered and can be moved.
+    /// The rows have an order that matters: they are numbered and have a grip to drag them by.
     pub ordered: bool,
     /// The height it grows to before it scrolls.
     pub height: f32,
@@ -497,8 +497,8 @@ impl OwnInput for Rows {
             "enter" => me.add(shell, r + 1, &[String::new()], window, cx),
             "up" if r > 0 && !wraps => me.go(r - 1, c, window, cx),
             "down" if r + 1 < rows && !wraps => me.go(r + 1, c, window, cx),
-            "alt-up" if r > 0 && me.sheet.ordered => me.shift(shell, r, r - 1, window, cx),
-            "alt-down" if me.sheet.ordered => me.shift(shell, r, r + 1, window, cx),
+            "alt-up" if r > 0 => me.shift(shell, r, r - 1, window, cx),
+            "alt-down" => me.shift(shell, r, r + 1, window, cx),
             "ctrl-d" => me.remove(shell, r, window, cx),
             "backspace" if empty && rows > 1 && c < columns => {
                 me.remove(shell, r, window, cx);

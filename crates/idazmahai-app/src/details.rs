@@ -255,6 +255,9 @@ fn change(action: &str) -> String {
     match action {
         "wait" => "Waiting".into(),
         "mark_reviewed" => "Reviewed".into(),
+        "log_cooked" => "Cooked".into(),
+        "check_next" => "Step checked".into(),
+        "uncheck_last" => "Step unchecked".into(),
         "trash" => "Moved to the trash".into(),
         "create" | "archive" | "unarchive" | "complete" | "duplicate" => format!("{}d", sentence(&words)),
         "start" | "restore" | "resume" | "cancel" | "reopen" => {
