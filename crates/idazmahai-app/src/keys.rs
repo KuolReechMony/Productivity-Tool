@@ -231,6 +231,7 @@ pub const ANYWHERE: &[(&str, &str)] = &[
     ("g ,", "app settings"),
     ("ctrl-l", "lock"),
     ("ctrl-q", "quit"),
+    ("f11", "full screen"),
     ("escape", "close, go back"),
 ];
 

@@ -410,6 +410,10 @@ impl Shell {
             cx.quit();
             return true;
         }
+        if key == "f11" {
+            window.toggle_fullscreen();
+            return true;
+        }
         if self.busy.is_some() {
             return true;
         }
@@ -657,8 +661,7 @@ impl Shell {
         div()
             .flex()
             .flex_none()
-            .gap_1()
-            .px_4()
+            .map(|d| if narrow() { d.flex_wrap().px_2() } else { d.gap_1().px_4() })
             .bg(bar())
             .border_b_1()
             .border_color(line())
@@ -668,7 +671,7 @@ impl Shell {
                 div()
                     .id(("tab", i))
                     .flex_none()
-                    .px_3()
+                    .map(|d| if narrow() { d.px_2() } else { d.px_3() })
                     .py_2()
                     .border_b_2()
                     .cursor_pointer()
@@ -963,6 +966,7 @@ pub fn modal(content: impl IntoElement) -> AnyElement {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        measure(window.viewport_size().width);
         let open = self.ws.access() == Access::Open && !self.gate.showing_key();
         let screen = if open { self.open_screens(window, cx) } else { self.gate_screen(window, cx) };
         let overlay = match &self.overlay {

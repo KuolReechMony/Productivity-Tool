@@ -3900,11 +3900,13 @@ name = "idazmahai-app"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "idazmahai-core",
  "idazmahai-engine",
  "idazmahai-store",
  "idazmahai-vault",
+ "image",
  "jiff 0.2.46",
  "secrecy",
  "tempfile",

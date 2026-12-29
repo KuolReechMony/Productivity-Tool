@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use idazmahai_app::{app_settings::AppSettings, assets, shell::Shell, theme};
+use idazmahai_app::{app_settings::AppSettings, assets, shell::Shell, theme, window};
 use idazmahai_core::Clock;
 use idazmahai_engine::clock::SystemClock;
 use idazmahai_engine::columns::Columns;
@@ -108,14 +107,8 @@ fn open(ws: Workspace, config: Config, paths: Paths) {
             }
         })
         .detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.), px(900.)), cx))),
-            window_min_size: Some(size(px(960.), px(600.))),
-            titlebar: Some(TitlebarOptions { title: Some("Idazmahai".into()), ..Default::default() }),
-            app_id: Some("idazmahai".into()),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        gpui_kit::open_window(window::options(cx), cx, move |window, cx| {
+            window::fill_screen(window, cx);
             cx.new(|cx| {
                 let mut s = Shell::new(ws, app.auto_lock(), window, cx);
                 s.app = app;

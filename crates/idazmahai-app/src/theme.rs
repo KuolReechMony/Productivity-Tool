@@ -1,6 +1,6 @@
 //! Colours, fonts and sizes. Every screen takes them from here.
 
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Pixels, Rgba, px, rgb};
@@ -62,6 +62,18 @@ fn pick(of: [u32; 3]) -> u32 {
 /// Height of a table row.
 pub fn row_height() -> Pixels {
     px([32., 40.][Choice::RowHeight.chosen()])
+}
+
+static NARROW: AtomicBool = AtomicBool::new(false);
+
+/// Notes how wide the window is, before anything in it is drawn.
+pub fn measure(width: Pixels) {
+    NARROW.store(width < px(900.), Relaxed);
+}
+
+/// The window is half of a scaled screen: forms take two columns instead of three.
+pub fn narrow() -> bool {
+    NARROW.load(Relaxed)
 }
 
 /// Size of ordinary text.

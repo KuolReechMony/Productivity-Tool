@@ -250,17 +250,17 @@ fn units(f: &Field) -> usize {
 
 /// These fields, with their place in the form, in rows of three columns, in order; a
 /// row's last field takes what is left.
-fn rows<'a>(fields: impl Iterator<Item = (usize, &'a Field)>) -> Vec<Vec<(usize, usize)>> {
+fn rows<'a>(fields: impl Iterator<Item = (usize, &'a Field)>, across: usize) -> Vec<Vec<(usize, usize)>> {
     let mut out: Vec<Vec<(usize, usize)>> = vec![];
     let mut left = 0;
     for (i, f) in fields {
-        let u = units(f);
+        let u = units(f).min(across);
         if u > left {
             if let Some(last) = out.last_mut().and_then(|r| r.last_mut()) {
                 last.1 += left;
             }
             out.push(vec![]);
-            left = 3;
+            left = across;
         }
         left -= u;
         if let Some(r) = out.last_mut() {
@@ -607,14 +607,15 @@ impl Shell {
         let (form, ed) = (self.ws.form.as_ref()?, self.editors.as_ref()?);
         let changes = form.fields.iter().filter(|f| f.touched && f.changed()).count();
         let ui = self.ui();
+        let across = if narrow() { 2 } else { 3 };
         let body = match ui.form_body(self, cx) {
             Some(own) => vec![own],
-            None => rows(form.fields.iter().enumerate().filter(|(i, _)| form.shown(*i)))
+            None => rows(form.fields.iter().enumerate().filter(|(i, _)| form.shown(*i)), across)
                 .into_iter()
                 .map(|r| {
                     let fields = r.into_iter().map(|(i, u)| {
-                        // Three columns: a field of two is as wide as two and the gap between them.
-                        div().w(relative(u as f32 / 3.)).min_w_0().child(self.field(form, ed, i, cx))
+                        // A field of two columns is as wide as two and the gap between them.
+                        div().w(relative(u as f32 / across as f32)).min_w_0().child(self.field(form, ed, i, cx))
                     });
                     div().flex().gap_3().children(fields).into_any_element()
                 })
@@ -1176,10 +1177,10 @@ mod tests {
         let f = |k| Field::new("x", k);
         let v = [f(Kind::Text), f(Kind::Long), f(Kind::Date), f(Kind::Date), f(Kind::Text), f(Kind::Int)];
         assert_eq!(
-            rows(v.iter().enumerate()),
+            rows(v.iter().enumerate(), 3),
             [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]
         );
         let v = [f(Kind::Text).thirds(1), f(Kind::Text), f(Kind::Text).thirds(3), f(Kind::Date)];
-        assert_eq!(rows(v.iter().enumerate()), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
+        assert_eq!(rows(v.iter().enumerate(), 3), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
     }
 }
