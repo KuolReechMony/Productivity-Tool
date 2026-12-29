@@ -276,7 +276,7 @@ fn a_series_is_watched_by_the_episode() {
         let r = t.ws.selected().unwrap();
         (r.status.clone(), r.cells[4].text.clone())
     };
-    assert_eq!(cells(&t), ("To watch".into(), "0/7, 0/13".into()));
+    assert_eq!(cells(&t), ("To watch".into(), "[0/7, 0/13]".into()));
     assert_eq!(t.ws.selected().unwrap().cells[3].text, "49m");
     let id = t.ws.selected().unwrap().id;
     let film = |t: &T| film_card(t.ws.db(), id).unwrap().unwrap();
@@ -284,14 +284,14 @@ fn a_series_is_watched_by_the_episode() {
     let seven: Vec<u16> = (1..=7).collect();
     t.ws.set_episodes(id, 1, &seven).unwrap();
     t.ws.set_episodes(id, 2, &[1, 2]).unwrap();
-    assert_eq!(cells(&t), ("Watching".into(), "7/7, 2/13".into()));
+    assert_eq!(cells(&t), ("Watching".into(), "[7/7, 2/13]".into()));
     assert!(t.ws.set_episodes(id, 0, &[1]).is_err(), "there is no season 0");
     // Watched it: the whole of it.
     t.act(Action::LogWatched);
     t.answer("2026-12-13");
     t.answer("10");
     t.ok();
-    assert_eq!(cells(&t), ("Watched".into(), "7/7, 13/13".into()));
+    assert_eq!(cells(&t), ("Watched".into(), "[7/7, 13/13]".into()));
     assert!(film(&t).1.unwrap().trailer_link().contains("search_query=Breaking+Bad+2008+trailer"));
 }
 

@@ -114,6 +114,7 @@ fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
         d.push(kv("Key last used", ts(cx.clock, t)));
     }
     d.push(kv("Calls today", calls.to_string()));
+    d.extend(source.map(|s| kv("Credit", s.credit())));
     Ok(Item {
         id,
         record: "",

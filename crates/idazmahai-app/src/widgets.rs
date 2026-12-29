@@ -19,7 +19,8 @@ pub fn picture(p: &Picture, size: f32) -> impl IntoElement + use<> {
         Picture::Flag(code) => img(format!("flags/{code}.svg")),
         Picture::File(f) => img(f.clone()),
     };
-    i.size(px(size)).flex_none().object_fit(ObjectFit::Contain)
+    // In a box of its own, as a picture alone takes the shape it has.
+    div().size(px(size)).flex_none().child(i.size_full().object_fit(ObjectFit::Contain))
 }
 
 /// A key, as in the hints.
@@ -145,7 +146,7 @@ pub fn empty(text: impl Into<SharedString>) -> AnyElement {
 
 /// True for text that reads better in the number font: dates, amounts, durations.
 pub fn is_figure(s: &str) -> bool {
-    let mut c = s.trim_start_matches(['+', '-', '•', ' ']).chars();
+    let mut c = s.trim_start_matches(['+', '-', '•', '[', ' ']).chars();
     // A name can start with a number too (`2019 Subaru`); a month is at most three letters.
     let name =
         s.split(' ').any(|w| w.starts_with(char::is_uppercase) && w.chars().filter(|c| c.is_lowercase()).count() > 2);

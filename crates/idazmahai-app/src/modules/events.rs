@@ -137,7 +137,7 @@ fn lanes(parts: &[Part], shortest: f32) -> Vec<(usize, usize)> {
     out
 }
 
-fn plus(day: Date, days: i64) -> Date {
+pub(super) fn plus(day: Date, days: i64) -> Date {
     day.saturating_add(Span::new().days(days))
 }
 
@@ -152,7 +152,7 @@ fn hours_text(a: DateTime, b: DateTime) -> String {
 }
 
 /// `Dec 28 – Jan 3, 2027`, or the way the user chose to write dates.
-fn week_text(w: &Week) -> String {
+pub(super) fn week_text(w: &Week) -> String {
     let (a, b) = (w.first(), w.last());
     let first = dates(&a.to_string());
     if first != a.to_string() {
@@ -176,8 +176,26 @@ fn in_calendar(shell: &Shell) -> bool {
     !shell.settings && shell.ws.view().week().is_some()
 }
 
+/// A button that moves the calendar by `by` weeks.
+pub(super) fn arrow(id: &'static str, name: &'static str, by: i64, cx: &mut Context<Shell>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(4.))
+        .bg(raised())
+        .border_1()
+        .border_color(line())
+        .cursor_pointer()
+        .hover(|s| s.border_color(accent()))
+        .child(icon(name, 16., fg()))
+        .on_click(cx.listener(move |s, _, _, cx| turn(s, by, cx)))
+}
+
 /// Moves the calendar by `weeks`; 0 goes to the current one.
-fn turn(shell: &mut Shell, weeks: i64, cx: &mut Context<Shell>) {
+pub(super) fn turn(shell: &mut Shell, weeks: i64, cx: &mut Context<Shell>) {
     let Some(first) = shell.ws.view().week().map(Week::first) else { return };
     if editing(shell) {
         shell.ws.toast("finish the form first: save or discard it", true);
@@ -577,22 +595,6 @@ impl ModuleUi for Ui {
 
     fn toolbar(&self, shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
         let week = shell.ws.view().week()?;
-        let arrow = |id: &'static str, name: &'static str, by: i64, cx: &mut Context<Shell>| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(4.))
-                .bg(raised())
-                .border_1()
-                .border_color(line())
-                .cursor_pointer()
-                .hover(|s| s.border_color(accent()))
-                .child(icon(name, 16., fg()))
-                .on_click(cx.listener(move |s, _, _, cx| turn(s, by, cx)))
-        };
         let whole = if self.whole(shell) { "07:00 – 17:00" } else { "Whole day" };
         let right = match dragged(self.drag.get()).or_else(|| draft(shell)) {
             Some((a, b)) => figures(format!("{} · {}", a.strftime("%a %-d"), hours_text(a, b)), accent()),

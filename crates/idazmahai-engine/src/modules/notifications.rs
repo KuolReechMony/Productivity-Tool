@@ -244,11 +244,12 @@ pub struct Notifications {
     left: Slot<usize>,
 }
 
-/// The sub-views: All, then one per module.
+/// The sub-views: All, the calendar of everything, then one per module.
 pub fn views() -> Vec<Box<dyn View>> {
-    std::iter::once(None)
-        .chain(MODULES.iter().map(|m| Some(*m)))
-        .map(|only| Box::new(Notifications::new(only)) as Box<dyn View>)
+    let list = |only| Box::new(Notifications::new(only)) as Box<dyn View>;
+    [list(None), Box::new(super::agenda::Agenda::default())]
+        .into_iter()
+        .chain(MODULES.iter().map(|m| list(Some(*m))))
         .collect()
 }
 

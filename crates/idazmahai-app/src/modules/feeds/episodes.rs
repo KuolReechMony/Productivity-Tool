@@ -19,6 +19,11 @@ use crate::widgets::*;
 /// How wide a circle is, with the space after it.
 const CIRCLE: f32 = 30.;
 
+/// What pressing something does to the box.
+type Change = Box<dyn Fn(&Picker, &mut Shell)>;
+/// It, ready for `on_click`.
+type Press = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// The open box.
 #[derive(Clone)]
 struct Open {
@@ -148,11 +153,7 @@ impl Picker {
         Some(true)
     }
 
-    fn press(
-        &self,
-        f: Box<dyn Fn(&Picker, &mut Shell)>,
-        cx: &Context<Shell>,
-    ) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> {
+    fn press(&self, f: Change, cx: &Context<Shell>) -> Press {
         let me = self.clone();
         Box::new(cx.listener(move |s, _, _, cx| {
             f(&me, s);

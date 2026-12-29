@@ -1,6 +1,7 @@
 //! The modules' views. [`all`] lists them in order.
 
 pub mod account;
+pub mod agenda;
 pub mod career;
 pub mod checklists;
 pub mod college;

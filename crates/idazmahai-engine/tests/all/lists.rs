@@ -196,6 +196,28 @@ fn notifications_are_handled_in_place() {
 }
 
 #[test]
+fn the_calendar_has_everything_with_a_date() {
+    let mut t = pending();
+    t.go(Module::Notifications, "Calendar");
+    let rows = |t: &T| -> Vec<(String, String, String)> {
+        let cell = |r: &idazmahai_engine::screen::Item, i: usize| r.cells[i].text.clone();
+        t.ws.rows.iter().map(|r| (cell(r, 0), cell(r, 1), cell(r, 2))).collect()
+    };
+    let all = rows(&t);
+    let has = |all: &[(String, String, String)], x: [&str; 3]| {
+        all.iter().any(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()) == (x[0], x[1], x[2]))
+    };
+    assert!(has(&all, ["2026-12-14", "Task review", "Quarterly review"]), "{all:?}");
+    assert!(has(&all, ["2026-12-20", "Document expires", "Passport"]), "{all:?}");
+    assert!(!all.iter().any(|r| r.0.starts_with("2026-12-30")), "that is after the two weeks");
+    t.ws.show_week(Some("2026-12-30".parse().unwrap()));
+    assert!(has(&rows(&t), ["2026-12-30 09:00", "Task", "Quarterly review"]));
+    t.select("Quarterly review");
+    t.done(Action::OpenInModule);
+    assert_eq!((t.ws.module().module, t.ws.view().name()), (Module::Tasks, "Open"));
+}
+
+#[test]
 fn notifications_list_what_their_settings_allow() {
     let mut t = pending();
     t.go(Module::Notifications, "All");

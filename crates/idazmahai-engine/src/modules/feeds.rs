@@ -269,9 +269,11 @@ impl FilmFacts {
     pub fn state(&self, e: &FilmEntry) -> Option<SeriesState> {
         self.series.then(|| e.series_state(&self.seasons))
     }
-    /// How much of each season was watched: `10/10, 2/10, 0/10`. Empty for a film.
+    /// How much of each season was watched: `[10/10, 2/10, 0/10]`. Empty for a film.
     pub fn progress(&self, e: &FilmEntry) -> String {
-        e.progress(&self.seasons).iter().map(|p| format!("{}/{}", p.watched, p.total)).collect::<Vec<_>>().join(", ")
+        let done: Vec<String> =
+            e.progress(&self.seasons).iter().map(|p| format!("{}/{}", p.watched, p.total)).collect();
+        if done.is_empty() { String::new() } else { format!("[{}]", done.join(", ")) }
     }
     /// The trailer, or a search for it while none is known.
     pub fn trailer_link(&self) -> String {
@@ -378,7 +380,8 @@ pub fn updated(db: &Db, sources: &[Source]) -> Option<Timestamp> {
 
 const NO_PROVIDER: &str = "no matches yet: set the BigBallsData Soccer key in Me → Integrations, then sync (the teams are built in: see Following)";
 
-fn weekends(cx: &Ctx<'_>) -> StoreResult<Vec<(F1Weekend, Vec<SessionResults>)>> {
+/// Every stored race weekend with its results.
+pub(super) fn weekends(cx: &Ctx<'_>) -> StoreResult<Vec<(F1Weekend, Vec<SessionResults>)>> {
     cx.db.read(async |conn| {
         let mut ws = vec![];
         for id in f1_weekend_ids(conn).await? {

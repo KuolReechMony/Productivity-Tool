@@ -74,9 +74,10 @@ enum Which {
     Calendar,
 }
 
-/// The week the Calendar shows, and when its events are.
-#[derive(Default)]
+/// The week (or weeks) a calendar shows, and when its events are.
 pub struct Week {
+    /// How many weeks.
+    weeks: i64,
     /// A day in it; `None` follows today.
     day: Slot<Option<Date>>,
     /// Its first day, at the last load.
@@ -87,14 +88,32 @@ pub struct Week {
     slot: Slot<Option<(DateTime, DateTime)>>,
 }
 
+impl Default for Week {
+    fn default() -> Self {
+        Self::of(1)
+    }
+}
+
 impl Week {
+    /// A calendar of this many weeks at a time.
+    pub(super) fn of(weeks: i64) -> Self {
+        Self { weeks, day: Slot::default(), first: Slot::default(), times: RefCell::default(), slot: Slot::default() }
+    }
+    /// Works out its first day, before loading what is in it.
+    pub(super) fn start(&self, cx: &Ctx<'_>) {
+        self.first.set(week_of(self.day.get().unwrap_or_else(|| cx.clock.today()), cx.options));
+    }
+    /// Keeps when each row starts and ends.
+    pub(super) fn fill(&self, times: HashMap<Id, (DateTime, DateTime)>) {
+        *self.times.borrow_mut() = times;
+    }
     /// Its first day.
     pub fn first(&self) -> Date {
         self.first.get()
     }
     /// Its last day.
     pub fn last(&self) -> Date {
-        self.first().saturating_add(Span::new().days(6))
+        self.first().saturating_add(Span::new().days(7 * self.weeks - 1))
     }
     /// Whether something between `start` and `end` is in it.
     fn has(&self, start: DateTime, end: DateTime) -> bool {
@@ -333,8 +352,7 @@ impl View for Events {
         let n = Names::load(cx)?;
         let evs: Vec<EventData> = all(cx, archived)?;
         let here = |t: Timestamp| t.to_zoned(c.tz()).datetime();
-        let first = week_of(self.week.day.get().unwrap_or(today), cx.options);
-        self.week.first.set(first);
+        self.week.start(cx);
         let mut v: Vec<&EventData> = evs
             .iter()
             .filter(|e| match self.which {
@@ -355,7 +373,7 @@ impl View for Events {
             let mut rows: Vec<_> = v.into_iter().map(event).collect();
             rows.extend(self.course_sessions(cx, archived, &n)?);
             rows.sort_by_key(|(_, a, b)| (*a, *b));
-            *self.week.times.borrow_mut() = rows.iter().map(|(i, a, b)| (i.id, (*a, *b))).collect();
+            self.week.fill(rows.iter().map(|(i, a, b)| (i.id, (*a, *b))).collect());
             return Ok(rows.into_iter().map(|r| r.0).collect());
         }
         Ok(v.into_iter().map(|e| item(e, c, &n)).collect())

@@ -19,8 +19,16 @@ fn what_is_due_is_listed_handled_and_opened(cx: &mut TestAppContext) {
     let at = ui.read(cx, |s| (s.ws.module().module, s.ws.selected().unwrap().title.clone()));
     assert!([(Module::Tasks, "Renew passport".into()), (Module::Events, "Dentist".into())].contains(&at), "{at:?}");
 
-    // Settings: four columns, then a switch for Tasks.
-    ui.press("g n left j j j j space", cx);
+    // The calendar has them too, on their days.
+    ui.press("g n right", cx);
+    assert_eq!(ui.read(cx, |s| (s.ws.view().name(), s.ws.rows.len())), ("Calendar", 2));
+    ui.press("l", cx);
+    assert_eq!(ui.read(cx, |s| (s.ws.view().name(), s.ws.rows.len())), ("Calendar", 0), "a week later");
+    ui.press("t j", cx);
+    assert_eq!(ui.read(cx, |s| s.ws.cursor), 1);
+
+    // Settings: the table and its four columns, the calendar's, then a switch for Tasks.
+    ui.press("g n left left j j j j j j space", cx);
     assert_eq!(ui.read(cx, |s| s.ws.left), 1, "Tasks are switched off");
     ui.press("space right", cx);
     assert_eq!(ui.read(cx, |s| s.ws.left), 2);

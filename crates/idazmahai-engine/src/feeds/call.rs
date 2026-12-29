@@ -96,6 +96,17 @@ impl Source {
         }
     }
 
+    /// Who to credit for its data, in the words they ask for.
+    pub fn credit(self) -> &'static str {
+        match self {
+            Source::Soccer | Source::F1 => "Data by BigBallsData",
+            Source::Weather => "Weather data by Open-Meteo.com (CC BY 4.0)",
+            Source::Films => "Data by OMDb API (CC BY-NC 4.0)",
+            Source::Trailers => "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+            Source::F1Points => "Data by Jolpica F1 (CC BY-NC-SA 4.0)",
+        }
+    }
+
     /// Where to get a key.
     pub fn key_help(self) -> &'static str {
         match self {

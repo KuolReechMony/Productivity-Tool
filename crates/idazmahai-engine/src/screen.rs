@@ -542,8 +542,12 @@ pub trait View {
     fn stats(&self) -> Option<&crate::stats::Stats> {
         None
     }
-    /// The week this view shows, for moving to another one.
+    /// The week or weeks this view shows, for moving to another one.
     fn week(&self) -> Option<&crate::modules::events::Week> {
+        None
+    }
+    /// The calendar of everything, if this view is it.
+    fn agenda(&self) -> Option<&crate::modules::agenda::Agenda> {
         None
     }
     /// The rows are a list beside [`View::chart`], which shows the selected one (Stats: the
