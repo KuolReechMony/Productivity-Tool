@@ -131,7 +131,7 @@ pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
         Module::Notifications => Rc::new(notifications::Ui),
         Module::Tasks => Rc::new(tasks::Ui),
         Module::Events => Rc::new(events::Ui),
-        Module::Finance => Rc::new(money::Ui),
+        Module::Finance => Rc::new(money::Ui::default()),
         Module::Career => Rc::new(career::Ui),
         Module::College => Rc::new(school::Ui),
         Module::Nutrition => Rc::new(food::Ui),

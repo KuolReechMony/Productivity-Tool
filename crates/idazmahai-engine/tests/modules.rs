@@ -7,6 +7,8 @@ use idazmahai_core::nutrition::Recipe;
 use idazmahai_core::settings::Module;
 use idazmahai_core::time::Span;
 use idazmahai_engine::action::Action;
+use idazmahai_engine::modules::finance::account_figures;
+use idazmahai_engine::screen::Detail;
 
 #[test]
 fn money_accounts_balance_and_reversal() {
@@ -15,24 +17,25 @@ fn money_accounts_balance_and_reversal() {
     t.new_form(&[(1, "Coffee"), (2, "3.20 EUR")]);
     let f = t.ws.form.as_ref().unwrap();
     assert!(f.field_problems(3).next().is_some() && f.field_problems(2).next().is_none(), "needs an account");
+    assert!(!f.shown(4) && !f.shown(5) && f.shown(8), "an expense goes into no account");
     t.ws.discard();
     t.go(Module::Finance, "Accounts");
     t.create(&[(0, "Cash"), (1, "Main"), (2, "Everyday account")]);
     t.act(Action::RecordOpeningBalance);
     t.answer("1000");
     t.ok();
-    assert_eq!(t.cell(0, 2), "1000.00");
+    assert_eq!(t.cell(0, 1), "1,000.00 EUR");
     t.go(Module::Finance, "Transactions");
     t.create(&[(1, "Groceries"), (2, "42.50"), (3, "Main")]);
     t.go(Module::Finance, "Accounts");
-    assert_eq!(t.cell(0, 2), "957.50");
+    assert_eq!(t.cell(0, 1), "957.50 EUR");
     t.go(Module::Finance, "Transactions");
     t.select("Groceries");
     t.act(Action::Reverse);
     t.accept();
     t.ok();
     t.go(Module::Finance, "Accounts");
-    assert_eq!(t.cell(0, 2), "1000.00");
+    assert_eq!(t.cell(0, 1), "1,000.00 EUR");
 }
 
 #[test]
@@ -46,12 +49,159 @@ fn money_budget_and_subscription_payment() {
     t.go(Module::Finance, "Subscriptions");
     t.create(&[(0, "Music"), (1, "Music service"), (2, "9.99"), (3, "Card"), (7, "2026-12-14")]);
     t.act(Action::RecordPayment);
-    t.accept(); // paid now
-    t.accept(); // next billing: a month later
-    t.ok();
+    assert_eq!(t.value(1), "2027-01-14", "a month after the one being paid");
+    t.save();
     assert_eq!(t.cell(0, 2), "2027-01-14");
     t.go(Module::Finance, "Transactions");
     assert_eq!(t.ws.rows.len(), 1);
+}
+
+/// Problems of field `i` of the open form.
+fn wrong(t: &common::T, i: usize) -> String {
+    t.ws.form.as_ref().unwrap().field_problems(i).collect::<Vec<_>>().join("; ")
+}
+
+/// The number of things attached under `kind` to the selected row.
+fn attached(t: &common::T, kind: &str) -> usize {
+    let d = &t.ws.selected().unwrap().details;
+    d.iter().find_map(|d| matches!(d, Detail::Attached(k, _) if *k == kind).then_some(d)).map_or(0, |d| match d {
+        Detail::Attached(_, v) => v.len(),
+        _ => 0,
+    })
+}
+
+fn offered(t: &common::T) -> Vec<Action> {
+    t.ws.actions().into_iter().map(|a| a.0).collect()
+}
+
+#[test]
+fn money_says_what_is_wrong_while_typing() {
+    let mut t = fresh();
+    t.go(Module::Finance, "Institutes");
+    t.create(&[(0, "Kutxabank")]);
+    t.go(Module::Finance, "Accounts");
+    t.new_form(&[(1, "Reserve"), (2, "Savings"), (4, "48A1")]);
+    assert_eq!(wrong(&t, 4), "last 4 digits must be 4 numbers");
+    assert!(wrong(&t, 3).starts_with("choose the institute"));
+    t.set(4, "4821");
+    t.set(3, "Kutxabank");
+    t.save();
+    t.create(&[(0, "Cash"), (1, "Dollars"), (2, "Travel"), (5, "USD")]);
+    t.create(&[(0, "Cash"), (1, "Wallet"), (2, "Pocket money")]);
+
+    t.go(Module::Finance, "Transactions");
+    t.new_form(&[(1, "Nails"), (2, "0 USD"), (3, "Reserve (EUR)")]);
+    assert_eq!(wrong(&t, 2), "amount must be more than 0; currency must match the account (EUR)");
+    // A transfer: two accounts, and the amount received only between currencies.
+    t.set(0, "Transfer");
+    t.set(2, "500");
+    t.set(4, "Reserve (EUR)");
+    assert_eq!(wrong(&t, 4), "choose two different accounts");
+    t.set(4, "Wallet (EUR)");
+    let f = t.ws.form.as_ref().unwrap();
+    assert!(f.can_save() && !f.shown(5) && !f.shown(8), "{:?}", f.problems);
+    t.set(4, "Dollars (USD)");
+    assert_eq!(wrong(&t, 5), "enter the amount received in USD");
+    t.set(5, "542.50");
+    t.save();
+    assert_eq!((t.cell(0, 2), t.cell(0, 4)), ("500.00 EUR".into(), "Reserve → Dollars".into()));
+    // Income only needs the account it goes into, and is counted in its currency.
+    t.create(&[(0, "Income"), (1, "Refund"), (2, "20"), (4, "Dollars (USD)")]);
+    t.select("Refund");
+    assert_eq!(t.cell(t.ws.cursor, 2), "+20.00 USD");
+
+    t.go(Module::Finance, "Budgets");
+    t.create(&[(0, "December"), (1, "Food"), (2, "300"), (3, "2026-12-01"), (4, "2026-12-31")]);
+    t.new_form(&[(0, "January"), (1, "Food"), (2, "300"), (3, "2027-01-01"), (4, "2027-01-31")]);
+    assert!(!t.ws.form.as_ref().unwrap().shown(6), "nothing rolls over");
+    t.set(5, "yes");
+    t.set(6, "December (2026-12-01 – 2026-12-31)");
+    assert_eq!(wrong(&t, 6), "the next budget must start after this one ends");
+}
+
+#[test]
+fn money_offers_what_a_record_can_do_next() {
+    let mut t = fresh();
+    t.go(Module::Finance, "Accounts");
+    t.create(&[(0, "Cash"), (1, "Main"), (2, "Everyday")]);
+    assert!(offered(&t).contains(&Action::RecordOpeningBalance));
+    t.act(Action::RecordOpeningBalance);
+    t.answer("100");
+    t.ok();
+    assert_eq!(offered(&t), [Action::MarkReviewed]);
+    t.go(Module::Finance, "Budgets");
+    t.create(&[(0, "Snacks"), (1, "Coffee and cake"), (2, "10")]);
+    t.go(Module::Finance, "Transactions");
+    t.create(&[(1, "Coffee"), (2, "12"), (3, "Main"), (7, "Planned"), (8, "Snacks")]);
+    t.select("Coffee");
+    assert_eq!(offered(&t), [Action::Complete, Action::Cancel]);
+    t.done(Action::Cancel);
+    assert_eq!(offered(&t), [Action::Reinstate]);
+    t.done(Action::Reinstate);
+    t.act(Action::Complete);
+    t.accept();
+    t.ok();
+    t.go(Module::Finance, "Budgets");
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 3)), ("Over", "-2.00 EUR".into()));
+    assert_eq!((t.ws.rows[0].cells[2].share, attached(&t, "Transactions")), (Some(1.0), 1));
+    t.go(Module::Finance, "Transactions");
+    t.select("Coffee");
+    t.act(Action::Reverse);
+    t.accept();
+    t.ok();
+    t.select("Coffee");
+    assert_eq!((t.ws.selected().unwrap().status.as_str(), offered(&t).len()), ("Reversed", 0));
+    t.go(Module::Finance, "Budgets");
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 2)), ("Active", "0.00 EUR".into()));
+}
+
+#[test]
+fn money_subscription_dates_and_payments() {
+    let mut t = fresh();
+    t.go(Module::Finance, "Accounts");
+    t.create(&[(0, "Cash"), (1, "Card"), (2, "Card")]);
+    t.go(Module::Finance, "Subscriptions");
+    t.create(&[(0, "Mail"), (1, "E-mail"), (2, "50"), (3, "Card"), (5, "2026-01-14"), (7, "2026-12-14")]);
+    assert_eq!(offered(&t), [Action::RecordPayment, Action::Pause, Action::Cancel]);
+    t.act(Action::RecordPayment);
+    t.set(1, "2026-12-14");
+    assert!(wrong(&t, 1).starts_with("must be after"));
+    t.set(1, "2027-12-14");
+    t.save();
+    assert_eq!(attached(&t, "Payments"), 1);
+    let paid =
+        t.ws.selected().unwrap().details.iter().any(|d| matches!(d, Detail::Big { value, .. } if value == "50.00 EUR"));
+    assert!(paid);
+    t.act(Action::Edit);
+    t.set(7, "2025-12-30");
+    assert_eq!(wrong(&t, 7), "next billing can't be before the start date");
+    t.set(7, "2027-01-14");
+    t.save();
+    assert_eq!(t.cell(0, 2), "2027-01-14");
+    t.done(Action::Pause);
+    assert_eq!((t.cell(0, 2), offered(&t)), ("—".into(), vec![Action::Resume, Action::Cancel]));
+}
+
+#[test]
+fn money_account_figures_follow_its_transactions() {
+    let mut t = fresh();
+    t.go(Module::Finance, "Institutes");
+    t.create(&[(0, "Kutxabank")]);
+    t.go(Module::Finance, "Accounts");
+    t.create(&[(1, "Main"), (2, "Everyday"), (3, "Kutxabank")]);
+    t.go(Module::Finance, "Transactions");
+    t.create(&[(0, "Income"), (1, "Pay"), (2, "1500"), (4, "Main"), (6, "2026-11-02 09:00")]);
+    t.create(&[(1, "Rent"), (2, "600"), (3, "Main"), (6, "2026-12-01 09:00")]);
+    t.create(&[(1, "Trip"), (2, "300"), (3, "Main"), (6, "2026-12-30 09:00"), (7, "Planned")]);
+    t.go(Module::Finance, "Accounts");
+    let id = t.ws.selected().unwrap().id;
+    let f = account_figures(&t.ws.cx(), id).unwrap().unwrap();
+    let months: Vec<_> = f.months.iter().map(|m| (m.0.as_str(), m.1)).collect();
+    assert_eq!(months, [("Sep", 0.0), ("Oct", 0.0), ("Nov", 1500.0), ("Dec", 900.0)]);
+    let latest: Vec<_> = f.latest.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect();
+    assert_eq!(latest, [("Rent", "-600.00 EUR"), ("Pay", "+1,500.00 EUR")], "what is planned isn't there yet");
+    t.go(Module::Finance, "Institutes");
+    assert_eq!((t.cell(0, 2), attached(&t, "Accounts")), ("1".into(), 1));
 }
 
 #[test]

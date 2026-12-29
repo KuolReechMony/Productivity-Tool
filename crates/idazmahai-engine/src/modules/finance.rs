@@ -543,7 +543,7 @@ impl View for FinanceView {
                 always("Description", W::Flex(14)).about("What it was for."),
                 always("Amount", W::Fixed(14)).number().about("What went out or came in, in the account's currency."),
                 always("Status", W::Fixed(10)).badge().about("Planned, Completed, Cancelled or Reversed."),
-                on("Account", W::Fixed(15)).about("The account it is paid from or into; both for a transfer."),
+                on("Account", W::Fixed(18)).about("The account it is paid from or into; both for a transfer."),
                 on("Budget", W::Fixed(11)).about("The budget an expense counts against."),
                 on("Tags", W::Fixed(11)).about("Its tags."),
                 off("Type", W::Fixed(8)).about("Income, Expense or Transfer."),
@@ -569,7 +569,7 @@ impl View for FinanceView {
                     .about("Its completed expenses. The bar is the share of the amount."),
                 always("Left", W::Fixed(13)).number().about("What remains. Red when more was spent than there was."),
                 on("Period", W::Fixed(13)).about("Its first and last day."),
-                on("Phase", W::Fixed(9)).badge().about("Upcoming, Active, Over or Ended."),
+                on("Phase", W::Fixed(10)).badge().about("Upcoming, Active, Over or Ended."),
                 off("Rollover", W::Fixed(14)).about("Whether unspent money carries on, and into which budget."),
                 off("Tags", W::Fixed(11)).about("Its tags."),
             ],
@@ -614,7 +614,12 @@ impl View for FinanceView {
             }
             Which::Budgets => {
                 let mut v: Vec<FinanceBudget> = all(cx, archived)?;
-                v.sort_by_key(|b| (b.phase(c) == BudgetPhase::Ended, std::cmp::Reverse(b.start)));
+                let place = |b: &FinanceBudget| match b.phase(c) {
+                    BudgetPhase::Active => 0,
+                    BudgetPhase::Upcoming => 1,
+                    BudgetPhase::Ended => 2,
+                };
+                v.sort_by_key(|b| (place(b), std::cmp::Reverse(b.start), b.title.as_str().to_lowercase()));
                 let mut out = vec![];
                 for b in &v {
                     let id = b.meta.id;
@@ -626,7 +631,12 @@ impl View for FinanceView {
             Which::Subscriptions => {
                 let acc = Accounts::load(cx)?;
                 let mut v: Vec<SubscriptionData> = all(cx, archived)?;
-                v.sort_by_key(|s| (s.status == SubscriptionStatus::Cancelled, s.next_billing_date));
+                let place = |s: &SubscriptionData| match s.status {
+                    SubscriptionStatus::Trial | SubscriptionStatus::Active => 0,
+                    SubscriptionStatus::Paused => 1,
+                    SubscriptionStatus::Cancelled => 2,
+                };
+                v.sort_by_key(|s| (place(s), s.next_billing_date));
                 v.iter().map(|s| sub_item(s, &txs, &gone, &acc, &n, c)).collect()
             }
             Which::Institutes => {
@@ -728,7 +738,10 @@ impl View for FinanceView {
         let now = dt(c.now_civil());
         match (self.which, action) {
             (Which::Transactions, Action::Complete) => Act::Ask(
-                Ask::new("completed when", Kind::DateTime, "complete").prefill(now).limits(completed_limits(cx, id)),
+                Ask::new("completed when", Kind::DateTime, "complete")
+                    .button("Complete")
+                    .prefill(now)
+                    .limits(completed_limits(cx, id)),
             ),
             (Which::Transactions, Action::Cancel) => {
                 tx_step(cx, id, "cancel", |t| Ok(t.into_planned("cancel")?.try_cancel(c)?.into_data()))
@@ -737,19 +750,24 @@ impl View for FinanceView {
                 tx_step(cx, id, "reinstate", |t| Ok(t.into_cancelled("reinstate")?.try_reinstate(c)?.into_data()))
             }
             (Which::Transactions, Action::Reverse) => Act::Ask(
-                Ask::new("reversal description", Kind::Text, "reverse").prefill(format!("Reversal: {}", it.title)),
+                Ask::new("reversal description", Kind::Text, "reverse")
+                    .button("Reverse")
+                    .prefill(format!("Reversal: {}", it.title)),
             ),
             (Which::Accounts, Action::MarkReviewed) => {
                 let next = c.today().checked_add(jiff::Span::new().months(3)).unwrap_or(c.today());
                 Act::Ask(
                     Ask::new("next review date", Kind::Date, "reviewed")
+                        .button("Mark reviewed")
                         .prefill(next.to_string())
                         .limits(Limits::any().after(At::Today, "must be after today")),
                 )
             }
-            (Which::Accounts, Action::RecordOpeningBalance) => {
-                Act::Ask(Ask::new("opening balance (amount)", Kind::Money, "opening"))
-            }
+            (Which::Accounts, Action::RecordOpeningBalance) => Act::Ask(
+                Ask::new("opening balance", Kind::Money, "opening")
+                    .button("Record")
+                    .hint("What the account held, or for a credit card or loan what it owed, when you started"),
+            ),
             (Which::Subscriptions, Action::RecordPayment) => match payment_form(cx, id) {
                 Ok(Some(f)) => Act::Form(Box::new(f)),
                 Ok(None) => Act::Err("only an active subscription can be paid".into()),
@@ -761,6 +779,7 @@ impl View for FinanceView {
             }),
             (Which::Subscriptions, Action::Resume) => Act::Ask(
                 Ask::new("next billing date", Kind::Date, "resume")
+                    .button("Resume")
                     .prefill(c.today().to_string())
                     .limits(Limits::any().from(At::Today, "must be today or later")),
             ),
@@ -873,6 +892,20 @@ fn sub_step(
 
 // ───────────────────────────── forms ─────────────────────────────
 
+/// The amount in field `i`, in `default` when no currency is typed.
+fn read_amount(v: &mut Vals<'_>, i: usize, default: Option<CurrencyCode>) -> Option<Money> {
+    let s = v.raw(i)?;
+    let m = Money::parse(s, default).ok();
+    if m.is_none() {
+        // Fine with any currency: that is all that is missing.
+        let bare = default.is_none() && Money::parse(&format!("{s} EUR"), None).is_ok();
+        let why =
+            if bare { "add the currency, as in 42.50 EUR" } else { "expected an amount, as in 42.50 or 42.50 EUR" };
+        v.problem(Some(i), why);
+    }
+    m
+}
+
 /// Says so if an amount isn't more than nothing, or isn't in the currency it has to be in.
 fn check_amount(v: &mut Vals<'_>, i: usize, m: Option<Money>, needs: Option<(CurrencyCode, &str)>) {
     let Some(m) = m else { return };
@@ -976,10 +1009,7 @@ fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
     .field(
         Field::new("Status", Kind::Choice)
             .req()
-            .opts(vec![
-                Opt::new("Planned", "Planned (not happened yet)"),
-                Opt::new("Completed", "Completed (already happened)"),
-            ])
+            .opts(vec![Opt::new("Planned", "Planned"), Opt::new("Completed", "Completed")])
             .saved(g(|d| Some(d.status.as_str().into()))),
     )
     .field(
@@ -1049,9 +1079,9 @@ fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
         let to_cur = to.and_then(|i| cur.get(&i).copied());
         // The amount is in the currency of the account it leaves, or goes into if it is income.
         let own_cur = from_cur.or(to_cur);
-        let amount = v.money(2, own_cur);
+        let amount = read_amount(v, 2, own_cur);
         check_amount(v, 2, amount, own_cur.map(|c| (c, "account")));
-        let money_to = v.money(5, to_cur);
+        let money_to = read_amount(v, 5, to_cur);
         check_amount(v, 5, money_to, to_cur.map(|c| (c, "account")));
         let when = v.datetime(6, END_OF_DAY);
         let completed = v.choice(7) == Some("Completed");
@@ -1166,7 +1196,11 @@ fn account_form(cx: &Ctx<'_>, a: Option<FinanceAccount>) -> StoreResult<Form> {
     .field(Field::new("Title", Kind::Text).req().saved(g(|a| Some(a.title.as_str().into()))))
     .field(Field::new("Description", Kind::Long).req().saved(g(|a| Some(a.description.as_str().into()))))
     .field(Field::new("Institute", Kind::Choice).opts(institute_opts(cx)?).saved(g(|a| key(&a.institute_id))))
-    .field(Field::new("Last 4 digits", Kind::Text).saved(g(|a| a.account_no_last4.as_ref().map(|l| l.as_str().into()))))
+    .field(
+        Field::new("Last 4 digits", Kind::Text)
+            .thirds(1)
+            .saved(g(|a| a.account_no_last4.as_ref().map(|l| l.as_str().into()))),
+    )
     .field(Field::new("Currency", Kind::Currency).req().saved(g(|a| Some(a.currency.code().into()))))
     .field(Field::new("Interest", Kind::Percent).saved(g(|a| a.interest_rate.map(|p| p.to_string()))))
     .field(Field::new("Review date", Kind::Date).req().saved(g(|a| Some(a.review_date.to_string()))))
@@ -1307,7 +1341,7 @@ fn budget_form(cx: &Ctx<'_>, b: Option<FinanceBudget>) -> StoreResult<Form> {
     Ok(f.rules(&[("FB1", 4), ("FB2", 6), ("FB3", 6), ("FB4", 3), ("FB5", 2), ("FB6", 0)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (title, desc) = (v.text(0), v.text(1));
-        let amount = v.money(2, default_cur);
+        let amount = read_amount(v, 2, default_cur);
         check_amount(v, 2, amount, None);
         let (start, end) = (v.date(3), v.date(4));
         let roll = v.bool(5);
@@ -1457,7 +1491,7 @@ fn sub_form(cx: &Ctx<'_>, s: Option<AnySubscription>) -> StoreResult<Form> {
         let (title, desc) = (v.text(0), v.text(1));
         let account = v.id(3);
         let own_cur = account.and_then(|a| cur.get(&a).copied());
-        let m = v.money(2, own_cur);
+        let m = read_amount(v, 2, own_cur);
         check_amount(v, 2, m, own_cur.map(|c| (c, "account")));
         let budget = v.raw(4).and_then(|_| v.id(4));
         if let (Some(m), Some(b)) = (m, budget.and_then(|b| budget_cur.get(&b)))
@@ -1552,7 +1586,11 @@ fn institute_form(cx: &Ctx<'_>, i: Option<FinanceInstitute>) -> StoreResult<Form
             .opts(Opt::enums(FinanceInstituteType::ALL))
             .saved(g(|i| Some(i.institute_type.as_str().into()))),
     )
-    .field(Field::new("Routing number", Kind::Text).saved(g(|i| i.routing_no.as_ref().map(|r| r.as_str().into()))))
+    .field(
+        Field::new("Routing number", Kind::Text)
+            .thirds(1)
+            .saved(g(|i| i.routing_no.as_ref().map(|r| r.as_str().into()))),
+    )
     .field(
         Field::new("Locations", Kind::Multi)
             .opts(location_opts(cx)?)
