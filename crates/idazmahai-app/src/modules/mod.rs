@@ -156,10 +156,10 @@ pub trait ModuleUi {
 /// The interface of a module.
 pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
     match m {
-        Module::Notifications => Rc::new(notifications::Ui),
+        Module::Notifications => Rc::new(notifications::Ui::default()),
         Module::Tasks => Rc::new(tasks::Ui),
-        Module::Events => Rc::new(events::Ui),
         Module::Finance => Rc::new(money::Ui::default()),
+        Module::Events => Rc::new(events::Ui::default()),
         Module::Career => Rc::new(career::Ui),
         Module::College => Rc::new(school::Ui),
         Module::Nutrition => Rc::new(food::Ui),

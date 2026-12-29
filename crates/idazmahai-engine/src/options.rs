@@ -118,9 +118,11 @@ fn word(on: bool) -> &'static str {
 
 /// The options of a module, in the order they are listed.
 pub fn of(m: &ModuleDef) -> Vec<Choice> {
-    // A module with options of its own adds them here, before the ones every module has.
+    // A module with options of its own lists them here; the ones every module has come after.
     let mut out = match m.module {
         Module::Finance => modules::finance::options(),
+        Module::Notifications => modules::notifications::options(),
+        Module::Events => modules::events::options(),
         Module::College => modules::college::options(),
         Module::Feeds => modules::weather::options(),
         _ => vec![],

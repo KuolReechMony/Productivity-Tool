@@ -1113,6 +1113,23 @@ impl Workspace {
         self.view().stats()?.day_problem(side, start, day, self.selected(), &*self.clock)
     }
 
+    // ───────────────────────────── the calendar ─────────────────────────────
+
+    /// Shows the week of `day` in the Calendar, or the current week.
+    pub fn show_week(&mut self, day: Option<Date>) {
+        let Some(w) = self.view().week() else { return };
+        w.show(day);
+        self.cursor = 0;
+        self.details = false;
+        self.reload();
+    }
+
+    /// How often `action` was done to the selected record, by its change log.
+    pub fn times(&self, action: &str) -> i64 {
+        let Some(it) = self.selected() else { return 0 };
+        self.db.read(async |c| records::times(c, it.record, it.id, action).await).unwrap_or(0)
+    }
+
     // ────────────────────────────── feeds ──────────────────────────────
 
     /// What a title search needs, to run it on another thread; or why films can't be searched.

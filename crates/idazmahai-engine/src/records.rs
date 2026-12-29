@@ -133,3 +133,15 @@ pub async fn history(conn: &mut SqliteConnection, record: &str, id: Id, limit: i
     .await?;
     Ok(rows)
 }
+
+/// How often `action` is in the change log of a record.
+pub async fn times(conn: &mut SqliteConnection, record: &str, id: Id, action: &str) -> StoreResult<i64> {
+    let n: (i64,) =
+        sqlx::query_as("SELECT count(*) FROM change_log WHERE record_type = ? AND record_id = ? AND action = ?")
+            .bind(record)
+            .bind(id.0)
+            .bind(action)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(n.0)
+}

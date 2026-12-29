@@ -270,7 +270,9 @@ fn change(action: &str) -> String {
         "record_payment" => "Payment recorded".into(),
         "pause" => "Paused".into(),
         "reverse" => "Reversed".into(),
-        "create" | "archive" | "unarchive" | "complete" | "duplicate" => format!("{}d", sentence(&words)),
+        "create" | "archive" | "unarchive" | "complete" | "duplicate" | "reschedule" | "reinstate" => {
+            format!("{}d", sentence(&words))
+        }
         "start" | "restore" | "resume" | "cancel" | "reopen" => {
             let end = if words.ends_with('e') {
                 "d"

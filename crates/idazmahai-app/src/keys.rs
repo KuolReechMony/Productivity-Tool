@@ -89,6 +89,9 @@ pub fn taken(a: Action, k: &str) -> Option<String> {
     for m in idazmahai_engine::modules::all() {
         for v in &m.views {
             let offered = v.actions();
+            if k == "t" && v.week().is_some() && offered.iter().any(|(x, _)| *x == a) {
+                return Some("go to this week".into());
+            }
             if offered.iter().any(|(x, _)| *x == a)
                 && let Some((_, label)) = offered.iter().find(|(x, _)| *x != a && key(*x) == k)
             {

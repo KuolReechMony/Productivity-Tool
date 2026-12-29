@@ -1,8 +1,12 @@
-//! Events: Upcoming · Today · Past · Cancelled.
+//! Events: Upcoming · Today · Past · Cancelled · Calendar (one week at a time).
+
+use std::cell::{Cell as Slot, RefCell};
+use std::collections::HashMap;
 
 use idazmahai_core::Id;
 use idazmahai_core::events::{AnyEvent, Event, EventData, EventState, EventStatus, NewEvent};
-use idazmahai_core::time::Clock;
+use idazmahai_core::settings::Module;
+use idazmahai_core::time::{Clock, Date, DateTime, Span, Time, Timestamp};
 use idazmahai_store::StoreResult;
 
 use super::common::*;
@@ -10,8 +14,53 @@ use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Out, START_OF_DAY, Vals, save};
 use crate::input::fmt_span;
 use crate::limits::{At, Limits};
+use crate::options::{Allowed, Choice, Options};
 use crate::save_steps;
 use crate::screen::*;
+
+/// Key of the option for the day weeks start on.
+const WEEK_STARTS: &str = "week_starts";
+/// Key of the option for the hours the calendar shows.
+const HOURS: &str = "hours";
+/// The day after which the week's number is counted: a week belongs to the year of its Thursday.
+const THURSDAY: i64 = 3;
+
+/// The options of Events.
+pub fn options() -> Vec<Choice> {
+    let pick = |v: &[&str]| Allowed::Pick(v.iter().map(|s| s.to_string()).collect());
+    vec![
+        Choice::new(
+            WEEK_STARTS,
+            "Week starts on",
+            "The first day of a week in the calendar.",
+            pick(&["Monday", "Sunday"]),
+        ),
+        Choice::new(
+            HOURS,
+            "Visible hours",
+            "The hours the calendar shows. It shows more in a week that has an event outside them.",
+            pick(&["08:00 – 20:00", "06:00 – 22:00", "00:00 – 24:00"]),
+        ),
+    ]
+}
+
+/// The first day of the week that `day` is in.
+pub fn week_of(day: Date, options: &Options) -> Date {
+    let back = match options.get(Module::Events, WEEK_STARTS) {
+        Some("Sunday") => day.weekday().to_sunday_zero_offset(),
+        _ => day.weekday().to_monday_zero_offset(),
+    };
+    day.saturating_sub(Span::new().days(i64::from(back)))
+}
+
+/// The hours the calendar shows, first and last (exclusive).
+pub fn visible_hours(options: &Options) -> (i8, i8) {
+    match options.get(Module::Events, HOURS) {
+        Some("06:00 – 22:00") => (6, 22),
+        Some("00:00 – 24:00") => (0, 24),
+        _ => (8, 20),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
@@ -19,69 +68,175 @@ enum Which {
     Today,
     Past,
     Cancelled,
+    Calendar,
 }
 
-/// One Events sub-view.
-pub struct Events(Which);
-
-/// The Events sub-views.
-pub fn views() -> Vec<Box<dyn View>> {
-    [Which::Upcoming, Which::Today, Which::Past, Which::Cancelled]
-        .into_iter()
-        .map(|w| Box::new(Events(w)) as Box<dyn View>)
-        .collect()
+/// The week the Calendar shows, and when its events are.
+#[derive(Default)]
+pub struct Week {
+    /// A day in it; `None` follows today.
+    day: Slot<Option<Date>>,
+    /// Its first day, at the last load.
+    first: Slot<Date>,
+    /// Start and end of each event of the last load, in the clock's time zone.
+    times: RefCell<HashMap<Id, (DateTime, DateTime)>>,
+    /// The time picked for the next new event.
+    slot: Slot<Option<(DateTime, DateTime)>>,
 }
 
-fn glyph(e: &EventData, c: &dyn Clock) -> (&'static str, Tone) {
-    let now = c.now();
-    match e.status {
-        EventStatus::Cancelled => ("✗", Tone::Dim),
-        _ if e.attended => ("✓", Tone::Ok),
-        _ if e.missed(c) => ("!", Tone::Error),
-        _ if e.start_at() <= now && now < e.end_at() => ("◉", Tone::Accent),
-        _ if e.end_at() <= now => ("○", Tone::Dim),
-        _ => ("○", Tone::Fg),
+impl Week {
+    /// Its first day.
+    pub fn first(&self) -> Date {
+        self.first.get()
+    }
+    /// Its last day.
+    pub fn last(&self) -> Date {
+        self.first().saturating_add(Span::new().days(6))
+    }
+    /// Its number in the year.
+    pub fn number(&self) -> i8 {
+        // The Thursday of a week that starts on Sunday is one day further on.
+        let first = self.first();
+        let ahead = (THURSDAY - i64::from(first.weekday().to_monday_zero_offset())).rem_euclid(7);
+        first.saturating_add(Span::new().days(ahead)).iso_week_date().week()
+    }
+    /// When event `id` starts and ends, in the clock's time zone.
+    pub fn times(&self, id: Id) -> Option<(DateTime, DateTime)> {
+        self.times.borrow().get(&id).copied()
+    }
+    /// Shows the week of `day`, or the current one. Load the view again to see it.
+    pub fn show(&self, day: Option<Date>) {
+        self.day.set(day);
+    }
+    /// Start and end for the next new event; `None` goes back to the next full hour.
+    pub fn pick(&self, slot: Option<(DateTime, DateTime)>) {
+        self.slot.set(slot);
+    }
+    /// Start and end to suggest for a new event.
+    fn suggest(&self, now: DateTime) -> Option<(DateTime, DateTime)> {
+        let hour = Span::new().hours(1);
+        self.slot.get().or_else(|| {
+            let first = self.first();
+            if self.day.get().is_none() || (first <= now.date() && now.date() <= self.last()) {
+                return None;
+            }
+            let start = first.at(9, 0, 0, 0);
+            Some((start, start.checked_add(hour).ok()?))
+        })
     }
 }
 
-fn status(e: &EventData, c: &dyn Clock) -> String {
-    let now = c.now();
-    match e.status {
-        EventStatus::Cancelled => "Cancelled".into(),
-        _ if e.attended => "Attended".into(),
-        _ if e.missed(c) => "Missed".into(),
-        _ if e.start_at() <= now && now < e.end_at() => "Ongoing".into(),
-        _ if e.end_at() <= now => "Ended".into(),
-        _ => "Upcoming".into(),
+/// One Events sub-view.
+pub struct Events {
+    which: Which,
+    /// Only used by the Calendar.
+    week: Week,
+}
+
+/// The Events sub-views.
+pub fn views() -> Vec<Box<dyn View>> {
+    [Which::Upcoming, Which::Today, Which::Past, Which::Cancelled, Which::Calendar]
+        .into_iter()
+        .map(|which| Box::new(Events { which, week: Week::default() }) as Box<dyn View>)
+        .collect()
+}
+
+/// Where an event stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Planned,
+    Now,
+    Attended,
+    Missed,
+    Cancelled,
+}
+
+impl State {
+    const ALL: [State; 5] = [State::Planned, State::Now, State::Attended, State::Missed, State::Cancelled];
+    fn of(e: &EventData, c: &dyn Clock) -> Self {
+        match e.status {
+            EventStatus::Cancelled => State::Cancelled,
+            _ if e.attended => State::Attended,
+            _ if e.missed(c) => State::Missed,
+            _ if e.start_at() <= c.now() => State::Now,
+            _ => State::Planned,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            State::Planned => "Planned",
+            State::Now => "Now",
+            State::Attended => "Attended",
+            State::Missed => "Missed",
+            State::Cancelled => "Cancelled",
+        }
+    }
+    fn glyph(self) -> (&'static str, Tone) {
+        match self {
+            State::Planned => ("○", Tone::Fg),
+            State::Now => ("◉", Tone::Accent),
+            State::Attended => ("✓", Tone::Ok),
+            State::Missed => ("!", Tone::Error),
+            State::Cancelled => ("✗", Tone::Dim),
+        }
+    }
+    /// What can be done with it.
+    fn actions(self) -> Vec<(Action, &'static str)> {
+        match self {
+            State::Planned | State::Now => vec![(Action::Reschedule, "reschedule"), (Action::Cancel, "cancel")],
+            State::Attended => vec![(Action::UnmarkAttended, "not attended")],
+            State::Missed => {
+                vec![(Action::MarkAttended, "attended"), (Action::Reschedule, "reschedule"), (Action::Cancel, "cancel")]
+            }
+            State::Cancelled => vec![(Action::Reinstate, "reinstate")],
+        }
     }
 }
 
 fn item(e: &EventData, c: &dyn Clock, n: &Names) -> Item {
-    let dur = e.start.until(e.end).map(|s| fmt_span(&s)).unwrap_or_default();
-    let mut d = vec![Detail::Heading(e.title.as_str().into()), Detail::Gap];
-    d.push(Detail::Kv("Status".into(), status(e, c), glyph(e, c).1));
+    let state = State::of(e, c);
+    let span = e.start.until(e.end).unwrap_or_default();
+    let dur = fmt_span(&span);
+    let minutes = e.end.duration_since(e.start).as_mins();
+    let mut d = vec![Detail::Heading(e.title.as_str().into())];
+    if let Some(x) = &e.description {
+        d.push(Detail::Markdown(x.as_str().into()));
+    }
+    d.push(Detail::Gap);
+    d.push(Detail::Kv("Status".into(), state.name().into(), state.glyph().1));
     d.push(kv("Start", format!("{} ({})", dt(e.start), rel_days(c.today(), e.start.date()))));
     d.push(kv("End", dt(e.end)));
     d.push(kv("Duration", dur.clone()));
-    d.push(n.attached("Locations", e.location.as_slice()));
-    d.extend(ref_details(n, &e.tags, &e.resources));
     d.push(kv("Time zone", e.tz.as_str()));
-    if let Some(x) = &e.description {
-        d.push(Detail::Gap);
-        d.push(Detail::Markdown(x.as_str().into()));
+    if e.series.is_some() {
+        d.push(kv("Series", "made by a recurring series"));
     }
+    d.push(n.attached("Location", e.location.as_slice()));
+    d.extend(ref_details(n, &e.tags, &e.resources));
+    let when = match state {
+        State::Missed => Tone::Error,
+        State::Now => Tone::Accent,
+        State::Attended | State::Cancelled => Tone::Dim,
+        State::Planned => Tone::Fg,
+    };
+    let links = e.resources.len();
     Item {
         id: e.meta.id,
         record: "Event",
-        glyph: glyph(e, c),
+        glyph: state.glyph(),
         cells: vec![
-            Cell::keyed(dt_short(e.start), dt_key(e.start)),
+            Cell::keyed(dt(e.start), dt_key(e.start)).tone(when),
             Cell::text(e.title.as_str()),
-            Cell::text(dur).dim(),
+            Cell::text(state.name()).tone(state.glyph().1),
+            Cell::keyed(dur, Key::Num(minutes as f64)).dim(),
             Cell::text(n.opt(&e.location)).dim(),
             Cell::text(n.list(&e.tags)).dim(),
+            Cell::keyed(dt(e.end), dt_key(e.end)).dim(),
+            Cell::text(e.tz.as_str()).dim(),
+            Cell::keyed(if links == 0 { String::new() } else { links.to_string() }, Key::Num(links as f64)).dim(),
+            super::common::when(c, Some(e.meta.created_at)),
         ],
-        status: status(e, c),
+        status: state.name().into(),
         title: e.title.as_str().into(),
         details: d,
         archived: e.meta.archived_at.is_some(),
@@ -90,20 +245,26 @@ fn item(e: &EventData, c: &dyn Clock, n: &Names) -> Item {
 
 impl View for Events {
     fn name(&self) -> &'static str {
-        match self.0 {
+        match self.which {
             Which::Upcoming => "Upcoming",
             Which::Today => "Today",
             Which::Past => "Past",
             Which::Cancelled => "Cancelled",
+            Which::Calendar => "Calendar",
         }
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            always("When", W::Fixed(16)),
-            always("Title", W::Flex(14)),
-            on("Length", W::Fixed(8)),
-            on("Location", W::Fixed(16)),
-            on("Tags", W::Fixed(16)),
+            always("When", W::Fixed(16)).about("When it starts. Red if you missed it."),
+            always("Title", W::Flex(14)).about("What it is."),
+            always("Status", W::Fixed(10)).badge().about("Planned, happening now, attended, missed or cancelled."),
+            on("Length", W::Fixed(7)).about("The time between start and end."),
+            on("Location", W::Fixed(14)).about("Where it happens."),
+            on("Tags", W::Fixed(14)).about("Short labels for grouping events."),
+            off("End", W::Fixed(16)).about("When it ends."),
+            off("Time zone", W::Fixed(16)).about("The time zone its start and end are in."),
+            off("Links", W::Fixed(5)).number().about("How many links are attached."),
+            off("Created", W::Fixed(16)).about("When it was added."),
         ]
     }
     fn rows_name(&self) -> &'static str {
@@ -115,39 +276,73 @@ impl View for Events {
         let today = c.today();
         let n = Names::load(cx)?;
         let evs: Vec<EventData> = all(cx, archived)?;
+        let here = |t: Timestamp| t.to_zoned(c.tz()).datetime();
+        let first = week_of(self.week.day.get().unwrap_or(today), cx.options);
+        self.week.first.set(first);
+        let last = self.week.last();
         let mut v: Vec<&EventData> = evs
             .iter()
-            .filter(|e| match self.0 {
-                Which::Upcoming => e.status == EventStatus::Planned && e.end_at() > now,
-                Which::Today => e.status == EventStatus::Planned && e.start.date() <= today && e.end.date() >= today,
-                Which::Past => e.status == EventStatus::Planned && e.end_at() <= now,
+            .filter(|e| match self.which {
                 Which::Cancelled => e.status == EventStatus::Cancelled,
+                _ if e.status != EventStatus::Planned => false,
+                Which::Upcoming => e.end_at() > now,
+                Which::Today => e.start.date() <= today && e.end.date() >= today,
+                Which::Past => e.end_at() <= now,
+                Which::Calendar => {
+                    here(e.start_at()).date() <= last && here(e.end_at()) > first.to_datetime(Time::midnight())
+                }
             })
             .collect();
-        match self.0 {
+        match self.which {
             Which::Upcoming | Which::Today => v.sort_by_key(|e| e.start),
+            Which::Calendar => v.sort_by_key(|e| (e.start_at(), e.end_at())),
             _ => v.sort_by_key(|e| std::cmp::Reverse(e.start)),
         }
+        if self.which == Which::Calendar {
+            *self.week.times.borrow_mut() =
+                v.iter().map(|e| (e.meta.id, (here(e.start_at()), here(e.end_at())))).collect();
+        }
         Ok(v.into_iter().map(|e| item(e, c, &n)).collect())
+    }
+    fn week(&self) -> Option<&Week> {
+        (self.which == Which::Calendar).then_some(&self.week)
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         vec![
             (Action::MarkAttended, "attended"),
-            (Action::UnmarkAttended, "unmark"),
+            (Action::UnmarkAttended, "not attended"),
+            (Action::Reschedule, "reschedule"),
             (Action::Cancel, "cancel"),
             (Action::Reinstate, "reinstate"),
-            (Action::Reschedule, "reschedule"),
         ]
     }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        let state = it.and_then(|i| State::ALL.into_iter().find(|s| s.name() == i.status));
+        state.map(State::actions).unwrap_or_default()
+    }
+    fn created(&self, cx: &Ctx<'_>, id: Id) -> Option<String> {
+        // The calendar goes to the week of the new event.
+        if let (Some(w), Ok(Some(e))) = (self.week(), cx.db.get::<EventData>(id)) {
+            w.show(Some(e.start_at().to_zoned(cx.clock.tz()).date()));
+        }
+        None
+    }
     fn empty(&self) -> &'static str {
-        "no events here"
+        match self.which {
+            Which::Upcoming => "no upcoming events",
+            Which::Today => "nothing planned for today",
+            Which::Past => "no past events",
+            Which::Cancelled => "no cancelled events",
+            Which::Calendar => "nothing planned this week",
+        }
     }
     fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
-        form(cx, None).map(Some)
+        let slot = self.week().and_then(|w| w.suggest(cx.clock.now_civil()));
+        form(cx, None, slot).map(Some)
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
         let id = it.id;
-        form(cx, Some(cx.db.peek(async |tx| tx.load_event(id).await)?)).map(Some)
+        form(cx, Some(cx.db.peek(async |tx| tx.load_event(id).await)?), None).map(Some)
     }
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         let Some(it) = it else { return Act::Unhandled };
@@ -194,14 +389,17 @@ fn transition(
 }
 
 const TITLE: usize = 0;
-const DESC: usize = 1;
-const START: usize = 2;
-const END: usize = 3;
-const LOC: usize = 4;
+const LOC: usize = 1;
+const DESC: usize = 2;
+/// The form field for the start.
+pub const START: usize = 3;
+/// The form field for the end.
+pub const END: usize = 4;
 const TAGS: usize = 5;
 const RES: usize = 6;
 
-fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
+/// The form for a new event (starting at `slot`, or at the next full hour), or for editing `e`.
+fn form(cx: &Ctx<'_>, e: Option<AnyEvent>, slot: Option<(DateTime, DateTime)>) -> StoreResult<Form> {
     let c = cx.clock;
     let d = e.as_ref().map(|e| e.data().clone());
     let g = |f: fn(&EventData) -> Option<String>| d.as_ref().and_then(f);
@@ -211,16 +409,16 @@ fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
         d.is_none(),
     )
     .field(Field::new("Title", Kind::Text).req().saved(g(|d| Some(d.title.as_str().into()))))
-    .field(Field::new("Description", Kind::Long).saved(g(|d| d.description.as_ref().map(|x| x.as_str().into()))))
-    .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
-    .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
-    .range(2, 3)
     .field(
         Field::new("Location", Kind::Choice)
             .opts(location_opts(cx)?)
             .creates(Creates::Location)
             .saved(g(|d| key(&d.location))),
     )
+    .field(Field::new("Description", Kind::Long).saved(g(|d| d.description.as_ref().map(|x| x.as_str().into()))))
+    .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
+    .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
+    .range(START, END)
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
         Field::new("Links", Kind::Multi)
@@ -236,6 +434,7 @@ fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
             .checked_add(jiff::Span::new().hours(1))
             .unwrap_or(now);
         let end = start.checked_add(jiff::Span::new().hours(1)).unwrap_or(start);
+        let (start, end) = slot.unwrap_or((start, end));
         f.fields[START] = f.fields[START].clone().prefill(dt(start));
         f.fields[END] = f.fields[END].clone().prefill(dt(end));
     }
