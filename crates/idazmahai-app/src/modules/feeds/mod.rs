@@ -5,6 +5,7 @@
 mod f1;
 mod film_form;
 mod films;
+mod groups;
 mod soccer;
 mod weather;
 
@@ -19,9 +20,10 @@ use idazmahai_engine::action::Action;
 use idazmahai_engine::feeds::call::Source;
 use idazmahai_engine::form::Form;
 use idazmahai_engine::modules::feeds::updated;
+use idazmahai_engine::modules::weather::places;
 use idazmahai_engine::screen::Item;
 
-use super::ModuleUi;
+use super::{ModuleUi, Setting};
 use crate::form::OwnInput;
 use crate::keys;
 use crate::shell::Shell;
@@ -66,6 +68,7 @@ pub struct Ui {
     weekend: Memo<f1::Card>,
     film: Memo<films::Card>,
     updated: RefCell<Updated>,
+    groups: groups::Scroll,
 }
 
 impl ModuleUi for Ui {
@@ -76,7 +79,11 @@ impl ModuleUi for Ui {
         "Feeds"
     }
     fn main(&self, shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
-        (shell.view_name() == "Weather").then(|| weather::forecast(shell, cx))
+        match shell.view_name() {
+            "Weather" => Some(weather::forecast(shell, cx)),
+            "Calendar" | "Following" => groups::table(shell, &self.groups, cx),
+            _ => None,
+        }
     }
     fn toolbar(&self, shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
@@ -137,6 +144,18 @@ impl ModuleUi for Ui {
     }
     fn form_body(&self, shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         film_form::body(shell, cx)
+    }
+    fn settings(&self, shell: &Shell) -> Vec<Setting> {
+        let used = places(&shell.ws.cx()).unwrap_or_default().into_iter().find(|p| p.used);
+        vec![Setting {
+            name: "Weather place",
+            about: "The saved place the forecast is for. Places are kept in Me → Places.",
+            value: used.map_or_else(|| "Not set".into(), |p| p.name),
+        }]
+    }
+    fn press_setting(&self, shell: &mut Shell, _: usize, window: &mut Window, cx: &mut Context<Shell>) {
+        let next = shell.ws.ask_weather_place();
+        shell.follow(next, window, cx);
     }
     fn locked(&self) {
         self.game.clear();

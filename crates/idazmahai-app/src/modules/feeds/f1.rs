@@ -35,7 +35,7 @@ pub fn panel(shell: &Shell, (w, results): &Card) -> AnyElement {
     let now = shell.ws.clock().now();
     let sprint = w.sessions.iter().any(|s| s.kind == F1SessionKind::Sprint);
     let race = w.sessions.iter().find(|s| s.kind == F1SessionKind::Race);
-    let day = race.map(|r| r.start.to_zoned(tz.clone()).date().to_string()).unwrap_or_default();
+    let day = race.map(|r| r.start.to_zoned(tz.clone()).date().to_string()).map(|d| dates(&d)).unwrap_or_default();
     let head = head(
         div()
             .flex()

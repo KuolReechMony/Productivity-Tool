@@ -136,7 +136,9 @@ fn score(shell: &Shell, c: &Card) -> Div {
                 .text_size(px(12.))
                 .text_color(dim())
                 .child(div().min_w_0().truncate().children(m.venue.as_ref().map(|v| v.as_str().to_string())))
-                .child(div().flex_none().font_family(MONO).child(kickoff.strftime("%Y-%m-%d %H:%M").to_string())),
+                .child(
+                    div().flex_none().font_family(MONO).child(dates(&kickoff.strftime("%Y-%m-%d %H:%M").to_string())),
+                ),
         )
 }
 

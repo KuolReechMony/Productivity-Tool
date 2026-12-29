@@ -266,6 +266,10 @@ fn change(action: &str) -> String {
         "record_grade" => "Graded".into(),
         "clear_grade" => "Grade cleared".into(),
         "acquire" => "Acquired".into(),
+        "add_opening_transaction" => "Opening balance added".into(),
+        "record_payment" => "Payment recorded".into(),
+        "pause" => "Paused".into(),
+        "reverse" => "Reversed".into(),
         "create" | "archive" | "unarchive" | "complete" | "duplicate" => format!("{}d", sentence(&words)),
         "start" | "restore" | "resume" | "cancel" | "reopen" => {
             let end = if words.ends_with('e') {
@@ -358,7 +362,7 @@ mod tests {
             ("cancel", "Cancelled"),
             ("restore", "Restored"),
             ("update_due_date", "Due date changed"),
-            ("record_payment", "Record payment"),
+            ("record_payment", "Payment recorded"),
         ] {
             assert_eq!(change(a), b);
         }

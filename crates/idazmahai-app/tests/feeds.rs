@@ -164,3 +164,38 @@ fn an_unwatched_film_has_no_date_or_rating(cx: &mut TestAppContext) {
     let cells = ui.read(cx, |s| s.ws.rows[0].cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>());
     assert!(!cells.iter().any(|c| c == "2026-12-14" || c.contains("/10")), "{cells:?}");
 }
+
+#[gpui_kit::test]
+fn the_unit_and_the_place_of_the_weather_are_settings(cx: &mut TestAppContext) {
+    let ui = Ui::feeds(cx);
+    ui.with(cx, |s| {
+        go(&mut s.ws, Module::Account, "Places");
+        s.ws.run(Action::New);
+        for (i, v) in [(0, "Office"), (1, "Marienplatz 1"), (3, "48.14, 11.58")] {
+            s.ws.type_into(i, v);
+        }
+        assert!(s.ws.save(), "{:?}", s.ws.toast);
+        go(&mut s.ws, Module::Feeds, "Weather");
+    });
+    let unit =
+        |cx: &mut TestAppContext| ui.read(cx, |s| s.ws.options.get(Module::Feeds, "temperature").map(String::from));
+    ui.press("t", cx);
+    assert_eq!(unit(cx).as_deref(), Some("°F"), "kept with the other settings");
+    ui.press("t", cx);
+    assert_eq!(unit(cx), None, "the default isn't written");
+
+    let used = |cx: &mut TestAppContext| {
+        ui.read(cx, |s| {
+            idazmahai_engine::modules::weather::places(&s.ws.cx()).unwrap().into_iter().find(|p| p.used).unwrap().name
+        })
+    };
+    assert_eq!(used(cx), "Home");
+    // Past Stats to Settings, where the place is the last line.
+    ui.press("right right end enter", cx);
+    assert!(ui.read(cx, |s| s.settings && s.asking.is_some()));
+    ui.press("down enter", cx);
+    if ui.read(cx, |s| s.asking.is_some()) {
+        ui.press("enter", cx);
+    }
+    assert_eq!(used(cx), "Office");
+}

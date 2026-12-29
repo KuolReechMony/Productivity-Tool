@@ -76,7 +76,7 @@ pub fn panel(shell: &mut Shell, item: &Item, (e, facts): &Card, cx: &mut Context
         values = values.child(pair("My rating", e.my_rating.map_or("—".into(), |r| format!("{r} / 10"))));
     }
     values = values
-        .child(pair("Added", e.added_at.to_zoned(tz).date().to_string()))
+        .child(pair("Added", dates(&e.added_at.to_zoned(tz).date().to_string())))
         .child(pair("IMDb", e.imdb_id.as_str().to_string()));
     let mut blocks = vec![title.into_any_element(), values.into_any_element()];
     if let Some(n) = &e.notes {
@@ -88,7 +88,7 @@ pub fn panel(shell: &mut Shell, item: &Item, (e, facts): &Card, cx: &mut Context
             entry()
                 .justify_between()
                 .font_family(MONO)
-                .child(v.on.to_string())
+                .child(dates(&v.on.to_string()))
                 .child(div().text_color(accent()).child(v.rating.map_or("—".into(), |r| format!("{r} / 10"))))
         });
         blocks.push(block("Viewings").gap_0().children(rows).into_any_element());
