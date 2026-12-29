@@ -30,6 +30,7 @@ icons!(
     "chevron_right",
     "close",
     "content_copy",
+    "drag_indicator",
     "event",
     "expand_more",
     "inventory_2",

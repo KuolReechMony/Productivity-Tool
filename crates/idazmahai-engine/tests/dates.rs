@@ -248,12 +248,12 @@ fn food_items_films_and_links() {
     t.act(Action::LogCooked);
     is(question(&mut t), "any", TODAY);
     t.go(Module::Inventory, "Documents");
-    t.new_form(&[(1, "2026-12-02")]);
-    is(field(&t, 1), "any", TODAY);
-    is(field(&t, 2), "2026-12-03", "any");
+    t.new_form(&[(2, "2026-12-02")]);
+    is(field(&t, 2), "any", TODAY);
+    is(field(&t, 3), "2026-12-03", "any");
     t.ws.discard();
     t.go(Module::Inventory, "Lent");
-    t.new_form(&[(0, "Drill"), (1, "Cordless"), (3, "Alex"), (4, "2026-12-08 12:00")]);
+    t.new_form(&[(0, "Drill"), (3, "Cordless"), (2, "Alex"), (4, "2026-12-08 12:00")]);
     is(field(&t, 4), "any", TODAY);
     is(field(&t, 5), "2026-12-08", "any");
     t.save();

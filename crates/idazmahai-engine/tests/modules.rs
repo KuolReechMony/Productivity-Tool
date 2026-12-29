@@ -248,7 +248,7 @@ fn lists_steps_in_columns() {
 fn items_lend_return_and_expiry() {
     let mut t = fresh();
     t.go(Module::Inventory, "Lent");
-    t.create(&[(0, "Drill"), (1, "Cordless drill"), (3, "Alex"), (5, "+3d")]);
+    t.create(&[(0, "Drill"), (3, "Cordless drill"), (2, "Alex"), (5, "+3d")]);
     assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 2)), ("Out", "Alex"));
     t.clock.advance(Span::new().days(4));
     t.act(Action::MarkReturned);
@@ -258,10 +258,10 @@ fn items_lend_return_and_expiry() {
     t.done(Action::UndoReturn);
     assert_eq!(t.ws.rows[0].status, "Overdue");
     t.go(Module::Inventory, "Documents");
-    t.create(&[(0, "Passport"), (1, "2020-01-10"), (2, "2026-12-30")]);
+    t.create(&[(0, "Passport"), (2, "2020-01-10"), (3, "2026-12-30")]);
     assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 1)), ("Expiring soon", "Expires in 12 days"));
-    t.new_form(&[(0, "Future"), (1, "2027-01-01")]);
-    assert!(t.ws.form.as_ref().unwrap().field_problems(1).next().is_some(), "received in the future");
+    t.new_form(&[(0, "Future"), (2, "2027-01-01")]);
+    assert!(t.ws.form.as_ref().unwrap().field_problems(2).next().is_some(), "received in the future");
 }
 
 #[test]
@@ -271,11 +271,11 @@ fn items_an_asset_is_lent_once() {
     t.create(&[(0, "Drill"), (1, "Cordless")]);
     assert_eq!(t.ws.rows[0].status, "Not lent out");
     t.go(Module::Inventory, "Lent");
-    let loan = [(0, "Drill"), (1, "With charger"), (3, "Alex"), (6, "Drill")];
+    let loan = [(0, "Drill"), (3, "With charger"), (2, "Alex"), (6, "Drill")];
     t.create(&loan);
     t.new_form(&loan);
     assert_eq!(t.ws.form.as_ref().unwrap().field_problems(6).next(), Some("someone has this asset already"));
-    t.set(2, "I borrowed it");
+    t.set(1, "I borrowed it");
     assert!(t.ws.form.as_ref().unwrap().can_save());
     t.ws.discard();
     assert_eq!(t.ws.actions(), [(Action::MarkReturned, "returned")]);

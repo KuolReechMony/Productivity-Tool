@@ -158,3 +158,26 @@ pub fn stat(name: impl Into<SharedString>, value: impl Into<SharedString>, t: To
         .child(div().text_size(px(12.)).text_color(dim()).child(name.into()))
         .child(div().font_family(MONO).text_size(px(12.)).text_color(tone(t)).child(value.into()))
 }
+
+/// A figure with its name above it, for a line of them across the right panel.
+pub fn figure(name: impl Into<SharedString>, value: impl Into<SharedString>, t: Tone) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(px(12.))
+        .child(div().text_color(dim()).child(name.into()))
+        .child(div().font_family(MONO).text_color(tone(t)).child(value.into()))
+}
+
+/// Line `i` of a numbered list in the right panel, counted from 0.
+pub fn numbered(i: usize, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .text_size(px(12.))
+        .child(div().w(px(22.)).flex_none().font_family(MONO).text_color(accent()).child(format!("{}.", i + 1)))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}

@@ -172,7 +172,11 @@ fn run_item(r: &ChecklistRunData, names: &std::collections::HashMap<Id, String>,
         cells: vec![
             Cell::text(title.clone()),
             Cell::text(status).tone(tone),
-            Cell::keyed(done, Key::Num(share.into())),
+            Cell::keyed(done, Key::Num(share.into())).share(share).tone(match r.status {
+                ChecklistRunStatus::Completed => Tone::Ok,
+                ChecklistRunStatus::Abandoned => Tone::Dim,
+                ChecklistRunStatus::InProgress => Tone::Fg,
+            }),
             Cell::text(next_txt).tone(if overdue { Tone::Error } else { Tone::Fg }),
             Cell::keyed(
                 due.map(|t| ts(c, t)).unwrap_or_default(),
@@ -381,7 +385,9 @@ fn form(cx: &Ctx<'_>, t: Option<Checklist>) -> StoreResult<Form> {
         t.is_none(),
     )
     .field(Field::new("Title", Kind::Text).req().saved(g(|t| Some(t.title.as_str().into()))))
-    .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|t| keys(&t.tags))))
+    .field(
+        Field::new("Tags", Kind::Multi).thirds(1).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|t| keys(&t.tags))),
+    )
     .field(
         Field::new("Steps", Kind::Long).saved(g(|t| Some(t.steps.iter().map(step_row).collect::<Vec<_>>().join("\n")))),
     );

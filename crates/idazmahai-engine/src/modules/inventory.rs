@@ -463,6 +463,12 @@ fn asset_form(cx: &Ctx<'_>, a: Option<Asset>) -> StoreResult<Form> {
 }
 
 fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
+    const TITLE: usize = 0;
+    const ASSET: usize = 1;
+    const RECEIVED: usize = 2;
+    const EXPIRES: usize = 3;
+    const TAGS: usize = 4;
+    const LINKS: usize = 5;
     let g = |f: fn(&Document) -> Option<String>| x.as_ref().and_then(f);
     let mut f = Form::new(
         x.as_ref().map_or("New document".into(), |x| format!("Edit document — {}", x.title.as_str())),
@@ -470,9 +476,9 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
         x.is_none(),
     )
     .field(Field::new("Title", Kind::Text).req().saved(g(|x| Some(x.title.as_str().into()))))
+    .field(Field::new("Asset", Kind::Choice).opts(asset_opts(cx)?).saved(g(|x| key(&x.asset_id))))
     .field(Field::new("Received", Kind::Date).req().saved(g(|x| Some(x.received.to_string()))))
     .field(Field::new("Expires", Kind::Date).saved(g(|x| x.expires.map(|e| e.to_string()))))
-    .field(Field::new("Asset", Kind::Choice).opts(asset_opts(cx)?).saved(g(|x| key(&x.asset_id))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|x| keys(&x.tags))))
     .field(
         Field::new("Links", Kind::Multi)
@@ -481,37 +487,37 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
             .saved(g(|x| keys(&x.resources))),
     );
     if x.is_none() {
-        f.fields[1] = f.fields[1].clone().prefill(cx.clock.today().to_string());
+        f.fields[RECEIVED] = f.fields[RECEIVED].clone().prefill(cx.clock.today().to_string());
     }
-    let f = f.limit(1, |_| Limits::any().not_future(At::Today)).limit(2, |p| match p.date(1) {
+    let f = f.limit(RECEIVED, |_| Limits::any().not_future(At::Today)).limit(EXPIRES, |p| match p.date(RECEIVED) {
         Some(r) => Limits::any().after(At::Day(r), "must be after the received date"),
         None => Limits::any(),
     });
-    Ok(f.rules(&[("DO1", 2), ("received", 1), ("expires", 2)]).plan(cx.clock, move |v| {
+    Ok(f.rules(&[("DO1", EXPIRES), ("received", RECEIVED), ("expires", EXPIRES)]).plan(cx.clock, move |v| {
         let c = v.clock;
-        let title = v.text(0);
-        let (received, expires) = (v.date(1), v.date(2));
-        let asset = v.raw(3).and_then(|_| v.id(3)).map(Ref::new);
-        let (tags, res) = (refs(v.ids(4)), refs(v.ids(5)));
+        let title = v.text(TITLE);
+        let (received, expires) = (v.date(RECEIVED), v.date(EXPIRES));
+        let asset = v.raw(ASSET).and_then(|_| v.id(ASSET)).map(Ref::new);
+        let (tags, res) = (refs(v.ids(TAGS)), refs(v.ids(LINKS)));
         v.stop()?;
         let (title, received) = (title?, received?);
         if received > c.today() {
-            v.problem(Some(1), "can't be in the future");
+            v.problem(Some(RECEIVED), "can't be in the future");
         }
         if expires.is_some_and(|e| e <= received) {
-            v.problem(Some(2), "must be after the received date");
+            v.problem(Some(EXPIRES), "must be after the received date");
         }
         v.stop()?;
         let Some(x) = &x else {
             let mut n = v.ok(None, Document::try_new(c, title, received, expires))?;
             if asset.is_some() {
-                n = v.at(3, n.set_asset(c, asset))?;
+                n = v.at(ASSET, n.set_asset(c, asset))?;
             }
             if !tags.is_empty() {
-                n = v.at(4, n.set_tags(c, tags))?;
+                n = v.at(TAGS, n.set_tags(c, tags))?;
             }
             if !res.is_empty() {
-                n = v.at(5, n.set_resources(c, res))?;
+                n = v.at(LINKS, n.set_resources(c, res))?;
             }
             let id = n.meta.id;
             return Some(save(move |tx| {
@@ -523,20 +529,20 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
         };
         let mut cur = x.clone();
         let mut out = vec![];
-        if v.changed(0) || v.changed(1) || v.changed(2) {
+        if v.changed(TITLE) || v.changed(RECEIVED) || v.changed(EXPIRES) {
             cur = v.ok(None, cur.try_update(c, title, received, expires))?;
             out.push(("update", cur.clone()));
         }
-        if v.changed(3) {
-            cur = v.at(3, cur.set_asset(c, asset))?;
+        if v.changed(ASSET) {
+            cur = v.at(ASSET, cur.set_asset(c, asset))?;
             out.push(("set_asset", cur.clone()));
         }
-        if v.changed(4) {
-            cur = v.at(4, cur.set_tags(c, tags))?;
+        if v.changed(TAGS) {
+            cur = v.at(TAGS, cur.set_tags(c, tags))?;
             out.push(("set_tags", cur.clone()));
         }
-        if v.changed(5) {
-            cur = v.at(5, cur.set_resources(c, res))?;
+        if v.changed(LINKS) {
+            cur = v.at(LINKS, cur.set_resources(c, res))?;
             out.push(("set_resources", cur.clone()));
         }
         Some(save_steps!(x.clone(), out, x.meta.id, save_document))
@@ -544,6 +550,15 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
 }
 
 fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
+    const TITLE: usize = 0;
+    const DIRECTION: usize = 1;
+    const WHO: usize = 2;
+    const DESC: usize = 3;
+    const SINCE: usize = 4;
+    const DUE: usize = 5;
+    const ASSET: usize = 6;
+    const TAGS: usize = 7;
+    const LINKS: usize = 8;
     let d = x.as_ref().map(|x| x.data().clone());
     let away: Vec<Id> = lent_out(&all::<LentItemData>(cx, true)?).map(|x| x.0).collect();
     let g = |f: fn(&LentItemData) -> Option<String>| d.as_ref().and_then(f);
@@ -552,23 +567,25 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
         "lent",
         d.is_none(),
     )
-    .field(Field::new("Title", Kind::Text).req().saved(g(|d| Some(d.title.as_str().into()))))
-    .field(Field::new("Description", Kind::Long).req().saved(g(|d| Some(d.description.as_str().into()))))
+    .field(Field::new("Title", Kind::Text).thirds(1).req().saved(g(|d| Some(d.title.as_str().into()))))
     .field(
         Field::new("Direction", Kind::Choice)
+            .thirds(1)
             .req()
             .opts(vec![Opt::new("LentOut", LENT), Opt::new("Borrowed", BORROWED)])
             .saved(g(|d| Some(d.direction.as_str().into()))),
     )
     .field(
         Field::new("Who", Kind::Choice)
+            .thirds(1)
             .req()
             .opts(contact_opts(cx)?)
             .creates(Creates::Contact)
             .saved(g(|d| Some(d.contact.id.to_string()))),
     )
-    .field(Field::new("Since", Kind::DateTime).req().saved(g(|d| Some(dt(d.checked_out_at)))))
-    .field(Field::new("Due back", Kind::DateTime).saved(g(|d| d.due_date.map(dt))))
+    .field(Field::new("Description", Kind::Long).thirds(1).req().saved(g(|d| Some(d.description.as_str().into()))))
+    .field(Field::new("Since", Kind::DateTime).thirds(1).req().saved(g(|d| Some(dt(d.checked_out_at)))))
+    .field(Field::new("Due back", Kind::DateTime).thirds(1).saved(g(|d| d.due_date.map(dt))))
     .field(Field::new("Asset", Kind::Choice).opts(asset_opts(cx)?).saved(g(|d| key(&d.asset_id))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
@@ -579,38 +596,38 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
     );
     if d.is_some() {
         // Direction, check-out time and asset are fixed once recorded.
-        for i in [2, 4, 6] {
+        for i in [DIRECTION, SINCE, ASSET] {
             f.fields[i] = f.fields[i].clone().read_only();
         }
     } else {
-        f.fields[2] = f.fields[2].clone().prefill("LentOut");
-        f.fields[4] = f.fields[4].clone().prefill(dt(cx.clock.now_civil()));
+        f.fields[DIRECTION] = f.fields[DIRECTION].clone().prefill("LentOut");
+        f.fields[SINCE] = f.fields[SINCE].clone().prefill(dt(cx.clock.now_civil()));
     }
     let returned = d.as_ref().is_some_and(|d| d.returned_at.is_some());
-    let f = f.limit(4, |_| Limits::any().not_future(At::Now)).limit(5, move |p| match p.at(4) {
+    let f = f.limit(SINCE, |_| Limits::any().not_future(At::Now)).limit(DUE, move |p| match p.at(SINCE) {
         _ if returned => Limits::fixed("undo the return before changing these details"),
         Some(s) => Limits::any().after(At::Moment(s), "must be after the check-out time"),
         None => Limits::any(),
     });
-    Ok(f.rules(&[("LI1", 4), ("LI2", 5)]).plan(cx.clock, move |v| {
+    Ok(f.rules(&[("LI1", SINCE), ("LI2", DUE)]).plan(cx.clock, move |v| {
         let c = v.clock;
-        let (title, desc) = (v.text(0), v.text(1));
-        let dir = v.choice_as(2, LendDirection::parse);
-        let who = v.id(3).map(Ref::new);
-        let since = v.datetime(4, END_OF_DAY);
-        let due = v.datetime(5, END_OF_DAY);
-        let asset = v.raw(6).and_then(|_| v.id(6)).map(Ref::new);
+        let (title, desc) = (v.text(TITLE), v.text(DESC));
+        let dir = v.choice_as(DIRECTION, LendDirection::parse);
+        let who = v.id(WHO).map(Ref::new);
+        let since = v.datetime(SINCE, END_OF_DAY);
+        let due = v.datetime(DUE, END_OF_DAY);
+        let asset = v.raw(ASSET).and_then(|_| v.id(ASSET)).map(Ref::new);
         if x.is_none()
             && dir == Some(LendDirection::LentOut)
             && asset.as_ref().is_some_and(|a: &Ref<Asset>| away.contains(&a.id))
         {
-            v.problem(Some(6), "someone has this asset already");
+            v.problem(Some(ASSET), "someone has this asset already");
         }
-        let (tags, res) = (refs(v.ids(7)), refs(v.ids(8)));
+        let (tags, res) = (refs(v.ids(TAGS)), refs(v.ids(LINKS)));
         v.stop()?;
         let (title, desc, dir, who, since) = (title?, desc?, dir?, who?, since?);
         if due.is_some_and(|d| d <= since) {
-            v.problem(Some(5), "must be after the check-out time");
+            v.problem(Some(DUE), "must be after the check-out time");
             return None;
         }
         let Some(any) = &x else {
@@ -625,10 +642,10 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
             };
             let mut item: LentItem<idazmahai_core::inventory::Out> = v.ok(None, LentItem::try_new(c, n))?;
             if !tags.is_empty() {
-                item = v.at(7, item.set_tags(c, tags))?;
+                item = v.at(TAGS, item.set_tags(c, tags))?;
             }
             if !res.is_empty() {
-                item = v.at(8, item.set_resources(c, res))?;
+                item = v.at(LINKS, item.set_resources(c, res))?;
             }
             let data = item.into_data();
             let id = data.meta.id;
@@ -643,30 +660,30 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
         let mut out: Vec<(&'static str, LentItemData)> = vec![];
         match any.clone() {
             AnyLentItem::Out(mut it) => {
-                if [0, 1, 3, 5].iter().any(|&i| v.changed(i)) {
+                if [TITLE, DESC, WHO, DUE].iter().any(|&i| v.changed(i)) {
                     it = v.ok(None, it.try_update(c, title, desc, due, who))?;
                     out.push(("update", it.data().clone()));
                 }
-                if v.changed(7) {
-                    it = v.at(7, it.set_tags(c, tags))?;
+                if v.changed(TAGS) {
+                    it = v.at(TAGS, it.set_tags(c, tags))?;
                     out.push(("set_tags", it.data().clone()));
                 }
-                if v.changed(8) {
-                    it = v.at(8, it.set_resources(c, res))?;
+                if v.changed(LINKS) {
+                    it = v.at(LINKS, it.set_resources(c, res))?;
                     out.push(("set_resources", it.data().clone()));
                 }
             }
             AnyLentItem::Returned(mut it) => {
-                if [0, 1, 3, 5].iter().any(|&i| v.changed(i)) {
+                if [TITLE, DESC, WHO, DUE].iter().any(|&i| v.changed(i)) {
                     v.problem(None, "undo the return before changing these details");
                     return None;
                 }
-                if v.changed(7) {
-                    it = v.at(7, it.set_tags(c, tags))?;
+                if v.changed(TAGS) {
+                    it = v.at(TAGS, it.set_tags(c, tags))?;
                     out.push(("set_tags", it.data().clone()));
                 }
-                if v.changed(8) {
-                    it = v.at(8, it.set_resources(c, res))?;
+                if v.changed(LINKS) {
+                    it = v.at(LINKS, it.set_resources(c, res))?;
                     out.push(("set_resources", it.data().clone()));
                 }
             }
