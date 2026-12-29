@@ -278,7 +278,7 @@ fn change(action: &str) -> String {
         "unmark_attended" => "Marked as not attended".into(),
         "submit" => "Submitted".into(),
         "unsubmit" => "Taken back".into(),
-        "generate" => "Made by its schedule".into(),
+        "generate" => "Made ahead".into(),
         "edit_future" => "Changed with the later ones".into(),
         "stop" => "Stopped repeating".into(),
         "skip_occurrence" => "Date skipped".into(),

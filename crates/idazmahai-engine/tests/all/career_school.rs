@@ -269,7 +269,7 @@ fn scheduled(t: &mut T) {
     assert_eq!(problems(t, slot(0, TO)), ["must be after it starts"]);
     t.set(slot(0, TO), "11:30");
     t.set(slot(1, KIND), "Recitation");
-    t.set(slot(1, OFTEN), "Every 2 weeks");
+    t.set(slot(1, OFTEN), "Biweekly");
     for (i, v) in [(DAYS, "Thu"), (FROM, "14:00"), (TO, "15:00"), (PLACE, "Lab 2, Building B"), (FIRST, "2026-12-25")] {
         t.set(slot(1, i), v);
     }

@@ -118,7 +118,7 @@ pub fn day_names(days: &[Day]) -> String {
 /// Adds the fields, the first at `at`; `now` are the series the course has.
 pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
     debug_assert_eq!(f.fields.len(), at);
-    let repeats = [("1", "Every week"), ("2", "Every 2 weeks"), (ONCE, "Once")].map(|(k, l)| Opt::new(k, l));
+    let repeats = [("1", "Weekly"), ("2", "Biweekly"), (ONCE, "Once")].map(|(k, l)| Opt::new(k, l));
     for (n, label) in LABELS.into_iter().enumerate() {
         let s = now.get(n);
         let t = s.and_then(|s| serde_json::from_value::<SessionTemplate>(s.template.clone()).ok());
