@@ -18,15 +18,15 @@ use idazmahai_core::time::{Clock, Date, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainResult, Id};
 use idazmahai_store::StoreResult;
-use idazmahai_store::queries::{
-    competition_names, f1_weekend_ids, film_titles, match_ids, matches_with_details, team_short_names,
-};
+use idazmahai_store::queries::{competition_names, f1_weekend_ids, match_ids, matches_with_details, team_short_names};
 
-use super::match_view::{TeamName, is_over, match_item, team_names};
+use super::match_view::{TeamName, is_over, match_item, match_state, team_names};
 
 use super::common::*;
 use crate::action::Action;
-use crate::form::{Creates, Field, Form, Kind, Opt, save, split_camel};
+use crate::data::Db;
+use crate::feeds::call::Source;
+use crate::form::{Creates, Field, Form, Kind, Opt, Peers, save, split_camel};
 use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
@@ -88,7 +88,8 @@ impl MatchFilter {
 type Season =
     (Vec<Match>, HashMap<Id, TeamName>, HashMap<Id, String>, HashMap<Id, idazmahai_core::feeds::MatchDetails>);
 
-fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
+/// The stored matches from `from` (µs) on.
+pub(super) fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
     let (ms, teams, comps, details) = cx.db.read(async |conn| {
         let mut ms = vec![];
         for id in match_ids(conn, from).await? {
@@ -120,14 +121,13 @@ pub fn views() -> Vec<Box<dyn View>> {
     ]
 }
 
-/// One entry of the calendar: when, the row, and its day.
+/// One entry of the calendar: when, and the row.
 struct Entry {
     at: Timestamp,
     item: Item,
 }
 
-/// Feeds → Calendar: every upcoming tracked match and F1 session, by day (the day is written on
-/// each day's first row). Details are only what the provider has confirmed: kickoff or session
+/// Feeds → Calendar: every upcoming tracked match and F1 session, in order. Details are only what the provider has confirmed: kickoff or session
 /// time, competition and round, venue or circuit, and the status (postponed, cancelled).
 fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
     let c = cx.clock;
@@ -151,11 +151,8 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
             None => format!("{} – {}", name(&m.home_team_id), name(&m.away_team_id)),
         };
         let time = match m.status {
-            MatchStatus::Live => m.minute.map(|x| format!("{x}'")).unwrap_or_else(|| "LIVE".into()),
-            MatchStatus::HalfTime => "HT".into(),
-            MatchStatus::Postponed => "PP".into(),
-            MatchStatus::Cancelled => "CANC".into(),
-            _ => hm(m.kickoff),
+            MatchStatus::Scheduled => hm(m.kickoff),
+            _ => match_state(m).0,
         };
         let comp = comps.get(&m.competition_id).cloned().unwrap_or_default();
         let comp = format!("{comp}{}", m.stage.as_ref().map(|s| format!(" · {}", s.as_str())).unwrap_or_default());
@@ -187,7 +184,7 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
                 d.push(kv("Ends", ts(c, e)));
             }
             d.push(kv("Round", format!("{} of the {} season", w.round, w.season)));
-            d.push(kv("Circuit", format!("{}, {}", w.circuit.as_str(), w.country.as_str())));
+            d.extend(Some(place(w)).filter(|p| !p.is_empty()).map(|p| kv("Circuit", p)));
             d.push(kv("Last sync", ts(c, w.source.fetched_at)));
             let race = s.kind == idazmahai_core::feeds::F1SessionKind::Race;
             entries.push(Entry {
@@ -205,7 +202,7 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
                             Tone::Fg
                         }),
                         Cell::text(format!("F1 round {}", w.round)).dim(),
-                        Cell::text(w.circuit.as_str()).dim(),
+                        Cell::text(known(w.circuit.as_str())).dim(),
                     ],
                     status: "F1".into(),
                     title: format!("{} · {kind}", w.name.as_str()),
@@ -216,31 +213,98 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
         }
     }
     entries.sort_by_key(|e| e.at);
-    let mut last_day = None;
+    let today = c.today();
     Ok(entries
         .into_iter()
         .map(|mut e| {
             let day = e.at.to_zoned(c.tz()).date();
-            if last_day != Some(day) {
-                let today = c.today();
-                let label = match (day - today).get_days() {
-                    0 => "Today".to_string(),
-                    1 => "Tomorrow".to_string(),
-                    _ => day.strftime("%a %-d %b").to_string(),
-                };
-                e.item.cells[0] = Cell::keyed(label, Key::Num(e.at.as_second() as f64)).tone(Tone::Accent);
-                last_day = Some(day);
-            } else {
-                e.item.cells[0] = Cell::keyed("", Key::Num(e.at.as_second() as f64));
-            }
-            e
+            let label = match (day - today).get_days() {
+                0 => "Today".to_string(),
+                1 => "Tomorrow".to_string(),
+                _ => day.strftime("%a %-d %b").to_string(),
+            };
+            e.item.cells[0] = Cell::keyed(label, Key::Num(e.at.as_second() as f64)).dim();
+            e.item
         })
-        .map(|e| e.item)
         .collect())
 }
 
-/// A cached film: IMDb id, title, year, runtime in minutes.
-type FilmRow = (String, String, Option<i64>, Option<i64>);
+/// What the film provider said about a film.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FilmFacts {
+    /// Title.
+    pub title: String,
+    /// Release year.
+    pub year: Option<i64>,
+    /// Length in minutes.
+    pub minutes: Option<i64>,
+    /// Genres.
+    pub genres: Vec<String>,
+    /// IMDb rating (0–10).
+    pub imdb_rating: Option<String>,
+}
+
+/// The stored facts of every film, by IMDb id.
+fn film_facts(db: &Db) -> StoreResult<HashMap<String, FilmFacts>> {
+    type Row = (String, String, Option<i64>, Option<i64>, String, Option<String>);
+    let rows: Vec<Row> = db.read(async |c| {
+        Ok(sqlx::query_as("SELECT imdb_id, title, year, runtime_mins, genres, imdb_rating FROM films")
+            .fetch_all(c)
+            .await?)
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, title, year, minutes, genres, imdb_rating)| {
+            // The table only takes valid JSON; anything but a list of names reads as none.
+            let genres = serde_json::from_str(&genres).unwrap_or_default();
+            (id, FilmFacts { title, year, minutes, genres, imdb_rating })
+        })
+        .collect())
+}
+
+/// The film entry `id` with what is known about the film (`None` until it is fetched).
+pub fn film_card(db: &Db, id: Id) -> StoreResult<Option<(FilmEntry, Option<FilmFacts>)>> {
+    let Some(e) = db.get::<FilmEntry>(id)? else { return Ok(None) };
+    let facts = film_facts(db)?.remove(e.imdb_id.as_str());
+    Ok(Some((e, facts)))
+}
+
+/// The race weekend `id` with its stored results.
+pub fn weekend_card(db: &Db, id: Id) -> StoreResult<Option<(F1Weekend, Vec<SessionResults>)>> {
+    db.read(async |c| {
+        let Some(w) = idazmahai_store::feeds::get_f1_weekend(c, id).await? else { return Ok(None) };
+        let r = idazmahai_store::feeds::session_results(c, id).await?;
+        Ok(Some((w, r)))
+    })
+}
+
+/// The race's results: the classification, or the order at the flag until there is one.
+pub fn race_results(results: &[SessionResults]) -> Option<&SessionResults> {
+    [ResultKind::Classification, ResultKind::FinishOrder]
+        .iter()
+        .find_map(|k| results.iter().find(|r| r.session == F1SessionKind::Race && r.kind == *k && !r.rows.is_empty()))
+}
+
+/// Points for finishing at `position`: the top ten of a race, the top eight of a sprint. The
+/// provider doesn't send points, and races cut short give fewer, so this is the usual scale.
+pub fn f1_points(session: F1SessionKind, position: u8) -> u8 {
+    let scale: &[u8] = match session {
+        F1SessionKind::Race => &[25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
+        F1SessionKind::Sprint => &[8, 7, 6, 5, 4, 3, 2, 1],
+        _ => &[],
+    };
+    usize::from(position).checked_sub(1).and_then(|i| scale.get(i)).copied().unwrap_or(0)
+}
+
+/// When the feeds `sources` last fetched without an error.
+pub fn updated(db: &Db, sources: &[Source]) -> Option<Timestamp> {
+    crate::feeds::jobs::jobs(db)
+        .iter()
+        .filter(|j| j.consecutive_failures == 0)
+        .filter(|j| crate::feeds::jobs::source_of(j.name.as_str()).is_some_and(|s| sources.contains(&s)))
+        .filter_map(|j| j.last_run_at)
+        .max()
+}
 
 const NO_PROVIDER: &str = "no matches yet: set the BigBallsData Soccer key in Me → Integrations, then sync (the teams are built in: see Following)";
 
@@ -286,19 +350,30 @@ fn result_lines(r: &SessionResults, race: bool) -> Vec<Detail> {
 }
 
 /// `83.456` seconds as `1:23.456`.
-fn lap(s: rust_decimal::Decimal) -> String {
+pub fn lap(s: rust_decimal::Decimal) -> String {
     let total = s.round_dp(3);
     let mins = (total / rust_decimal::Decimal::from(60)).trunc();
     let rest = total - mins * rust_decimal::Decimal::from(60);
     if mins.is_zero() { format!("{rest:.3}") } else { format!("{mins}:{:06.3}", rest) }
 }
 
+/// What the provider said, or nothing where it didn't know (stored as `?`).
+fn known(s: &str) -> &str {
+    if s == "?" { "" } else { s }
+}
+
+/// The track and the country of a weekend, as far as they are known. A provider without the
+/// track gives the race's own name instead, which says nothing.
+pub fn place(w: &F1Weekend) -> String {
+    let parts = [w.circuit.as_str(), w.country.as_str()].map(known);
+    parts.into_iter().filter(|p| !p.is_empty() && *p != w.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
 /// The F1 weekend's details: sessions, then the stored results of each (**F1-2**), the race's
 /// classification and finish order first.
 fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> Vec<Detail> {
-    let mut d =
-        vec![Detail::Heading(format!("{} {} — {}", w.season, w.name.as_str(), w.country.as_str())), Detail::Gap];
-    d.push(kv("Circuit", w.circuit.as_str()));
+    let mut d = vec![Detail::Heading(format!("{} {}", w.season, w.name.as_str())), Detail::Gap];
+    d.extend(Some(place(w)).filter(|p| !p.is_empty()).map(|p| kv("Circuit", p)));
     d.push(kv("Status", format!("{:?}", w.status)));
     d.push(Detail::Gap);
     d.push(Detail::Heading("Sessions (your time)".into()));
@@ -330,55 +405,67 @@ fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> 
     d
 }
 
-fn film_item(e: &FilmEntry, titles: &HashMap<String, FilmRow>, n: &Names, c: &dyn Clock) -> Item {
-    let cached = titles.get(e.imdb_id.as_str());
-    let title = cached.map(|t| t.1.clone()).unwrap_or_else(|| e.imdb_id.as_str().to_string());
-    let year = cached.and_then(|t| t.2).map(|y| y.to_string()).unwrap_or_default();
-    let runtime = cached.and_then(|t| t.3).map(|m| format!("{}h{:02}", m / 60, m % 60)).unwrap_or_default();
+fn film_item(e: &FilmEntry, facts: Option<&FilmFacts>, n: &Names, c: &dyn Clock) -> Item {
+    let watched = e.status == FilmEntryStatus::Watched;
+    // A rating is of a viewing, so it doesn't count while there is none.
+    let my_rating = e.my_rating.filter(|_| watched);
+    let title = facts.map_or_else(|| e.imdb_id.as_str().to_string(), |f| f.title.clone());
+    let dash = |text: Option<String>, key: Key| match text {
+        Some(t) => Cell::keyed(t, key),
+        None => Cell::keyed("—", Key::None).dim(),
+    };
+    let num = |x: Option<i64>| x.map_or(Key::None, |x| Key::Num(x as f64));
+    let minutes = facts.and_then(|f| f.minutes);
     let last = e.viewings.last().map(|v| v.on);
+    let imdb = facts.and_then(|f| f.imdb_rating.clone());
+    let genres = facts.map(|f| f.genres.join(", ")).unwrap_or_default();
     let mut d = vec![Detail::Heading(title.clone()), Detail::Gap];
-    d.push(kv("IMDb", format!("{}  (https://www.imdb.com/title/{}/)", e.imdb_id.as_str(), e.imdb_id.as_str())));
-    if cached.is_none() {
-        d.push(Detail::Kv(
-            "Details".into(),
-            "title, year and runtime come from a provider (not connected)".into(),
-            Tone::Dim,
-        ));
+    d.push(kv("IMDb", format!("https://www.imdb.com/title/{}/", e.imdb_id.as_str())));
+    match facts {
+        None => d.push(Detail::Kv("Details".into(), "title, year and length come from OMDb".into(), Tone::Dim)),
+        Some(f) => {
+            d.extend(f.year.map(|y| kv("Year", y.to_string())));
+            d.extend(minutes.map(|m| kv("Length", format!("{m}m"))));
+            d.extend((!genres.is_empty()).then(|| kv("Genres", genres.clone())));
+            d.extend(imdb.as_ref().map(|r| kv("IMDb rating", format!("{r} / 10"))));
+        }
     }
     d.push(kv("Added", ts(c, e.added_at)));
-    if let Some(r) = e.my_rating {
-        d.push(kv("My rating", format!("{r}/10")));
+    if let Some(r) = my_rating {
+        d.push(kv("My rating", format!("{r} / 10")));
     }
     if !e.viewings.is_empty() {
         d.push(Detail::Gap);
         d.push(Detail::Heading("Viewings".into()));
-        d.push(Detail::Text(
+        d.extend(
             e.viewings
                 .iter()
-                .map(|v| format!("{}{}", v.on, v.rating.map(|r| format!("  {r}/10")).unwrap_or_default()))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ));
+                .rev()
+                .map(|v| Detail::Kv(v.on.to_string(), v.rating.map_or("—".into(), |r| format!("{r} / 10")), Tone::Fg)),
+        );
     }
     d.push(n.attached("Tags", &e.tags));
     if let Some(x) = &e.notes {
         d.push(Detail::Gap);
         d.push(Detail::Markdown(x.as_str().into()));
     }
+    let tone = if watched { Tone::Ok } else { Tone::Accent };
     Item {
         id: e.meta.id,
         record: "FilmEntry",
-        glyph: if e.status == FilmEntryStatus::Watched { ("✓", Tone::Ok) } else { ("◌", Tone::Fg) },
+        glyph: (if watched { "✓" } else { "◌" }, tone),
         cells: vec![
             Cell::text(title.clone()),
-            Cell::text(e.status.label()).tone(if e.status == FilmEntryStatus::Watched { Tone::Ok } else { Tone::Fg }),
-            Cell::text(year).dim(),
-            Cell::text(runtime).dim(),
-            Cell::keyed(
-                e.my_rating.map(|r| format!("{r}/10")).unwrap_or_default(),
-                e.my_rating.map_or(Key::None, |r| Key::Num(f64::from(r))),
-            ),
-            Cell::keyed(last.map(|d| d.to_string()).unwrap_or_default(), last.map_or(Key::None, date_key)).dim(),
+            Cell::text(e.status.label()).tone(tone),
+            dash(facts.and_then(|f| f.year).map(|y| y.to_string()), num(facts.and_then(|f| f.year))).dim(),
+            dash(minutes.map(|m| format!("{m}m")), num(minutes)).dim(),
+            dash(my_rating.map(|r| format!("{r}/10")), num(my_rating.map(i64::from))),
+            dash(last.map(|d| d.to_string()), last.map_or(Key::None, date_key)).dim(),
+            Cell::text(genres).dim(),
+            dash(imdb.clone(), imdb.and_then(|r| r.parse().ok()).map_or(Key::None, Key::Num)).dim(),
+            when(c, Some(e.added_at)),
+            Cell::keyed(e.viewings.len().to_string(), Key::Num(e.viewings.len() as f64)).dim(),
+            Cell::text(n.list(&e.tags)).dim(),
         ],
         status: e.status.label().into(),
         title,
@@ -399,34 +486,42 @@ impl View for Feeds {
     fn columns(&self) -> Vec<Col> {
         match self.which {
             Which::Soccer => vec![
-                always("Time", W::Fixed(11)),
-                always("Home", W::Flex(10)),
-                always("Score", W::Fixed(7)),
-                always("Away", W::Flex(10)),
-                on("Competition", W::Fixed(14)),
-                off("List", W::Fixed(9)),
+                always("Time", W::Fixed(16)).about("Kickoff in your time; only the day once a match is over"),
+                always("Home", W::Flex(10)).about("The home team"),
+                always("Score", W::Fixed(5)).about("The score, live or final"),
+                always("Away", W::Flex(10)).about("The away team"),
+                on("Status", W::Fixed(9)).badge().about("Upcoming, the minute while it is live, or FT when it is over"),
+                on("Competition", W::Flex(10)).about("The league, cup or tournament"),
+                off("List", W::Fixed(9)).about("The followed list the match is shown for"),
+                off("Venue", W::Flex(10)).about("The stadium, when the provider names it"),
             ],
             Which::F1 => vec![
-                always("Round", W::Fixed(4)),
-                always("Grand Prix", W::Flex(14)),
-                always("Race date", W::Fixed(16)),
-                on("Winner", W::Flex(10)),
-                off("Circuit", W::Fixed(18)),
+                always("Round", W::Fixed(5)).about("The round of the season"),
+                always("Grand Prix", W::Flex(14)).about("The race weekend"),
+                always("Race date", W::Fixed(10)).about("The day of the race, in your time"),
+                on("Winner", W::Flex(10)).about("Who won the race"),
+                off("Circuit", W::Flex(12)).about("The track"),
+                off("Country", W::Fixed(14)).about("Where the track is"),
             ],
             Which::Calendar => vec![
-                always("Day", W::Fixed(10)),
-                always("Time", W::Fixed(5)),
-                always("What", W::Flex(18)),
-                on("Competition", W::Flex(14)),
-                off("Where", W::Flex(12)),
+                always("Day", W::Fixed(10)).about("The day, in your time"),
+                always("Time", W::Fixed(9)).about("When it starts, or the minute of a live match"),
+                always("What", W::Flex(18)).about("The match, or the race weekend and its session"),
+                on("Competition", W::Flex(12)).about("The competition and its round"),
+                off("Where", W::Flex(12)).about("The stadium or the track"),
             ],
             Which::Films => vec![
-                always("Title", W::Flex(16)),
-                always("Status", W::Fixed(8)),
-                on("Year", W::Fixed(4)),
-                on("Length", W::Fixed(6)),
-                always("My rating", W::Fixed(9)),
-                on("Last watched", W::Fixed(12)),
+                always("Title", W::Flex(16)).about("The film's title, from OMDb"),
+                always("Status", W::Fixed(9)).badge().about("To watch, or Watched once there is a viewing"),
+                on("Year", W::Fixed(4)).number().about("The year it came out"),
+                on("Length", W::Fixed(6)).number().about("How long it is, in minutes"),
+                on("My rating", W::Fixed(9)).number().about("Your rating from 1 to 10, once you have watched it"),
+                on("Last watched", W::Fixed(12)).number().about("The day of your last viewing"),
+                off("Genres", W::Flex(12)).about("Its genres, from OMDb"),
+                off("IMDb rating", W::Fixed(11)).number().about("Its rating on IMDb, from OMDb"),
+                off("Added", W::Fixed(16)).number().about("When you added it to the list"),
+                off("Times watched", W::Fixed(13)).number().about("How many viewings you logged"),
+                off("Tags", W::Flex(10)).about("The tags on it"),
             ],
         }
     }
@@ -464,13 +559,7 @@ impl View for Feeds {
                         } else {
                             Tone::Accent
                         };
-                        let winner = [ResultKind::Classification, ResultKind::FinishOrder]
-                            .iter()
-                            .find_map(|k| {
-                                results
-                                    .iter()
-                                    .find(|r| r.session == F1SessionKind::Race && r.kind == *k && !r.rows.is_empty())
-                            })
+                        let winner = race_results(results)
                             .and_then(|r| r.rows.first())
                             .map(|x| x.driver.clone())
                             .unwrap_or_default();
@@ -491,11 +580,12 @@ impl View for Feeds {
                                 Cell::keyed(w.round.to_string(), Key::Num(w.round as f64)),
                                 Cell::text(w.name.as_str()).tone(tone),
                                 Cell::keyed(
-                                    race.map(|r| ts(c, r.start)).unwrap_or_default(),
+                                    race.map(|r| r.start.to_zoned(c.tz()).date().to_string()).unwrap_or_default(),
                                     Key::Num(race.map_or(0.0, |r| r.start.as_second() as f64)),
                                 ),
                                 Cell::text(winner),
-                                Cell::text(w.circuit.as_str()).dim(),
+                                Cell::text(known(w.circuit.as_str())).dim(),
+                                Cell::text(known(w.country.as_str())).dim(),
                             ],
                             status: format!("{:?}", w.status),
                             title: w.name.as_str().into(),
@@ -508,24 +598,24 @@ impl View for Feeds {
             Which::Calendar => calendar(cx),
             Which::Films => {
                 let n = Names::load(cx)?;
-                let titles: HashMap<String, _> =
-                    cx.db.read(async |conn| film_titles(conn).await)?.into_iter().map(|t| (t.0.clone(), t)).collect();
+                let facts = film_facts(cx.db)?;
                 // What is still to watch first (the newest first), then the latest watched.
                 let mut v = all::<FilmEntry>(cx, archived)?;
                 v.sort_by_key(|e| {
                     let last = e.viewings.last().map(|x| x.on);
                     (last.is_some(), std::cmp::Reverse((last, e.added_at)))
                 });
-                Ok(v.iter().map(|e| film_item(e, &titles, &n, c)).collect())
+                Ok(v.iter().map(|e| film_item(e, facts.get(e.imdb_id.as_str()), &n, c)).collect())
             }
         }
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         match self.which {
             Which::Films => vec![
-                (Action::New, "add film"),
                 (Action::LogWatched, "watched it"),
+                (Action::Edit, "edit"),
                 (Action::RemoveLastViewing, "remove last viewing"),
+                (Action::New, "add film"),
                 (Action::Sync, "sync"),
             ],
             Which::Calendar => vec![(Action::Filter, "soccer or F1 only"), (Action::Sync, "sync")],
@@ -538,7 +628,7 @@ impl View for Feeds {
         if self.which == Which::Films {
             let watched = it.is_some_and(|i| i.status == FilmEntryStatus::Watched.label());
             v.retain(|(a, _)| match a {
-                Action::LogWatched => it.is_some(),
+                Action::LogWatched | Action::Edit => it.is_some(),
                 Action::RemoveLastViewing => watched,
                 _ => true,
             });
@@ -572,10 +662,14 @@ impl View for Feeds {
             return None;
         }
         let film = get::<FilmEntry>(cx, id).ok().flatten()?;
-        use crate::feeds::{call::Source, jobs};
+        use crate::feeds::jobs;
         let Some(net) = cx.net.filter(|_| jobs::ready(cx.db, Source::Films)) else {
             return Some("title and year appear once OMDb is set up".into());
         };
+        if let Some(w) = cx.worker {
+            w.run(Some(Source::Films));
+            return Some("fetching its title and year".into());
+        }
         let r = jobs::fetch_film(cx.db, net, "films.details", film.imdb_id.as_str());
         r.err().map(|e| format!("details later: {e}"))
     }
@@ -589,7 +683,6 @@ impl View for Feeds {
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         match action {
             Action::Sync => {
-                use crate::feeds::call::Source;
                 let src = match self.which {
                     Which::Soccer => Source::Soccer,
                     Which::F1 => Source::F1,
@@ -643,18 +736,28 @@ impl View for Feeds {
 }
 
 /// The IMDb id in `text`: the id itself or an imdb.com link.
-fn imdb_id(text: &str) -> Option<&str> {
+pub fn imdb_id(text: &str) -> Option<&str> {
     let t = text.trim();
     let id = t.split(['/', '?']).find(|p| p.starts_with("tt")).unwrap_or(t);
     idazmahai_core::feeds::is_imdb_id(id).then_some(id)
 }
 
-const FILM: usize = 0;
-const STATUS: usize = 1;
-const ON: usize = 2;
-const RATING: usize = 3;
-const NOTES: usize = 4;
-const TAGS: usize = 5;
+/// The fields of the form for a new film, for an interface that arranges them itself.
+pub mod film_field {
+    /// What to add: an IMDb id or link, or a chosen search result.
+    pub const FILM: usize = 0;
+    /// To watch, or watched.
+    pub const STATUS: usize = 1;
+    /// The day of the viewing (only when watched).
+    pub const ON: usize = 2;
+    /// Its rating (only when watched).
+    pub const RATING: usize = 3;
+    /// Notes.
+    pub const NOTES: usize = 4;
+    /// Tags.
+    pub const TAGS: usize = 5;
+}
+use film_field::*;
 
 /// The form for adding a film, to watch or already watched. The date and rating belong to a
 /// viewing, so they count only when the status is Watched.
@@ -662,16 +765,17 @@ fn film_new_form(cx: &Ctx<'_>) -> StoreResult<Form> {
     let have: HashSet<String> =
         all::<FilmEntry>(cx, true)?.into_iter().map(|e| e.imdb_id.as_str().to_string()).collect();
     let statuses = FilmEntryStatus::ALL.iter().map(|s| Opt::new(s.as_str(), s.label())).collect();
-    let mut film = Field::new("Film", Kind::Text).req();
+    let mut film = Field::new("Title, IMDb ID or link", Kind::Text).req();
     film.film_search = true;
     let f = Form::new("New film", "film", true)
         .field(film)
         .field(Field::new("Status", Kind::Choice).req().opts(statuses).prefill(FilmEntryStatus::Watchlist.as_str()))
-        .field(Field::new("Watched on", Kind::Date).prefill(cx.clock.today().to_string()))
-        .field(Field::new("My rating 1–10", Kind::Int))
+        .field(Field::new("Watched on", Kind::Date).req().prefill(cx.clock.today().to_string()))
+        .field(Field::new("My rating (1–10)", Kind::Int))
         .field(Field::new("Notes", Kind::Long))
         .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag));
-    let f = f.limit(ON, |_| Limits::any().not_future(At::Today));
+    let watched = |p: &Peers<'_>| p.choice(STATUS) == Some(FilmEntryStatus::Watched.as_str());
+    let f = f.limit(ON, |_| Limits::any().not_future(At::Today)).show_if(ON, watched).show_if(RATING, watched);
     Ok(f.rules(&[("FE1", FILM), ("FE2", ON), ("FE3", RATING)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let id = v.raw(FILM).and_then(|t| {
@@ -687,9 +791,6 @@ fn film_new_form(cx: &Ctx<'_>) -> StoreResult<Form> {
         let (mut on, mut stars) = (None, None);
         if watched {
             on = v.date(ON);
-            if v.raw(ON).is_none() {
-                v.problem(Some(ON), "say when you watched it");
-            }
             stars = v.raw(RATING).and_then(|s| rating(s).map_err(|e| v.problem(Some(RATING), e)).ok().flatten());
         }
         let notes = v.markdown(NOTES);
@@ -732,10 +833,14 @@ fn film_step(cx: &Ctx<'_>, id: Id, action: &'static str, f: impl FnOnce(FilmEntr
 }
 
 fn film_edit_form(cx: &Ctx<'_>, d: FilmEntry, title: &str) -> StoreResult<Form> {
+    // A film that isn't watched has nothing to rate. A rating it still has from a removed viewing
+    // is left alone.
+    let watched = d.status == FilmEntryStatus::Watched;
     let f = Form::new(format!("Edit film — {title}"), "film", false)
-        .field(Field::new("Rating 1–10", Kind::Int).saved(d.my_rating.map(|r| r.to_string())))
+        .field(Field::new("My rating (1–10)", Kind::Int).saved(d.my_rating.filter(|_| watched).map(|r| r.to_string())))
         .field(Field::new("Notes", Kind::Long).saved(d.notes.as_ref().map(|n| n.as_str())))
-        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(keys(&d.tags)));
+        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(keys(&d.tags)))
+        .show_if(0, move |_| watched);
     Ok(f.rules(&[("FE3", 0)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let r = v.raw(0).and_then(|s| rating(s).map_err(|e| v.problem(Some(0), e)).ok().flatten());

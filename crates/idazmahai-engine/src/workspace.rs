@@ -29,7 +29,7 @@ use crate::data::Db;
 use crate::feeds::call::{Net, Source};
 use crate::feeds::http::{Http, Ureq};
 use crate::feeds::jobs::{self, Outcome};
-use crate::feeds::worker::Worker;
+use crate::feeds::worker::{FilmSearch, Worker};
 use crate::form::{Form, Opt, Out, plain};
 use crate::modules;
 use crate::options::{self, Allowed, Choice, Options};
@@ -42,6 +42,9 @@ use crate::stats::Side;
 pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
 /// How long a peek at a secret stays open without input.
 pub const PEEK_WINDOW: SignedDuration = SignedDuration::from_secs(15);
+/// Why films can't be searched by title.
+const NO_FILM_SEARCH: &str =
+    "to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161";
 /// How many history entries of the selected record are loaded.
 const HISTORY: i64 = 6;
 
@@ -247,7 +250,13 @@ impl Workspace {
 
     /// What views need to read and write.
     pub fn cx(&self) -> Ctx<'_> {
-        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref(), options: &self.options }
+        Ctx {
+            db: &self.db,
+            clock: &*self.clock,
+            net: self.net.as_ref(),
+            options: &self.options,
+            worker: self.worker.as_ref(),
+        }
     }
 
     /// The database.
@@ -1080,15 +1089,21 @@ impl Workspace {
 
     // ────────────────────────────── feeds ──────────────────────────────
 
+    /// What a title search needs, to run it on another thread; or why films can't be searched.
+    pub fn film_search(&self) -> Result<FilmSearch, String> {
+        match self.net.as_ref().filter(|_| jobs::ready(&self.db, Source::Films)) {
+            Some(net) => Ok(FilmSearch::new(&self.db, self.clock.clone(), net)),
+            None => Err(NO_FILM_SEARCH.into()),
+        }
+    }
+
     /// Looks films up by title, for a form field with
-    /// [`film_search`](crate::form::Field::film_search). Stage a hit's `imdb_id`. It waits for the provider, so
-    /// keep it off a window's drawing thread.
+    /// [`film_search`](crate::form::Field::film_search). Stage a hit's `imdb_id`. It waits for the
+    /// provider: a window uses [`Workspace::film_search`] instead.
     pub fn search_films(&self, title: &str) -> Result<Vec<crate::feeds::omdb::Hit>, String> {
         match self.net.as_ref().filter(|_| jobs::ready(&self.db, Source::Films)) {
             Some(net) => jobs::search_films(&self.db, net, title.trim()),
-            None => {
-                Err("to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161".into())
-            }
+            None => Err(NO_FILM_SEARCH.into()),
         }
     }
 
