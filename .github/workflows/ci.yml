@@ -107,6 +107,9 @@ jobs:
           ./gradlew --console=plain --no-configuration-cache assembleRelease
           rm -f "$RUNNER_TEMP/key.jks"
           cp app/build/outputs/apk/release/app-release.apk ../idazmahai-android.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose ../idazmahai-android.apk
+          "$tools/aapt2" dump badging ../idazmahai-android.apk | head -3
       - uses: actions/upload-artifact@v7
         with:
           name: idazmahai-android
@@ -122,7 +125,7 @@ jobs:
 
   windows:
     needs: linux
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -132,10 +135,11 @@ jobs:
           shared-key: windows-latest
       - run: cargo test --workspace
 
-  # The app as people get it. Only main is released.
+  # The desktop app and the server as people get them. Only main is released; started by hand on
+  # another branch, this shows whether a release would work.
   build:
     needs: linux
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     strategy:
       matrix:
         include:
@@ -182,6 +186,13 @@ jobs:
           fi
           ./idazmahai/idazmahai --version
           ./idazmahai-server/idazmahai-server --version
+      - name: The packed server starts and answers
+        run: |
+          ./idazmahai-server/idazmahai-server --data "$RUNNER_TEMP/server" --quiet &
+          status=$(curl -s -o answer.json -w '%{http_code}' --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/api/alerts)
+          kill $!
+          cat answer.json
+          [ "$status" = 401 ]
       - uses: actions/upload-artifact@v7
         with:
           name: idazmahai-${{ matrix.name }}
@@ -193,6 +204,7 @@ jobs:
   # released once, when the version in Cargo.toml goes up.
   release:
     needs: [linux, android, windows, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -208,6 +220,8 @@ jobs:
           merge-multiple: true
       - name: Publish
         run: |
+          # Everything that a release promises is there.
+          (cd dist && ls idazmahai-{linux-x86_64.tar.gz,windows-x86_64.zip,server-linux-x86_64.tar.gz,server-windows-x86_64.zip,android.apk})
           (cd dist && sha256sum idazmahai-* > SHA256SUMS && cat SHA256SUMS)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           { cat .github/release-notes.md; echo; echo "Built from $GITHUB_SHA."; } > notes.md

@@ -80,7 +80,8 @@ cd android && ./gradlew testDebugUnitTest lintDebug      # the phone app
 When a push to `main` passes all of them, GitHub publishes builds for Linux,
 Windows and Android: the `rolling`
 pre-release always holds the newest one, and a new `version` in `Cargo.toml` (after 0.3.0, the
-terminal app's last) also gets a release of its own.
+terminal app's last) also gets a release of its own. To try the release builds of another branch,
+start the `ci` workflow by hand on it: nothing is published.
 
 Conventions the checks rely on:
 
