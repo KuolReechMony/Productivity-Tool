@@ -3,10 +3,12 @@
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, Window, div, px};
 use idazmahai_core::settings::Module;
+use idazmahai_engine::action::Action;
 use idazmahai_engine::modules::notifications::{MODULES, listed, look_ahead};
 use idazmahai_engine::screen::Tone;
 
 use super::ModuleUi;
+use crate::keys::key;
 use crate::shell::Shell;
 use crate::theme::*;
 
@@ -97,7 +99,12 @@ impl ModuleUi for Ui {
         if shell.ws.rows.is_empty() {
             return vec![("/", "search")];
         }
-        vec![("j/k", "move"), ("J", "open in module"), ("e", "edit"), ("/", "search")]
+        vec![
+            ("j/k", "move"),
+            (key(Action::OpenInModule), "open in module"),
+            (key(Action::Edit), "edit"),
+            ("/", "search"),
+        ]
     }
 
     fn status(&self, shell: &Shell) -> Option<String> {

@@ -1,6 +1,7 @@
 //! `config.toml`. Every key is optional; missing keys and a
 //! missing file mean the defaults.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -18,10 +19,32 @@ pub struct Config {
     pub security: Security,
     /// `[data]`.
     pub data: Data,
+    /// `[app]`: how the desktop app looks.
+    pub app: App,
+    /// Keys the user chose, by the name of the action.
+    pub keys: BTreeMap<String, String>,
     /// Columns switched on or off, per table (see [`crate::columns`]).
     pub columns: crate::columns::Tables,
     /// The other choices of each module's settings (see [`crate::options`]).
     pub options: crate::options::Values,
+}
+
+/// `[app]` settings. The interface says which words it knows; it ignores any other.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct App {
+    /// Colours.
+    pub theme: String,
+    /// Height of a table's rows.
+    pub row_height: String,
+    /// Size of the text.
+    pub text_size: String,
+    /// Numbers beside a table's rows.
+    pub row_numbers: String,
+    /// How dates are written.
+    pub dates: String,
+    /// Modules left out of the rail, by name.
+    pub hidden: Vec<String>,
 }
 
 /// `[security]` settings.
@@ -30,13 +53,15 @@ pub struct Config {
 pub struct Security {
     /// Lock after this much idle time (`15m`, `1h`, `0` = never).
     pub auto_lock_after: String,
+    /// Lock when the computer has been asleep.
+    pub lock_after_sleep: bool,
     /// Keep the unlocked key in the OS keychain (not supported; must stay `false`).
     pub use_keychain: bool,
 }
 
 impl Default for Security {
     fn default() -> Self {
-        Self { auto_lock_after: "15m".into(), use_keychain: false }
+        Self { auto_lock_after: "15m".into(), lock_after_sleep: true, use_keychain: false }
     }
 }
 
@@ -89,6 +114,26 @@ impl Config {
     }
 }
 
+/// What is wrong with `text` as the time without input after which the app locks.
+pub fn check_lock_after(text: &str) -> Result<(), String> {
+    let secs = crate::input::parse_span(text.trim())
+        .map_err(|e| e.to_string())
+        .and_then(|s| s.total(jiff::Unit::Second).map_err(|e| e.to_string()))?;
+    match secs {
+        s if s < 60. => Err("must be at least 1m".into()),
+        s if s > 86400. => Err("must be at most 24h".into()),
+        _ => Ok(()),
+    }
+}
+
+/// What is wrong with `text` as the number of backups to keep.
+pub fn check_backups_keep(text: &str) -> Result<u32, String> {
+    match text.trim().parse() {
+        Ok(n @ 1..=999) => Ok(n),
+        _ => Err("must be a whole number from 1 to 999".into()),
+    }
+}
+
 /// Changes the config file at `path`, keeping its comments and everything `change` leaves alone.
 /// The file is replaced in one step, so a crash can't leave half of it.
 pub fn edit(path: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<()> {
@@ -121,6 +166,9 @@ mod tests {
         assert_eq!((c.auto_lock(), c.data_dir()), (Some(std::time::Duration::from_secs(900)), None));
         let c = Config::parse("[security]\nauto_lock_after = \"0\"\n[data]\ndir = \"/x\"\nbackups_keep = 3").unwrap();
         assert_eq!((c.auto_lock(), c.data_dir(), c.data.backups_keep), (None, Some("/x".into()), 3));
+        assert!(check_lock_after("15m").is_ok() && check_lock_after("1h").is_ok());
+        assert!(check_lock_after("10s").is_err() && check_lock_after("2d").is_err() && check_lock_after("x").is_err());
+        assert!(check_backups_keep("14") == Ok(14) && check_backups_keep("0").is_err());
         assert!(Config::parse("[data]\nbackup_keep = 3").is_err(), "a misspelt key is reported");
     }
 

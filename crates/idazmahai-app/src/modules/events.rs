@@ -17,6 +17,7 @@ use idazmahai_engine::modules::events::{END, START, Week, visible_hours};
 use idazmahai_engine::screen::{Item, Tone};
 
 use super::ModuleUi;
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::*;
 use crate::widgets::*;
@@ -104,9 +105,14 @@ fn hours_text(a: DateTime, b: DateTime) -> String {
     format!("{}–{}", a.strftime("%H:%M"), b.strftime("%H:%M"))
 }
 
-/// `Dec 28 – Jan 3, 2027`.
+/// `Dec 28 – Jan 3, 2027`, or the way the user chose to write dates.
 fn week_text(w: &Week) -> String {
     let (a, b) = (w.first(), w.last());
+    let first = dates(&a.to_string());
+    if first != a.to_string() {
+        // Written the way the user chose for every date.
+        return format!("{first} – {}", dates(&b.to_string()));
+    }
     let b_text = if a.month() == b.month() { b.strftime("%-d, %Y") } else { b.strftime("%b %-d, %Y") };
     format!("{} – {b_text}", a.strftime("%b %-d"))
 }
@@ -350,7 +356,7 @@ impl Ui {
                             .child("Nothing planned in this week.")
                             .when(shell.ws.form.is_none(), |d| {
                                 d.child(
-                                    button("first", "New event", "n", Btn::Main)
+                                    button("first", "New event", keys::key(Action::New), Btn::Main)
                                         .on_click(cx.listener(|s, _, window, cx| s.run(Action::New, window, cx))),
                                 )
                             }),
@@ -613,7 +619,7 @@ impl ModuleUi for Ui {
             .grid()
             .grid_cols(2)
             .gap(px(8.))
-            .child(stat("Created", day(e.meta.created_at), Tone::Fg))
+            .child(stat("Created", dates(&day(e.meta.created_at)), Tone::Fg))
             .child(stat("Times rescheduled", ws.times("reschedule").to_string(), Tone::Fg))
             .when(e.start_at() > now, |d| d.child(stat("Days until it starts", days.to_string(), Tone::Fg)));
         let back = (in_calendar(shell) && shell.ws.form.is_none()).then(|| {
@@ -640,7 +646,7 @@ impl ModuleUi for Ui {
             return vec![];
         }
         let last = if shell.ws.details { ("escape", "back to the week") } else { ("enter", "details") };
-        vec![("h/l", "week"), ("t", "today"), ("j/k", "event"), last, ("n", "new"), ("←/→", "tabs")]
+        vec![("h/l", "week"), ("t", "today"), ("j/k", "event"), last, (keys::key(Action::New), "new"), ("←/→", "tabs")]
     }
 
     fn status(&self, shell: &Shell) -> Option<String> {

@@ -483,11 +483,12 @@ impl Workspace {
     }
 
     /// Finishes turning two-factor on with a first code from the app. Returns the recovery
-    /// codes, one per line, to be shown once. After a wrong code, begin again.
+    /// codes, one per line, to be shown once. After a wrong code, try again with the next one.
     pub fn confirm_two_factor(&mut self, code: &str) -> Result<SecretString, String> {
-        let en = self.enrollment.take().ok_or("start turning on two-factor first")?;
+        let en = self.enrollment.as_ref().ok_or("start turning on two-factor first")?;
         let key = self.key.as_ref().ok_or("unlock first")?;
         let codes = flat(self.db.block_on(self.account().confirm_totp(key, en, code.trim())))?;
+        self.enrollment = None;
         self.needs_code = true;
         self.reload();
         self.refresh_peek();

@@ -8,7 +8,7 @@ use idazmahai_core::finance::FinanceBudget;
 use idazmahai_core::settings::Module;
 use idazmahai_core::time::FakeClock;
 use idazmahai_engine::action::Action;
-use idazmahai_engine::form::{Kind, check_text};
+use idazmahai_engine::form::{Field, Form, Kind, Out, check_text};
 use idazmahai_engine::screen::Ask;
 use idazmahai_store::queries::{EventView, TaskView, live};
 
@@ -164,4 +164,48 @@ fn ranges_typed_whole_or_in_two_fields() {
         (show.start.to_string(), show.end.to_string()),
         ("2026-12-17T22:00:00".into(), "2026-12-18T01:30:00".into())
     );
+}
+
+/// A field that depends on another one: no problem, no stop and no value while it is hidden.
+#[test]
+fn a_field_shows_only_when_another_asks_for_it() {
+    let clock = FakeClock::at("2026-12-14T10:00:00", "Europe/Berlin");
+    let form = |lent: Option<&str>| {
+        Form::new("Item", "item", false)
+            .field(Field::new("Title", Kind::Text).req().saved(Some("Drill")))
+            .field(Field::new("Lent to", Kind::Text).req().saved(lent))
+            .field(Field::new("Lent", Kind::Bool).saved(lent.map(|_| "yes")))
+            .show_if(1, |p| p.choice(2) == Some("yes"))
+            .save_label("Lend it")
+            .plan(&clock, |v| {
+                let (title, to) = (v.text(0), v.text(1));
+                let cleared = v.changed(1) && to.is_none();
+                v.stop()?;
+                title?;
+                if cleared {
+                    v.warnings.push("nobody has it".into());
+                }
+                Some(Out::NoChange)
+            })
+    };
+    let mut f = form(None);
+    assert_eq!(f.save_label, "Lend it");
+    assert!(!f.shown(1) && f.can_save(), "required only while shown: {:?}", f.problems);
+    f.move_sel(1);
+    assert_eq!(f.sel, 2, "skipped");
+    f.stage("yes", &clock);
+    assert!(f.shown(1));
+    assert_eq!(f.field_problems(1).collect::<Vec<_>>(), ["required"]);
+    f.move_sel(-1);
+    assert_eq!(f.sel, 1);
+    f.stage("Miren", &clock);
+    assert!(f.can_save());
+
+    let mut f = form(Some("Miren"));
+    assert!(f.shown(1) && f.warnings.is_empty());
+    f.sel = 2;
+    f.stage("no", &clock);
+    assert_eq!(f.warnings, ["nobody has it"], "a hidden field's saved value is cleared");
+    f.stage("yes", &clock);
+    assert_eq!((f.fields[1].value(), f.warnings.len()), (Some("Miren"), 0), "and comes back with it");
 }

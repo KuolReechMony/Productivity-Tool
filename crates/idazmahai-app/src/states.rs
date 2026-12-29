@@ -5,6 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, Window, div, px};
 use idazmahai_engine::action::Action;
 
+use crate::keys;
 use crate::shell::Shell;
 use crate::theme::*;
 use crate::widgets::*;
@@ -56,7 +57,7 @@ impl Shell {
         centred()
             .child(div().max_w(px(480.)).text_center().child(format!("{}.", sentence(ws.view().empty()))))
             .children(new.map(|l| {
-                button("first", l, "n", Btn::Main)
+                button("first", l, keys::key(Action::New), Btn::Main)
                     .on_click(cx.listener(|s, _, window, cx| s.run(Action::New, window, cx)))
             }))
             .into_any_element()

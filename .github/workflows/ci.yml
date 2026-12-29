@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
 
+# A newer push to a branch replaces its older run.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Smaller target dir => smaller, faster cache uploads/restores; keeps file:line in backtraces.

@@ -58,7 +58,7 @@ impl What {
             What::User => "Username",
             What::Password => "Password",
             What::Again => "Confirm password",
-            What::Code => "Six-digit code",
+            What::Code => "Code",
             What::RecoveryCode => "Recovery code",
         }
     }
@@ -136,6 +136,15 @@ impl Gate {
         self.focus(0, window, cx);
     }
 
+    /// Whether an input belongs to this step, and isn't only kept from the one before.
+    fn shows(&self, w: What) -> bool {
+        match self.stage {
+            Stage::TwoFactor => w == What::Code,
+            Stage::NewPassword(_) => w != What::RecoveryCode,
+            _ => true,
+        }
+    }
+
     fn focus(&self, i: usize, window: &mut Window, cx: &mut Context<Shell>) {
         if let Some((_, l)) = self.lines.get(i) {
             l.update(cx, |l, cx| l.focus(window, cx));
@@ -202,9 +211,7 @@ impl Gate {
             What::Again if new && v.expose_secret() != self.value(What::Password, cx).expose_secret() => {
                 Some("the passwords don't match".into())
             }
-            What::Code if v.expose_secret().trim().chars().any(|c| !c.is_ascii_digit()) => {
-                Some("a code is six digits".into())
-            }
+            What::Code => code_problem(v.expose_secret(), true),
             _ => None,
         }
     }
@@ -217,9 +224,7 @@ impl Gate {
         match &self.stage {
             Stage::Secret { saved, .. } => *saved,
             Stage::Prove(RecoverWith::Key) => check_recovery_words(&self.typed_words(cx)) == Ok(24),
-            Stage::TwoFactor => {
-                self.value(What::Code, cx).expose_secret().trim().len() == 6 && self.problem(What::Code, cx).is_none()
-            }
+            Stage::TwoFactor => code_ready(self.value(What::Code, cx).expose_secret(), true),
             _ => self
                 .lines
                 .iter()
@@ -228,12 +233,40 @@ impl Gate {
     }
 }
 
+/// What is wrong with a typed code. With `recovery`, a recovery code will do as well.
+pub(crate) fn code_problem(text: &str, recovery: bool) -> Option<String> {
+    let t = text.trim();
+    let digits = t.chars().all(|c| c.is_ascii_digit());
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ' ';
+    match recovery {
+        _ if digits && t.len() <= 6 => None,
+        false => Some("a code is six digits".into()),
+        true if t.chars().all(fits) && letters(t) <= RECOVERY_CODE => None,
+        true => Some("a code is six digits, or one of your recovery codes".into()),
+    }
+}
+
+/// Whether a typed code is all there.
+pub(crate) fn code_ready(text: &str, recovery: bool) -> bool {
+    let t = text.trim();
+    let six = t.len() == 6 && t.chars().all(|c| c.is_ascii_digit());
+    code_problem(t, recovery).is_none() && (six || recovery && letters(t) == RECOVERY_CODE)
+}
+
+/// Letters and digits in a recovery code.
+const RECOVERY_CODE: usize = 10;
+
+fn letters(t: &str) -> usize {
+    t.chars().filter(char::is_ascii_alphanumeric).count()
+}
+
 impl Shell {
     /// Keys while the app isn't open. True if used; the rest is typed.
     pub fn gate_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let g = &mut self.gate;
         let at = g.lines.iter().position(|(_, l)| l.focus_handle(cx).is_focused(window)).unwrap_or(0);
-        let n = g.lines.len().max(1);
+        // What was typed a step before is kept behind the inputs that show.
+        let n = g.lines.iter().filter(|(w, _)| g.shows(*w)).count().max(1);
         if let Stage::Secret { saved, .. } = &mut g.stage {
             match key {
                 "c" => self.copy_secret(cx),
@@ -472,13 +505,7 @@ impl Shell {
 
     /// The card's inputs. The ones kept from the step before aren't shown.
     fn gate_lines(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        let shown: Vec<(What, Entity<InputState>)> = match self.gate.stage {
-            Stage::TwoFactor => self.gate.lines.iter().filter(|(w, _)| *w == What::Code).cloned().collect(),
-            Stage::NewPassword(_) => {
-                self.gate.lines.iter().filter(|(w, _)| *w != What::RecoveryCode).cloned().collect()
-            }
-            _ => self.gate.lines.clone(),
-        };
+        let shown: Vec<_> = self.gate.lines.iter().filter(|(w, _)| self.gate.shows(*w)).cloned().collect();
         shown.iter().map(|(w, i)| self.gate_line(*w, i, cx)).collect()
     }
 
@@ -689,7 +716,7 @@ impl Shell {
             Stage::TwoFactor => {
                 hints = vec![("enter", "unlock"), ("escape", "back")];
                 note.push_str("Two-factor");
-                card.child(title("Two-factor code", "Enter the code from your authenticator app."))
+                card.child(title("Two-factor code", "The six digits from your authenticator app, or a recovery code."))
                     .children(self.gate_lines(cx))
                     .child(
                         foot()
@@ -823,5 +850,18 @@ impl Shell {
             )
             .child(status_bar("Idazmahai · Local-only storage".into(), dim(), &hints))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recovery_code_stands_in_for_the_phone() {
+        assert!(code_ready(" 123456 ", false) && code_ready("123456", true));
+        assert!(!code_ready("12345", true) && code_problem("12345", true).is_none());
+        assert!(code_ready("abcde-fg234", true) && !code_ready("abcde-fg234", false));
+        assert!(code_problem("12a", false).is_some() && code_problem("abcde-fg2345", true).is_some());
     }
 }

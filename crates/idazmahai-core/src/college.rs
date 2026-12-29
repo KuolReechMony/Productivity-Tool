@@ -352,6 +352,14 @@ impl<S: SessionState> CourseSession<S> {
         d.validate(clock.now())?;
         Ok(CourseSession::wrap(d))
     }
+    /// Changes what kind of meeting it is and its title.
+    pub fn try_update(self, clock: &dyn Clock, kind: SessionKind, title: Option<NonEmptyString>) -> DomainResult<Self> {
+        self.edit(clock, |d| {
+            d.kind = kind;
+            d.title = title;
+            Ok(())
+        })
+    }
     /// Sets or clears the notes.
     pub fn set_notes(self, clock: &dyn Clock, v: Option<Markdown>) -> DomainResult<Self> {
         self.edit(clock, |d| {

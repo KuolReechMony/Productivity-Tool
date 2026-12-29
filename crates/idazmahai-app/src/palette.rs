@@ -24,6 +24,7 @@ enum Do {
     Run(Action),
     Tab(usize),
     Module(usize),
+    Settings,
     Lock,
     Sync,
     /// Opens the record at this place in [`Palette::records`].
@@ -79,7 +80,7 @@ impl Shell {
                 v.push(Command { group, icon, name, key, what });
             }
         };
-        if !self.settings && ws.form.is_none() {
+        if !self.settings && !self.app.open && ws.form.is_none() {
             let mut actions = ws.actions();
             if ws.view().lifecycle() {
                 let archived = ws.selected().is_some_and(|i| i.archived);
@@ -106,6 +107,7 @@ impl Shell {
             }
         }
         add("Actions", "lock", "Lock app".into(), "Ctrl+L".into(), Do::Lock);
+        add("Actions", "settings", "App settings".into(), "g ,".into(), Do::Settings);
         add("Actions", "sync", "Sync feeds".into(), String::new(), Do::Sync);
         let tabs = ws.module().views.iter().map(|x| x.name()).chain(["Settings"]);
         for (i, n) in tabs.enumerate() {
@@ -169,6 +171,7 @@ impl Shell {
             Do::Run(a) => self.run(a, window, cx),
             Do::Tab(i) => self.open_tab(i, window, cx),
             Do::Module(i) => self.open_module(i, window, cx),
+            Do::Settings => self.open_app_settings(window, cx),
             Do::Lock => self.lock(false, window, cx),
         }
         cx.notify();

@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -14,18 +14,24 @@ use gpui_kit::{
 };
 use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
+use idazmahai_engine::config::Config;
 use idazmahai_engine::find::Found;
 use idazmahai_engine::screen::{Detail, Linked};
+use idazmahai_engine::stats::Side;
 use idazmahai_engine::workspace::{Access, Next, Workspace};
 
 use crate::access::Gate;
+use crate::app_settings::AppSettings;
 use crate::form::{Asking, Editors};
 use crate::keys;
-use crate::modules::{self, ModuleUi};
+use crate::modules::{self, DETAILS, ModuleUi};
 use crate::palette::Palette;
+use crate::stats::Period;
 use crate::theme::*;
 use crate::widgets::*;
 
+/// Two ticks this far apart mean the computer was asleep.
+const ASLEEP: Duration = Duration::from_secs(30);
 /// How long a message stays in the status bar.
 const MESSAGE: Duration = Duration::from_secs(8);
 
@@ -55,6 +61,10 @@ pub struct Shell {
     pub editors: Option<Editors>,
     /// The question an action asked.
     pub asking: Option<Asking>,
+    /// The period being changed, in a Stats tab.
+    pub period: Option<Period>,
+    /// The app settings, and what they are.
+    pub app: AppSettings,
     /// The attached list open in the right panel: its kind and selected row.
     pub attached: Option<(&'static str, usize)>,
     /// What is open over the screens.
@@ -72,7 +82,9 @@ pub struct Shell {
     /// `g` was pressed: the next key picks a module.
     go: bool,
     last_input: Instant,
-    auto_lock: Option<Duration>,
+    pub(crate) auto_lock: Option<Duration>,
+    /// When [`Shell::tick`] last ran, by the clock on the wall.
+    ticked: SystemTime,
     _keys: Subscription,
     _tick: Task<()>,
 }
@@ -112,6 +124,8 @@ impl Shell {
             settings_scroll: ScrollHandle::new(),
             editors: None,
             asking: None,
+            period: None,
+            app: AppSettings::new(Config::default(), None),
             attached: None,
             overlay: None,
             table_scroll: UniformListScrollHandle::new(),
@@ -123,6 +137,7 @@ impl Shell {
             go: false,
             last_input: Instant::now(),
             auto_lock,
+            ticked: SystemTime::now(),
             _keys: keys,
             _tick: tick,
         }
@@ -131,6 +146,12 @@ impl Shell {
     /// Twice a second: background sync results, the auto-lock, messages that have been up long
     /// enough, and the countdown after too many failed logins.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Ticks stop while the computer sleeps, but the clock on the wall goes on.
+        let slept = self.ticked.elapsed().is_ok_and(|d| d > ASLEEP);
+        self.ticked = SystemTime::now();
+        if slept && self.app.lock_after_sleep() && !self.gate.showing_key() {
+            self.lock(true, window, cx);
+        }
         if self.busy.is_some() {
             return;
         }
@@ -159,6 +180,8 @@ impl Shell {
         if self.ws.lock() {
             self.overlay = None;
             self.asking = None;
+            self.period = None;
+            self.uis.iter().for_each(|u| u.locked());
             self.attached = None;
             self.close_search(window, cx);
             self.gate.locked(&self.ws, idle, window, cx);
@@ -227,6 +250,7 @@ impl Shell {
     /// Opens a module.
     pub fn open_module(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_search(window, cx);
+        self.app.open = false;
         self.ws.goto(i);
         if self.ws.cur == i {
             self.settings = false;
@@ -287,6 +311,14 @@ impl Shell {
             cx.notify();
             return;
         }
+        if a == Action::SetPeriods {
+            self.open_period(Side::A, window, cx);
+            return;
+        }
+        if self.ui().run(self, a, window, cx) {
+            cx.notify();
+            return;
+        }
         let next = self.ws.run(a);
         self.follow(next, window, cx);
     }
@@ -294,6 +326,7 @@ impl Shell {
     /// Opens what an action or an answer needs next.
     pub fn follow(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = None;
+        self.attached = None;
         match next {
             Next::Done => {}
             Next::Ask(ask, item) => self.asking = Some(Asking::new(ask, item, &self.ws, window, cx)),
@@ -301,7 +334,8 @@ impl Shell {
         }
         if self.ws.form.is_some() && self.editors.is_none() {
             self.close_search(window, cx);
-            self.editors = Some(Editors::new(&self.ws, window, cx));
+            let ui = self.ui();
+            self.editors = Some(Editors::new(&self.ws, &*ui, window, cx));
         }
         match (&self.asking, &self.editors) {
             (Some(a), _) => a.focus(window, cx),
@@ -397,8 +431,14 @@ impl Shell {
             self.overlay = Some(Overlay::Palette(Palette::new(&self.ws, window, cx)));
             return true;
         }
+        if let Some(used) = self.ui().bottom_key(self, key, window, cx) {
+            return used;
+        }
         if self.asking.is_some() {
             return self.asking_key(key, window, cx);
+        }
+        if self.period.is_some() {
+            return self.period_key(key, window, cx);
         }
         if self.editors.is_some() {
             return self.form_key(key, window, cx);
@@ -414,8 +454,21 @@ impl Shell {
         if std::mem::take(&mut self.go) {
             if key == "g" {
                 self.select(0, cx);
+            } else if key == "," {
+                self.open_app_settings(window, cx);
             } else if let Some(i) = self.ws.modules.iter().position(|m| keys::go(m.module) == key) {
                 self.open_module(i, window, cx);
+            }
+            return true;
+        }
+        if self.app.open {
+            if self.app_settings_key(key, window, cx) {
+                return true;
+            }
+            match key {
+                "g" => self.go = true,
+                "?" => self.overlay = Some(Overlay::Keys),
+                _ => return false,
             }
             return true;
         }
@@ -557,7 +610,7 @@ impl Shell {
                     .gap_1()
                     .child(crumb("Idazmahai".into(), false))
                     .child(icon("chevron_right", 14., dim()))
-                    .child(crumb(self.ui().title().into(), true)),
+                    .child(crumb(if self.app.open { "Settings" } else { self.ui().title() }.into(), true)),
             )
             .child(
                 div()
@@ -628,7 +681,7 @@ impl Shell {
     fn rail(&self, cx: &mut Context<Self>) -> Div {
         let entry = |i: usize, cx: &mut Context<Self>| {
             let ui = &self.uis[i];
-            let on = i == self.ws.cur;
+            let on = i == self.ws.cur && !self.app.open;
             div()
                 .id(("module", i))
                 .flex()
@@ -653,10 +706,27 @@ impl Shell {
             .bg(bar())
             .border_l_1()
             .border_color(line())
-            .children((0..self.uis.len()).filter(|i| Some(*i) != me).map(|i| entry(i, cx)))
+            .children(
+                (0..self.uis.len())
+                    .filter(|i| Some(*i) != me && self.app.on_rail(self.ws.modules[*i].module))
+                    .map(|i| entry(i, cx)),
+            )
             .child(div().flex_1())
             .child(div().w(px(32.)).h(px(1.)).bg(line()))
             .children(me.map(|i| entry(i, cx)))
+            .child(
+                div()
+                    .id("app-settings")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(32.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .map(|d| if self.app.open { d.bg(selected()) } else { d.hover(|s| s.bg(raised())) })
+                    .child(icon("settings", 18., if self.app.open { accent() } else { dim() }))
+                    .on_click(cx.listener(|s, _, window, cx| s.open_app_settings(window, cx))),
+            )
     }
 
     fn status_bar(&self, _: &Context<Self>) -> Div {
@@ -671,6 +741,7 @@ impl Shell {
                 left = vec![own];
             }
             left.extend(ws.status_filter.as_ref().map(|f| format!("only {f}")));
+            left.extend(crate::stats::summary(ws));
             if ws.show_archived {
                 left.push("with archived".into());
             }
@@ -680,6 +751,8 @@ impl Shell {
         let own = self.ui().hints(self);
         let hints: Vec<(&str, &str)> = if self.asking.is_some() {
             vec![("enter", "answer"), ("escape", "cancel")]
+        } else if self.period.is_some() {
+            vec![("space", "add a last day"), ("tab", "other period"), ("enter", "done"), ("escape", "cancel")]
         } else if self.editors.as_ref().is_some_and(Editors::leaving) {
             vec![("q", "discard"), ("escape", "keep editing")]
         } else if self.editors.is_some() {
@@ -688,6 +761,8 @@ impl Shell {
             vec![("enter", "open"), ("y", "copy"), ("escape", "back")]
         } else if self.settings {
             vec![("j/k", "move"), ("space", "change"), ("?", "all keys")]
+        } else if ws.view().stats().is_some() {
+            vec![("j/k", "move"), ("space", "pick"), ("p", "periods"), ("?", "all keys")]
         } else if !own.is_empty() {
             own.into_iter().chain([("?", "all keys")]).collect()
         } else if !ws.view().lifecycle() {
@@ -742,11 +817,32 @@ impl Shell {
     }
 
     fn open_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.app.open {
+            let screen = self.app_settings_screen(cx);
+            return div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.top_bar(cx))
+                        .child(screen)
+                        .child(self.app_settings_status()),
+                )
+                .child(self.rail(cx))
+                .into_any_element();
+        }
         let ui = self.ui();
         let main = if self.settings {
             self.column_settings(cx)
         } else {
-            ui.main(self, window, cx).unwrap_or_else(|| self.table(cx))
+            match ui.main(self, window, cx).or_else(|| self.comparison(cx)) {
+                Some(own) => own,
+                None => self.table(cx),
+            }
         };
         let toolbar = (!self.settings).then(|| ui.toolbar(self, window, cx)).flatten();
         let search = self.search.as_ref().map(|(i, _)| {
@@ -762,8 +858,24 @@ impl Shell {
                 .child(icon("search", 15., dim()))
                 .child(Input::new(i).appearance(false))
         });
-        let right = if self.settings { self.column_about() } else { self.right_panel(window, cx) };
-        let bottom = if self.asking.is_some() { self.asking_panel(cx) } else { self.form_panel(cx) };
+        let right = if self.settings {
+            self.column_about()
+        } else if self.ws.view().stats().is_some() {
+            self.stat_list(cx)
+        } else {
+            self.right_panel(window, cx)
+        };
+        let left = 1. - if self.settings { DETAILS } else { ui.details_share(self) };
+        let own = ui.bottom(self, window, cx);
+        let bottom = if own.is_some() {
+            own
+        } else if self.asking.is_some() {
+            self.asking_panel(cx)
+        } else if self.period.is_some() {
+            self.period_panel(cx)
+        } else {
+            self.form_panel(cx)
+        };
         div()
             .size_full()
             .flex()
@@ -781,7 +893,7 @@ impl Shell {
                             .flex()
                             .child(
                                 div()
-                                    .w(gpui_kit::relative(0.65))
+                                    .w(gpui_kit::relative(left))
                                     .h_full()
                                     .flex()
                                     .flex_col()
@@ -857,7 +969,7 @@ impl Render for Shell {
             .bg(bg())
             .text_color(fg())
             .font_family(SANS)
-            .text_size(px(13.))
+            .text_size(text_size())
             .line_height(px(18.))
             .on_mouse_move(cx.listener(|s, _, _, _| s.touch()))
             .child(screen)
