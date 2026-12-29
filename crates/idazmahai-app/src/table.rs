@@ -52,7 +52,7 @@ fn cell(c: &Col, x: &Cell, archived: bool) -> Div {
                 .child(text)
                 .child(meter(s, t)),
         ),
-        None => d.child(text),
+        None => d.gap_2().children(x.picture.as_ref().map(|p| picture(p, 16.))).child(text),
     }
 }
 

@@ -13,6 +13,7 @@ use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::charts::Chart;
 use idazmahai_engine::feeds::http::Recorded;
+use idazmahai_engine::modules::feeds::film_card;
 use idazmahai_engine::screen::{Detail, Item};
 
 fn fresh() -> (T, Recorded) {
@@ -49,7 +50,7 @@ fn text(r: &Item) -> String {
 fn api_keys_are_sent_but_never_stored_in_clear() {
     let (mut t, http) = fresh();
     t.go(Module::Account, "Integrations");
-    assert_eq!(t.ws.rows.len(), 4, "soccer and F1 keys are separate");
+    assert_eq!(t.ws.rows.len(), 6, "soccer and F1 keys are separate");
     set_key(&mut t, "BigBallsData Soccer", "bbs_live_0123456789abcdef");
     t.ok();
     assert!(t.ws.toast.as_ref().unwrap().0.contains("works"), "{:?}", t.ws.toast);
@@ -259,6 +260,54 @@ fn films_by_title_with_omdb() {
     t.ok();
     let m = t.ws.rows.iter().find(|r| r.title == "The Matrix").expect("title from OMDb");
     assert_eq!(m.cells[2].text, "1999");
+}
+
+#[test]
+fn a_series_is_watched_by_the_episode() {
+    let (mut t, _) = fresh();
+    set_key(&mut t, "OMDb", "omdb1234");
+    t.go(Module::Feeds, "Films");
+    t.create(&[(0, "tt0903747")]);
+    t.ok();
+    t.act(Action::Sync);
+    t.ok();
+    t.select("Breaking Bad");
+    let cells = |t: &T| {
+        let r = t.ws.selected().unwrap();
+        (r.status.clone(), r.cells[4].text.clone())
+    };
+    assert_eq!(cells(&t), ("To watch".into(), "0/7, 0/13".into()));
+    assert_eq!(t.ws.selected().unwrap().cells[3].text, "49m");
+    let id = t.ws.selected().unwrap().id;
+    let film = |t: &T| film_card(t.ws.db(), id).unwrap().unwrap();
+    assert!(film(&t).1.unwrap().poster.is_some_and(|p| p.is_file()), "the poster is kept on disk");
+    let seven: Vec<u16> = (1..=7).collect();
+    t.ws.set_episodes(id, 1, &seven).unwrap();
+    t.ws.set_episodes(id, 2, &[1, 2]).unwrap();
+    assert_eq!(cells(&t), ("Watching".into(), "7/7, 2/13".into()));
+    assert!(t.ws.set_episodes(id, 0, &[1]).is_err(), "there is no season 0");
+    // Watched it: the whole of it.
+    t.act(Action::LogWatched);
+    t.answer("2026-12-13");
+    t.answer("10");
+    t.ok();
+    assert_eq!(cells(&t), ("Watched".into(), "7/7, 13/13".into()));
+    assert!(film(&t).1.unwrap().trailer_link().contains("search_query=Breaking+Bad+2008+trailer"));
+}
+
+#[test]
+fn a_trailer_comes_from_tmdb() {
+    let (mut t, _) = fresh();
+    set_key(&mut t, "OMDb", "omdb1234");
+    set_key(&mut t, "TMDB", "tmdb1234");
+    t.go(Module::Feeds, "Films");
+    t.create(&[(0, "tt0133093")]);
+    t.ws.sync_now(None);
+    t.select("The Matrix");
+    assert_eq!(t.ws.selected().unwrap().cells[3].text, "2h 16m");
+    assert!(!t.ws.actions().iter().any(|(a, _)| *a == Action::PickEpisodes), "a film has no episodes");
+    let (_, facts) = film_card(t.ws.db(), t.ws.selected().unwrap().id).unwrap().unwrap();
+    assert_eq!(facts.unwrap().trailer.as_deref(), Some("https://www.youtube.com/watch?v=neo"), "{:?}", t.ws.messages);
 }
 
 #[test]

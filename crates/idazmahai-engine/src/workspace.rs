@@ -1150,6 +1150,13 @@ impl Workspace {
         }
     }
 
+    /// Sets which episodes of season `season` of the series `id` were watched.
+    pub fn set_episodes(&mut self, id: Id, season: u16, watched: &[u16]) -> Result<(), String> {
+        crate::modules::feeds::set_episodes(&self.cx(), id, season, watched)?;
+        self.reload();
+        Ok(())
+    }
+
     /// Sets up the integrations, lists and jobs (first run), network access and, when
     /// enabled, the background sync worker. Called once the data key is known.
     fn start_feeds(&mut self) {

@@ -2,6 +2,7 @@
 //! with a bar of filters above them; matches, race weekends and films have a right panel of their
 //! own, and Weather a forecast instead of the table.
 
+mod episodes;
 mod f1;
 mod film_form;
 mod films;
@@ -67,6 +68,7 @@ pub struct Ui {
     game: Memo<soccer::Card>,
     weekend: Memo<f1::Card>,
     film: Memo<films::Card>,
+    episodes: episodes::Picker,
     updated: RefCell<Updated>,
     groups: groups::Scroll,
 }
@@ -91,7 +93,7 @@ impl ModuleUi for Ui {
         let left = match shell.view_name() {
             "Soccer" => soccer::filter(shell, cx),
             "Calendar" => by_status(shell, &["Soccer", "F1"], cx),
-            "Films" => by_status(shell, &["To watch", "Watched"], cx),
+            "Films" => by_status(shell, &["To watch", "Watching", "Watched"], cx),
             "Weather" => weather::units(shell, cx),
             "Following" => note(count(rows, "team")),
             "F1" => note(format!("{} season · {}", shell.ws.clock().today().year(), count(rows, "round"))),
@@ -133,11 +135,27 @@ impl ModuleUi for Ui {
             }
             "Films" => {
                 let card = self.film.get(item, || films::load(db, item.id))?;
-                Some(films::panel(shell, item, &card, cx))
+                Some(films::panel(shell, item, &card, &self.episodes, cx))
             }
             "Weather" => Some(weather::panel(shell, item)),
             _ => None,
         }
+    }
+    fn run(&self, shell: &mut Shell, a: Action, _: &mut Window, cx: &mut Context<Shell>) -> bool {
+        let film = shell.ws.selected().filter(|_| shell.view_name() == "Films").cloned();
+        let Some((_, Some(facts))) = film.as_ref().and_then(|i| films::load(shell.ws.db(), i.id)) else { return false };
+        match (a, film) {
+            (Action::PickEpisodes, Some(i)) => self.episodes.open(i.id, None, shell),
+            (Action::OpenTrailer, _) => cx.open_url(&facts.trailer_link()),
+            _ => return false,
+        }
+        true
+    }
+    fn bottom(&self, shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
+        self.episodes.bottom(shell, cx)
+    }
+    fn bottom_key(&self, shell: &mut Shell, key: &str, _: &mut Window, _: &mut Context<Shell>) -> Option<bool> {
+        self.episodes.key(shell, key)
     }
     fn input(&self, form: &Form, i: usize, window: &mut Window, cx: &mut Context<Shell>) -> Option<Rc<dyn OwnInput>> {
         film_form::input(form, i, window, cx)
@@ -161,6 +179,7 @@ impl ModuleUi for Ui {
         self.game.clear();
         self.weekend.clear();
         self.film.clear();
+        self.episodes.close();
     }
     fn key(&self, shell: &mut Shell, key: &str, window: &mut Window, cx: &mut Context<Shell>) -> bool {
         match (shell.view_name(), key) {

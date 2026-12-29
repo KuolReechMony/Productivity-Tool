@@ -1,5 +1,5 @@
 //! The fonts and icons built into the app. Icons are Google's Material Symbols (Apache-2.0),
-//! fonts are Hanken Grotesk and JetBrains Mono (OFL); the licences are beside the files.
+//! fonts are Hanken Grotesk and JetBrains Mono (OFL), flags are flag-icons (MIT); the licences are beside the files.
 
 use std::borrow::Cow;
 
@@ -16,6 +16,26 @@ macro_rules! icons {
         }
     };
 }
+
+macro_rules! flags {
+    ($($code:literal),* $(,)?) => {
+        /// The file behind a flag path (`flags/es.svg`), from the flags every app shares.
+        fn flag(path: &str) -> Option<&'static [u8]> {
+            match path {
+                $(concat!("flags/", $code, ".svg") => {
+                    Some(include_bytes!(concat!("../../../assets/flags/", $code, ".svg")))
+                })*
+                _ => None,
+            }
+        }
+    };
+}
+
+flags!(
+    "ar", "at", "au", "be", "br", "ca", "cd", "ch", "ci", "cl", "cm", "co", "de", "dk", "dz", "ec", "eg", "es", "fr",
+    "gb-eng", "gb-sct", "gb-wls", "gh", "hr", "it", "jp", "ke", "kr", "ma", "mx", "ng", "nl", "no", "pe", "pl", "pt",
+    "py", "rs", "se", "sn", "ss", "tn", "tr", "ua", "us", "uy", "za",
+);
 
 icons!(
     "add",
@@ -68,7 +88,7 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match icon(path) {
+        match icon(path).or_else(|| flag(path)) {
             Some(b) => Ok(Some(Cow::Borrowed(b))),
             None => gpui_kit::assets::Assets.load(path),
         }

@@ -327,6 +327,64 @@ pub fn fold_name(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The flag of a national team, by its code in the app's flags (`es`, `gb-eng`): the built-in
+/// nations and some they often meet. `None` for any other.
+pub fn nation_flag(name: &str) -> Option<&'static str> {
+    const FLAGS: &[(&str, &str)] = &[
+        ("Spain", "es"),
+        ("Argentina", "ar"),
+        ("France", "fr"),
+        ("England", "gb-eng"),
+        ("Portugal", "pt"),
+        ("Brazil", "br"),
+        ("Morocco", "ma"),
+        ("Belgium", "be"),
+        ("Netherlands", "nl"),
+        ("Colombia", "co"),
+        ("Germany", "de"),
+        ("Switzerland", "ch"),
+        ("Mexico", "mx"),
+        ("Italy", "it"),
+        ("Croatia", "hr"),
+        ("Senegal", "sn"),
+        ("Egypt", "eg"),
+        ("Côte d'Ivoire", "ci"),
+        ("Nigeria", "ng"),
+        ("Algeria", "dz"),
+        ("DR Congo", "cd"),
+        ("Cameroon", "cm"),
+        ("United States", "us"),
+        ("Kenya", "ke"),
+        ("South Sudan", "ss"),
+        ("Uruguay", "uy"),
+        ("Norway", "no"),
+        ("Turkey", "tr"),
+        ("Poland", "pl"),
+        ("Serbia", "rs"),
+        ("Sweden", "se"),
+        ("Scotland", "gb-sct"),
+        ("Japan", "jp"),
+        ("Denmark", "dk"),
+        ("Austria", "at"),
+        ("Ecuador", "ec"),
+        ("Wales", "gb-wls"),
+        ("Ukraine", "ua"),
+        ("South Korea", "kr"),
+        ("Korea Republic", "kr"),
+        ("Australia", "au"),
+        ("Canada", "ca"),
+        ("Ghana", "gh"),
+        ("Tunisia", "tn"),
+        ("South Africa", "za"),
+        ("Chile", "cl"),
+        ("Peru", "pe"),
+        ("Paraguay", "py"),
+    ];
+    let known = default_teams(TrackingListKind::National).iter().find(|d| d.score(name) == 2).map(|d| d.name);
+    let name = known.map_or_else(|| fold_name(name), fold_name);
+    FLAGS.iter().find(|(n, _)| fold_name(n) == name).map(|(_, f)| *f)
+}
+
 /// The three-letter code of a team: its built-in code, else a 3-letter short name from the
 /// provider, else the first letters of its name ("Burnley" → "BUR", "West Ham United" → "WHU").
 pub fn team_code(name: &str, short: Option<&str>) -> String {
@@ -408,6 +466,8 @@ pub struct Team {
     pub country: NonEmptyString,
     /// Club or national team.
     pub kind: TeamKind,
+    /// Badge image URL.
+    pub logo: Option<Url>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -834,6 +894,9 @@ pub struct ResultRow {
     pub laps: Option<u16>,
     /// Did not finish.
     pub dnf: bool,
+    /// Points given for it, once known. A race cut short gives fewer than the usual scale.
+    #[serde(default)]
+    pub points: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -903,8 +966,47 @@ pub fn is_imdb_id(s: &str) -> bool {
     s.strip_prefix("tt").is_some_and(|d| d.len() >= 7 && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
+str_enum! {
+    /// Whether a title is one film or a series.
+    pub enum FilmKind {
+        /// A film.
+        Movie,
+        /// A series, watched by the episode.
+        Series,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How many episodes a season of a series has.
+pub struct Season {
+    /// Its number, from 1.
+    pub number: u16,
+    /// How many episodes it has.
+    pub episodes: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// One episode of a series.
+pub struct Episode {
+    /// The season, from 1.
+    pub season: u16,
+    /// Its number in the season, from 1.
+    pub episode: u16,
+}
+
+/// How much of a season has been watched: shown as `2/10`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeasonProgress {
+    /// The season's number.
+    pub season: u16,
+    /// Episodes watched.
+    pub watched: u16,
+    /// Episodes there are.
+    pub total: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A film (fetched cache) from the IMDb API.
+/// A film or series (fetched cache) from the IMDb API.
 pub struct Film {
     /// Local id.
     pub id: Id,
@@ -924,6 +1026,12 @@ pub struct Film {
     pub poster: Option<Url>,
     /// IMDb rating (0–10).
     pub imdb_rating: Option<Decimal>,
+    /// A film or a series.
+    pub kind: FilmKind,
+    /// The seasons of a series; none for a film.
+    pub seasons: Vec<Season>,
+    /// Where to watch the trailer.
+    pub trailer: Option<Url>,
 }
 
 impl Film {
@@ -976,8 +1084,23 @@ pub struct FilmEntry {
     pub notes: Option<Markdown>,
     /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
+    /// The episodes of a series that were watched, in order (**FE4**).
+    #[serde(default)]
+    pub episodes: Vec<Episode>,
 }
 impl_record!(FilmEntry, "FilmEntry");
+
+/// Every episode of `seasons`, in order.
+fn every_episode(seasons: &[Season]) -> Vec<Episode> {
+    let of = |s: &Season| {
+        let season = s.number;
+        (1..=s.episodes).map(move |episode| Episode { season, episode })
+    };
+    let mut all: Vec<Episode> = seasons.iter().flat_map(of).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
 
 fn rating_ok(r: Option<u8>) -> bool {
     r.is_none_or(|r| (1..=10).contains(&r))
@@ -1000,13 +1123,70 @@ impl FilmEntry {
             "ratings are 1 to 10".into()
         });
         c.extend(check_no_duplicate_refs("TG2", &self.tags));
+        c.require(self.episodes.is_sorted_by(|a, b| a < b), "FE4", || {
+            "watched episodes are in order, each of them once".into()
+        });
+        c.require(
+            self.episodes.iter().all(|e| (1..=999).contains(&e.season) && (1..=9999).contains(&e.episode)),
+            "FE4",
+            || "seasons and episodes are numbered from 1".into(),
+        );
         c.finish()
+    }
+    /// Whether `e` was watched. A series logged as watched without choosing episodes counts as
+    /// watched in full.
+    pub fn has_watched(&self, e: Episode) -> bool {
+        if self.episodes.is_empty() { !self.viewings.is_empty() } else { self.episodes.binary_search(&e).is_ok() }
+    }
+    /// How much of each season was watched, in order.
+    pub fn progress(&self, seasons: &[Season]) -> Vec<SeasonProgress> {
+        let count = |s: &Season| {
+            let season = s.number;
+            (1..=s.episodes).filter(move |n| self.has_watched(Episode { season, episode: *n }))
+        };
+        seasons
+            .iter()
+            .map(|s| SeasonProgress { season: s.number, watched: count(s).count() as u16, total: s.episodes })
+            .collect()
+    }
+    /// How a series stands: from its episodes, and from its viewings while none was chosen.
+    pub fn series_state(&self, seasons: &[Season]) -> SeriesState {
+        if self.episodes.is_empty() {
+            return if self.viewings.is_empty() { SeriesState::ToWatch } else { SeriesState::Watched };
+        }
+        let done = self.progress(seasons);
+        match !done.is_empty() && done.iter().all(|p| p.watched >= p.total) {
+            true => SeriesState::Watched,
+            false => SeriesState::Watching,
+        }
     }
     /// Days from adding to the first viewing (insight).
     pub fn days_to_watch(&self) -> Option<i64> {
         let first = self.viewings.first()?;
         let added = self.added_at.to_zoned(jiff::tz::TimeZone::UTC).date();
         Some(i64::from((first.on - added).get_days()))
+    }
+}
+
+/// How a series stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesState {
+    /// Nothing watched yet.
+    ToWatch,
+    /// Some episodes watched.
+    Watching,
+    /// Every episode there is was watched.
+    Watched,
+}
+
+impl SeriesState {
+    /// The state in plain words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ToWatch => "To watch",
+            Self::Watching => "Watching",
+            Self::Watched => "Watched",
+        }
     }
 }
 
@@ -1037,6 +1217,7 @@ impl FilmEntry {
             my_rating: rating,
             notes: None,
             tags: vec![],
+            episodes: vec![],
         };
         d.set_status();
         d.validate(clock)?;
@@ -1085,6 +1266,43 @@ impl FilmEntry {
         }
         self.edit(clock, |d| {
             d.viewings.pop();
+        })
+    }
+    /// The whole of a series was watched on `on`: a viewing, and every episode there is.
+    pub fn try_log_series_watched(
+        self,
+        clock: &dyn Clock,
+        seasons: &[Season],
+        on: Date,
+        rating: Option<u8>,
+    ) -> DomainResult<Self> {
+        let mut e = self.try_log_watched(clock, on, rating)?;
+        e.episodes = every_episode(seasons);
+        Ok(e)
+    }
+    /// Sets which episodes of season `season` were watched (**FE4**); the other seasons stay.
+    /// `seasons` are the seasons there are: a series logged as watched in full starts from all of
+    /// their episodes. With no episode left, nothing of it was watched.
+    pub fn try_set_season(
+        self,
+        clock: &dyn Clock,
+        seasons: &[Season],
+        season: u16,
+        watched: &[u16],
+    ) -> DomainResult<Self> {
+        let mut episodes: Vec<Episode> = match self.episodes.is_empty() && !self.viewings.is_empty() {
+            true => every_episode(seasons),
+            false => self.episodes.clone(),
+        };
+        episodes.retain(|e| e.season != season);
+        episodes.extend(watched.iter().map(|episode| Episode { season, episode: *episode }));
+        episodes.sort_unstable();
+        episodes.dedup();
+        self.edit(clock, |d| {
+            if episodes.is_empty() {
+                d.viewings.clear();
+            }
+            d.episodes = episodes;
         })
     }
     /// Sets the notes.

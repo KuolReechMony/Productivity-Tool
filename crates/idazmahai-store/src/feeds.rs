@@ -138,14 +138,15 @@ pub async fn upsert_team(conn: &mut SqliteConnection, t: &Team) -> StoreResult<I
         (s.integration_id.id.0, s.external_id.as_str(), s.api_call_id.0, to_micros(s.fetched_at));
     let (name, short, country, kind) =
         (t.name.as_str(), t.short_name.as_ref().map(|x| x.as_str()), t.country.as_str(), t.kind.as_str());
+    let logo = t.logo.as_ref().map(|u| u.as_str());
     let id = sqlx::query_scalar!(
         r#"INSERT INTO soccer_teams (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, name, short_name,
-             country, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             country, kind, logo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (source_integration_id, source_external_id) DO UPDATE SET source_api_call_id = excluded.source_api_call_id,
              source_fetched_at = excluded.source_fetched_at, name = excluded.name, short_name = excluded.short_name,
-             country = excluded.country, kind = excluded.kind
+             country = excluded.country, kind = excluded.kind, logo = coalesce(excluded.logo, logo)
            RETURNING id as "id: uuid::Uuid""#,
-        t.id.0, integ, ext, call, at, name, short, country, kind
+        t.id.0, integ, ext, call, at, name, short, country, kind, logo
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -447,19 +448,62 @@ pub async fn upsert_film(conn: &mut SqliteConnection, f: &Film) -> StoreResult<I
         (f.imdb_id.as_str(), f.title.as_str(), f.year.map(i64::from), f.runtime_mins.map(i64::from));
     let genres = serde_json::to_string(&f.genres).expect("json");
     let (poster, rating) = (f.poster.as_ref().map(|u| u.as_str()), f.imdb_rating.map(|r| r.to_string()));
+    let (kind, seasons, trailer) = (f.kind.as_str(), to_json(&f.seasons), f.trailer.as_ref().map(|u| u.as_str()));
     let id = sqlx::query_scalar!(
         r#"INSERT INTO films (id, source_integration_id, source_external_id, source_api_call_id, source_fetched_at, imdb_id, title, year,
-             runtime_mins, genres, poster, imdb_rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             runtime_mins, genres, poster, imdb_rating, kind, seasons, trailer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (imdb_id) DO UPDATE SET source_integration_id = excluded.source_integration_id,
              source_external_id = excluded.source_external_id, source_api_call_id = excluded.source_api_call_id,
              source_fetched_at = excluded.source_fetched_at, title = excluded.title, year = excluded.year,
-             runtime_mins = excluded.runtime_mins, genres = excluded.genres, poster = excluded.poster, imdb_rating = excluded.imdb_rating
+             runtime_mins = excluded.runtime_mins, genres = excluded.genres, poster = excluded.poster, imdb_rating = excluded.imdb_rating,
+             kind = excluded.kind, seasons = excluded.seasons, trailer = coalesce(excluded.trailer, trailer)
            RETURNING id as "id: uuid::Uuid""#,
-        f.id.0, integ, ext, call, at, imdb, title, year, runtime, genres, poster, rating
+        f.id.0, integ, ext, call, at, imdb, title, year, runtime, genres, poster, rating, kind,
+        seasons, trailer
     )
     .fetch_one(&mut *conn)
     .await?;
     Ok(Id(id))
+}
+
+/// Sets where to watch a film's trailer.
+pub async fn set_film_trailer(conn: &mut SqliteConnection, imdb: &str, trailer: &str) -> StoreResult<()> {
+    sqlx::query!("UPDATE films SET trailer = ? WHERE imdb_id = ?", trailer, imdb).execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// What the films job needs to know about a stored film.
+#[derive(Debug, Clone)]
+pub struct FilmState {
+    /// IMDb id.
+    pub imdb_id: String,
+    /// A film or a series.
+    pub kind: FilmKind,
+    /// Its seasons.
+    pub seasons: Vec<Season>,
+    /// Whether a trailer is known.
+    pub has_trailer: bool,
+    /// When its details were fetched.
+    pub fetched_at: Timestamp,
+}
+
+/// Every stored film, as the films job sees it.
+pub async fn film_states(conn: &mut SqliteConnection) -> StoreResult<Vec<FilmState>> {
+    const T: &str = "films";
+    sqlx::query!("SELECT imdb_id, kind, seasons, trailer, source_fetched_at FROM films")
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| {
+            Ok(FilmState {
+                imdb_id: r.imdb_id,
+                kind: parse(T, FilmKind::parse(&r.kind))?,
+                seasons: from_json(T, &r.seasons)?,
+                has_trailer: r.trailer.is_some(),
+                fetched_at: from_micros(r.source_fetched_at),
+            })
+        })
+        .collect()
 }
 
 // ───────────── curated: tracking lists ─────────────
@@ -647,6 +691,18 @@ impl Repo for FilmEntry {
             my_rating: r.my_rating.and_then(|x| u8::try_from(x).ok()),
             notes: r.notes.map(|n| parse(T, Markdown::parse(n))).transpose()?,
             tags: sel_film_tags(conn, id).await?.into_iter().map(Ref::new).collect(),
+            episodes: sqlx::query!(
+                "SELECT season, episode FROM film_episodes WHERE entry_id = ? ORDER BY season, episode",
+                id.0
+            )
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|x| Episode {
+                season: u16::try_from(x.season).unwrap_or(u16::MAX),
+                episode: u16::try_from(x.episode).unwrap_or(u16::MAX),
+            })
+            .collect(),
         }))
     }
 }
@@ -665,6 +721,13 @@ async fn write_viewings(conn: &mut SqliteConnection, v: &FilmEntry) -> StoreResu
         )
         .execute(&mut *conn)
         .await?;
+    }
+    sqlx::query!("DELETE FROM film_episodes WHERE entry_id = ?", id.0).execute(&mut *conn).await?;
+    for e in &v.episodes {
+        let (season, episode) = (i64::from(e.season), i64::from(e.episode));
+        sqlx::query!("INSERT INTO film_episodes (entry_id, season, episode) VALUES (?, ?, ?)", id.0, season, episode)
+            .execute(&mut *conn)
+            .await?;
     }
     del_film_tags(conn, id).await?;
     ins_film_tags(conn, id, &v.tags.iter().map(|t| t.id).collect::<Vec<_>>()).await

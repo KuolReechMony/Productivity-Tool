@@ -83,6 +83,7 @@ fn score(shell: &Shell, c: &Card) -> Div {
             .min_w_0()
             .flex()
             .flex_col()
+            .children(t.picture.as_ref().map(|p| div().pb_2().child(picture(p, 36.))))
             .child(
                 div().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(t.name.clone()),
             )

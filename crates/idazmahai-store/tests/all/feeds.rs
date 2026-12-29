@@ -79,6 +79,7 @@ async fn soccer(tx: &mut WriteTx<'_>, c: &dyn Clock) -> (Integration, Vec<Id>, V
             short_name: None,
             country: s("X"),
             kind: TeamKind::Club,
+            logo: None,
         };
         teams.push(upsert_team(tx.conn(), &team).await.unwrap());
     }
@@ -257,6 +258,7 @@ async fn rule_f1_2_results_stored_per_session_and_kind() {
         gap_seconds: None,
         laps: Some(78),
         dnf: false,
+        points: Some(Decimal::new(125, 1)),
     };
     let mut r = SessionResults {
         weekend_id: id,
@@ -296,6 +298,9 @@ async fn rule_fe1_one_entry_per_film_and_round_trip() {
         genres: vec![s("Drama")],
         poster: None,
         imdb_rating: Some(Decimal::new(93, 1)),
+        kind: FilmKind::Movie,
+        seasons: vec![],
+        trailer: None,
     };
     upsert_film(tx.conn(), &film).await.unwrap();
     let w = FilmEntry::try_new(c, s("tt0111161")).unwrap();
@@ -303,11 +308,32 @@ async fn rule_fe1_one_entry_per_film_and_round_trip() {
     let seen = w.clone().try_log_watched(c, date(2026, 12, 10), Some(10)).unwrap();
     tx.save_film_entry("log_watched", &w, &seen).await.unwrap();
     assert_eq!(&FilmEntry::get(tx.conn(), w.meta.id).await.unwrap().unwrap(), &seen);
+    // A refresh without a trailer keeps the one that was found.
+    let link = |id: &str| url::Url::parse(&format!("https://www.youtube.com/watch?v={id}")).unwrap();
+    upsert_film(tx.conn(), &Film { trailer: Some(link("a")), ..film.clone() }).await.unwrap();
+    upsert_film(tx.conn(), &film).await.unwrap();
+    let kept: Option<String> = sqlx::query_scalar("SELECT trailer FROM films").fetch_one(tx.conn()).await.unwrap();
+    assert_eq!(kept.as_deref(), Some(link("a").as_str()));
     let dup = FilmEntry::try_new(c, s("tt0111161")).unwrap();
     assert!(tx.create_film_entry(&dup).await.unwrap_err().has_rule("FE1"));
     let e =
         StoreError::from(sqlx::query("UPDATE film_entries SET my_rating = 11").execute(tx.conn()).await.unwrap_err());
     assert!(e.has_rule("FE3"), "{e}");
+}
+
+#[tokio::test]
+async fn rule_fe4_episodes_round_trip() {
+    let t = store().await;
+    let mut tx = t.store.write().await.unwrap();
+    let c = t.store.clock();
+    let w = FilmEntry::try_new(c, s("tt0903747")).unwrap();
+    tx.create_film_entry(&w).await.unwrap();
+    let seasons = [Season { number: 1, episodes: 7 }, Season { number: 2, episodes: 13 }];
+    let some = w.clone().try_set_season(c, &seasons, 2, &[3, 1]).unwrap();
+    tx.save_film_entry("set_episodes", &w, &some).await.unwrap();
+    assert_eq!(FilmEntry::get(tx.conn(), w.meta.id).await.unwrap().unwrap(), some);
+    let e = StoreError::from(sqlx::query("UPDATE film_episodes SET season = 0").execute(tx.conn()).await.unwrap_err());
+    assert!(e.has_rule("FE4"), "{e}");
 }
 
 async fn weather_loc(

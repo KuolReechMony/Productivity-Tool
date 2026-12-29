@@ -2,6 +2,7 @@
 //! plus the cross-module trash list.
 
 use idazmahai_core::Id;
+use idazmahai_core::feeds::TeamKind;
 use idazmahai_core::time::{DateTime, fmt_datetime};
 use sqlx::SqliteConnection;
 
@@ -249,13 +250,34 @@ pub async fn matches_with_details(conn: &mut SqliteConnection) -> StoreResult<Ve
 }
 
 /// Soccer teams: local id, name and short name.
-pub async fn team_short_names(conn: &mut SqliteConnection) -> StoreResult<Vec<(Id, String, Option<String>)>> {
-    Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name, short_name FROM soccer_teams"#)
+pub async fn team_labels(conn: &mut SqliteConnection) -> StoreResult<Vec<TeamLabel>> {
+    Ok(sqlx::query!(r#"SELECT id as "id: uuid::Uuid", name, short_name, kind, logo FROM soccer_teams"#)
         .fetch_all(&mut *conn)
         .await?
         .into_iter()
-        .map(|r| (Id(r.id), r.name, r.short_name))
+        .map(|r| TeamLabel {
+            id: Id(r.id),
+            name: r.name,
+            short: r.short_name,
+            national: r.kind == TeamKind::National.as_str(),
+            logo: r.logo,
+        })
         .collect())
+}
+
+/// What a stored soccer team is shown by.
+#[derive(Debug, Clone)]
+pub struct TeamLabel {
+    /// Local id.
+    pub id: Id,
+    /// Its name.
+    pub name: String,
+    /// Its short name, when the provider has one.
+    pub short: Option<String>,
+    /// Whether it is a national team.
+    pub national: bool,
+    /// Where its badge is.
+    pub logo: Option<String>,
 }
 
 /// Soccer team names by id.

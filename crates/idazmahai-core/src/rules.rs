@@ -899,6 +899,12 @@ pub const RULES: &[Rule] = &[
     },
     Rule { id: "FE3", area: "Films", check: Check::Always, text: "ratings are `1..=10`" },
     Rule {
+        id: "FE4",
+        area: "Films",
+        check: Check::Always,
+        text: "a series entry's watched episodes are sorted and unique, with season `1..=999` and episode `1..=9999`",
+    },
+    Rule {
         id: "W1",
         area: "Weather",
         check: Check::Behaviour,

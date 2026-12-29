@@ -70,6 +70,17 @@ pub struct Cell {
     pub key: Key,
     /// How much of a whole it is (`0.0..=1.0`), drawn as a thin bar under the text.
     pub share: Option<f32>,
+    /// A small picture before the text (a club's badge).
+    pub picture: Option<Picture>,
+}
+
+/// A picture that is ready to draw: none of these needs the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    /// A nation's flag, by its code (`es`, `gb-eng`): one of the built-in ones.
+    Flag(&'static str),
+    /// A fetched picture, kept on disk.
+    File(std::sync::Arc<std::path::Path>),
 }
 
 impl Cell {
@@ -81,11 +92,12 @@ impl Cell {
             text: s,
             tone: Tone::Fg,
             share: None,
+            picture: None,
         }
     }
     /// Cell with an explicit sort key.
     pub fn keyed(s: impl Into<String>, key: Key) -> Self {
-        Self { text: s.into(), tone: Tone::Fg, key, share: None }
+        Self { text: s.into(), tone: Tone::Fg, key, share: None, picture: None }
     }
     /// Sets the colour.
     pub fn tone(mut self, t: Tone) -> Self {
@@ -95,6 +107,11 @@ impl Cell {
     /// With a thin bar under the text, `share` of the way full (kept within `0.0..=1.0`).
     pub fn share(mut self, share: f32) -> Self {
         self.share = Some(share.clamp(0., 1.));
+        self
+    }
+    /// With a small picture before the text.
+    pub fn picture(mut self, p: Option<Picture>) -> Self {
+        self.picture = p;
         self
     }
     /// Dimmed.

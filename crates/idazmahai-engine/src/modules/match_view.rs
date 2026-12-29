@@ -7,13 +7,15 @@ use std::collections::HashMap;
 
 use idazmahai_core::Id;
 use idazmahai_core::feeds::{
-    EventKind, Match, MatchDetails, MatchEvent, MatchStatus, Side, TeamLineup, TrackingListKind, team_code,
+    EventKind, Match, MatchDetails, MatchEvent, MatchStatus, Side, TeamLineup, TrackingListKind, nation_flag, team_code,
 };
 use idazmahai_core::time::{Clock, Timestamp};
 use idazmahai_store::StoreResult;
+use idazmahai_store::queries::TeamLabel;
 
 use super::common::*;
 use crate::data::Db;
+use crate::feeds::images;
 use crate::form::split_camel;
 use crate::screen::*;
 
@@ -24,21 +26,25 @@ pub struct TeamName {
     pub name: String,
     /// Three-letter code.
     pub code: String,
+    /// The flag of a nation, or the club's badge once it is fetched.
+    pub picture: Option<Picture>,
 }
 
 impl TeamName {
     /// Stands in for a team that isn't stored.
     fn unknown() -> Self {
-        Self { name: "?".into(), code: "???".into() }
+        Self { name: "?".into(), code: "???".into(), picture: None }
     }
 }
 
-/// Names and codes of the stored teams, by local id.
-pub fn team_names(rows: Vec<(Id, String, Option<String>)>) -> HashMap<Id, TeamName> {
+/// Names, codes and pictures of the stored teams, by local id.
+pub fn team_names(db: &Db, rows: Vec<TeamLabel>) -> HashMap<Id, TeamName> {
     rows.into_iter()
-        .map(|(id, name, short)| {
-            let code = team_code(&name, short.as_deref());
-            (id, TeamName { name, code })
+        .map(|t| {
+            let flag = t.national.then(|| nation_flag(&t.name)).flatten().map(Picture::Flag);
+            let badge = || t.logo.as_deref().and_then(|u| images::find(db, u)).map(Picture::File);
+            let picture = flag.or_else(badge);
+            (t.id, TeamName { code: team_code(&t.name, t.short.as_deref()), name: t.name, picture })
         })
         .collect()
 }
@@ -202,7 +208,7 @@ pub fn match_card(db: &Db, id: Id) -> StoreResult<Option<MatchCard>> {
     use idazmahai_store::{feeds, queries};
     db.read(async |c| {
         let Some(game) = feeds::get_match(c, id).await? else { return Ok(None) };
-        let teams = team_names(queries::team_short_names(c).await?);
+        let teams = team_names(db, queries::team_labels(c).await?);
         let name = |id: &Id| teams.get(id).cloned().unwrap_or_else(TeamName::unknown);
         let competition = queries::competition_names(c).await?.into_iter().find(|(i, _)| *i == game.competition_id);
         Ok(Some(MatchCard {
@@ -323,9 +329,9 @@ pub fn match_item(
         ),
         cells: vec![
             Cell::keyed(kickoff(c, m.kickoff), Key::Num(m.kickoff.as_second() as f64)).tone(tone),
-            Cell::text(h.name.clone()),
+            Cell::text(h.name.clone()).picture(h.picture.clone()),
             Cell::text(score).tone(if live { Tone::Ok } else { Tone::Fg }),
-            Cell::text(a.name.clone()),
+            Cell::text(a.name.clone()).picture(a.picture.clone()),
             Cell::text(state).tone(state_tone),
             Cell::text(comp).dim(),
             Cell::text(list).dim(),

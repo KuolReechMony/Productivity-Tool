@@ -6,7 +6,7 @@ use idazmahai_core::Id;
 use idazmahai_core::feeds::{F1SessionKind, F1Weekend, F1WeekendStatus, ResultKind, ResultRow, SessionResults};
 use idazmahai_engine::data::Db;
 use idazmahai_engine::form::split_camel;
-use idazmahai_engine::modules::feeds::{f1_points, lap, place, race_results, weekend_card};
+use idazmahai_engine::modules::feeds::{lap, place, points, race_results, weekend_card};
 use idazmahai_engine::screen::Tone;
 
 use super::{aside, entry, head, sheet};
@@ -132,8 +132,8 @@ fn table(title: String, r: &SessionResults) -> AnyElement {
         .child(heading(title).pb_2())
         .child(entry().text_color(dim()).children(top.into_iter().take(shown)))
         .children(r.rows.iter().map(|x| {
-            let points = x.position.filter(|_| !x.dnf).map_or(0, |p| f1_points(r.session, p));
-            let points = if points == 0 { String::new() } else { points.to_string() };
+            let points = points(r.session, x);
+            let points = if points.is_zero() { String::new() } else { points.to_string() };
             let pos = x.position.map_or("–".into(), |p| p.to_string());
             let [pos, driver, team, gap, points] =
                 row(pos, x.driver.clone(), x.team.clone().unwrap_or_default(), time(x, raced), points);

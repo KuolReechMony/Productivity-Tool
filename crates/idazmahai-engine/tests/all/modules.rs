@@ -471,7 +471,7 @@ fn films_are_one_list_with_a_status() {
     assert!(!t.ws.save(), "a title alone isn't a film");
     t.set(0, "https://www.imdb.com/title/tt0111161/?ref_=x");
     t.save();
-    assert_eq!((t.cell(0, 0), t.cell(0, 1), t.cell(0, 5)), ("tt0111161", "To watch", "—"));
+    assert_eq!((t.cell(0, 0), t.cell(0, 1), t.cell(0, 6)), ("tt0111161", "To watch", "—"));
     t.new_form(&[(0, "tt0111161")]);
     let p: Vec<String> = t.ws.form.as_ref().unwrap().field_problems(0).map(String::from).collect();
     assert_eq!(p, ["this film is already in your list"]);
@@ -486,9 +486,9 @@ fn films_are_one_list_with_a_status() {
     t.save();
     let row = |t: &common::T, title: &str| {
         let r = t.ws.rows.iter().find(|r| r.title == title).unwrap();
-        r.cells.iter().take(6).map(|c| c.text.clone()).collect::<Vec<_>>()
+        r.cells.iter().take(7).map(|c| c.text.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(row(&t, "tt0068646"), ["tt0068646", "Watched", "—", "—", "10/10", "2026-12-01"]);
+    assert_eq!(row(&t, "tt0068646"), ["tt0068646", "Watched", "—", "—", "", "10/10", "2026-12-01"]);
     assert_eq!(t.titles(), ["tt0111161", "tt0068646"], "what is still to watch comes first");
     assert_eq!(t.ws.statuses(), ["To watch", "Watched"]);
     let offers = |t: &common::T, a: Action| t.ws.actions().iter().find(|x| x.0 == a).map(|x| x.1);
@@ -499,11 +499,11 @@ fn films_are_one_list_with_a_status() {
     t.answer("9");
     t.ok();
     t.select("tt0111161");
-    assert_eq!(row(&t, "tt0111161"), ["tt0111161", "Watched", "—", "—", "9/10", "2026-12-14"]);
+    assert_eq!(row(&t, "tt0111161"), ["tt0111161", "Watched", "—", "—", "", "9/10", "2026-12-14"]);
     assert_eq!(offers(&t, Action::LogWatched), Some("watched again"));
     t.done(Action::RemoveLastViewing);
     assert_eq!(row(&t, "tt0111161")[1], "To watch");
-    assert_eq!(row(&t, "tt0111161")[4], "—", "a rating counts only while it is watched");
+    assert_eq!(row(&t, "tt0111161")[5], "—", "a rating counts only while it is watched");
     t.act(Action::Edit);
     t.set(1, "Bring popcorn");
     t.save();
@@ -544,7 +544,7 @@ fn films_saved_by_the_terminal_app_show_up_unchanged() {
     assert_eq!(before.len(), 4);
     t.go(Module::Feeds, "Films");
     assert_eq!(t.titles(), ["tt0111161", "tt0068646"]);
-    assert_eq!((t.cell(0, 1), t.cell(1, 1), t.cell(1, 5)), ("To watch", "Watched", "2026-03-04"));
+    assert_eq!((t.cell(0, 1), t.cell(1, 1), t.cell(1, 6)), ("To watch", "Watched", "2026-03-04"));
     assert!(format!("{:?}", t.ws.rows[1].details).contains(r#""2025-01-02", "7 / 10""#), "every viewing is there");
     t.ws.set_show_archived(true);
     assert_eq!(t.ws.rows.len(), 3);
