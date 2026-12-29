@@ -4,8 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use idazmahai_core::feeds::{
-    DefaultTeam, ExternalTeamRef, F1Weekend, Match, MatchDetails, MatchView, ResultKind, SessionResults, Team,
-    TeamKind, TrackingList, TrackingListKind, default_teams, detect_spells, fold_name, results_due, tracked_by,
+    DefaultTeam, ExternalTeamRef, F1SessionKind, F1Weekend, FilmKind, Match, MatchDetails, MatchView, ResultKind,
+    SessionResults, Team, TeamKind, TrackingList, TrackingListKind, default_teams, detect_spells, fold_name,
+    results_due, tracked_by,
 };
 use idazmahai_core::integrations::{AuthScheme, FetchJob, Integration, JobTrigger, SourceRef};
 use idazmahai_core::primitives::Location;
@@ -14,15 +15,19 @@ use idazmahai_core::time::{SignedDuration, SpanVal, Time, Timestamp, from_micros
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{Id, Ref};
 use idazmahai_store::feeds::{
-    feed_state, get_f1_weekend, match_details, put_match_details, put_session_results, session_results, set_feed_state,
-    tracking_lists, upsert_competition, upsert_f1_weekend, upsert_film, upsert_match, upsert_team,
+    FilmState, feed_state, film_states, get_f1_weekend, match_details, put_match_details, put_session_results,
+    session_results, set_feed_state, set_film_trailer, tracking_lists, upsert_competition, upsert_f1_weekend,
+    upsert_film, upsert_match, upsert_team,
 };
 use idazmahai_store::queries::live;
 
 use super::bbs;
 use super::call::{Net, Source, get_json, integration};
+use super::images;
+use super::jolpica;
 use super::omdb;
 use super::openmeteo;
+use super::tmdb;
 use crate::data::Db;
 
 fn nes(s: &str) -> NonEmptyString {
@@ -47,7 +52,11 @@ pub fn job_specs() -> Vec<(&'static str, Source, JobTrigger)> {
         ("f1.results", Source::F1, every(0, 1)),
         ("weather.hourly", Source::Weather, every(1, 0)),
         ("weather.nowcast", Source::Weather, every(0, 15)),
+        // Calls only for a race or sprint whose results have no points yet.
+        ("f1.points", Source::F1Points, every(1, 0)),
         ("films.details", Source::Films, every(6, 0)),
+        // After the details: a trailer is kept with them.
+        ("films.trailers", Source::Trailers, every(6, 0)),
     ]
 }
 
@@ -152,6 +161,8 @@ fn run_job(db: &Db, net: &Net, job: &FetchJob) -> (Outcome, bool) {
         "f1.results" => f1_results(db, net, name),
         "weather.hourly" | "weather.nowcast" => weather(db, net, name),
         "films.details" => film_details(db, net, name),
+        "films.trailers" => film_trailers(db, net, name),
+        "f1.points" => f1_points(db, net, name),
         other => Err(format!("unknown job {other}")),
     };
     let (ok, text) = match &out {
@@ -187,6 +198,7 @@ pub fn run_due(db: &Db, net: &Net) -> Vec<(String, Outcome)> {
             out.push((j.name.as_str().to_string(), outcome));
         }
     }
+    images::fetch_missing(db, net.http.as_ref());
     out
 }
 
@@ -220,6 +232,7 @@ pub fn run_all(db: &Db, net: &Net, only: Option<Source>) -> Vec<(String, Outcome
         }
         out.push((j.name.as_str().to_string(), run(db, net, j)));
     }
+    images::fetch_missing(db, net.http.as_ref());
     out
 }
 
@@ -267,7 +280,8 @@ pub fn store_matches(
     let (mut stored, mut failed) = (0u32, 0u32);
     db.write(async |tx| {
         for (r, kind, tracked) in &keep {
-            let team = |(id, name): &(String, String)| Team {
+            let team = |(id, name): &(String, String), logo: &Option<String>| Team {
+                logo: logo.as_deref().and_then(|u| url::Url::parse(u).ok()).filter(|u| u.scheme() == "https"),
                 id: Id(uuid::Uuid::now_v7()),
                 source: src(id),
                 name: nes(name),
@@ -275,8 +289,8 @@ pub fn store_matches(
                 country: nes("?"),
                 kind: if national.contains(id.as_str()) { TeamKind::National } else { TeamKind::Club },
             };
-            let home = upsert_team(tx.conn(), &team(&r.home)).await?;
-            let away = upsert_team(tx.conn(), &team(&r.away)).await?;
+            let home = upsert_team(tx.conn(), &team(&r.home, &r.logos[0])).await?;
+            let away = upsert_team(tx.conn(), &team(&r.away, &r.logos[1])).await?;
             let comp = idazmahai_core::feeds::Competition {
                 id: Id(uuid::Uuid::now_v7()),
                 source: src(&r.league.0),
@@ -865,51 +879,82 @@ fn weather(db: &Db, net: &Net, job: &str) -> Outcome {
 
 // ───────────────────────────── films ─────────────────────────────
 
-/// Searches films by title.
+/// Searches films and series by title.
 pub fn search_films(db: &Db, net: &Net, query: &str) -> Result<Vec<omdb::Hit>, String> {
-    let f = get_json(
-        db,
-        net,
-        Source::Films,
-        "films.search",
-        "/",
-        "/",
-        &[("s", query.to_string()), ("type", "movie".into())],
-    )?;
+    let f = get_json(db, net, Source::Films, "films.search", "/", "/", &[("s", query.to_string())])?;
     if let Some(e) = omdb::error(&f.json) {
         return if e.to_lowercase().contains("not found") { Ok(vec![]) } else { Err(format!("OMDb: {e}")) };
     }
     Ok(omdb::search(&f.json))
 }
 
-/// Fetches and stores one film's details.
+/// Fetches and stores the details of a film or series, with the seasons of a series. Only the
+/// last season known can still grow, so earlier ones aren't asked for again.
 pub fn fetch_film(db: &Db, net: &Net, job: &str, imdb: &str) -> Result<(), String> {
-    let f = get_json(db, net, Source::Films, job, "/", "/", &[("i", imdb.to_string())])?;
-    if let Some(e) = omdb::error(&f.json) {
-        return Err(format!("OMDb: {e}"));
-    }
-    let film =
+    let ask = |query: &[(&str, String)]| {
+        let f = get_json(db, net, Source::Films, job, "/", "/", query)?;
+        match omdb::error(&f.json) {
+            Some(e) => Err(format!("OMDb: {e}")),
+            None => Ok(f),
+        }
+    };
+    let f = ask(&[("i", imdb.to_string())])?;
+    let mut film =
         omdb::film(&f.json, f.integration.meta.id, f.call_id, db.clock().now()).ok_or("OMDb: unexpected reply")?;
+    if film.kind == FilmKind::Series {
+        let known = films(db)?.into_iter().find(|s| s.imdb_id == imdb).map(|s| s.seasons).unwrap_or_default();
+        let last = known.iter().map(|s| s.number).max().unwrap_or(0);
+        for n in 1..=omdb::season_count(&f.json) {
+            let old = known.iter().find(|s| s.number == n).copied();
+            let season = match old {
+                Some(s) if n < last => Some(s),
+                // A season that can't be read now is asked for again with the next refresh.
+                _ => ask(&[("i", imdb.to_string()), ("Season", n.to_string())])
+                    .ok()
+                    .and_then(|f| omdb::season(&f.json, n))
+                    .or(old),
+            };
+            film.seasons.extend(season);
+        }
+    }
     db.write(async |tx| upsert_film(tx.conn(), &film).await.map(|_| ())).map_err(err)
 }
 
+fn films(db: &Db) -> Result<Vec<FilmState>, String> {
+    db.read(async |c| film_states(c).await).map_err(err)
+}
+
+/// The IMDb ids of the films in the list.
+fn listed_films(db: &Db) -> Result<Vec<String>, String> {
+    let entries = db.read(async |c| live::<idazmahai_core::feeds::FilmEntry>(c, true).await).map_err(err)?;
+    Ok(entries.iter().map(|e| e.imdb_id.as_str().to_string()).collect())
+}
+
+/// Details of the films that have none yet, then of the oldest ones: a series is looked at again
+/// every week, as it may have new episodes, and a film every three months.
 fn film_details(db: &Db, net: &Net, job: &str) -> Outcome {
-    let have: HashSet<String> = db
-        .read(async |c| idazmahai_store::queries::film_titles(c).await)
-        .map_err(err)?
-        .into_iter()
-        .map(|t| t.0)
-        .collect();
-    let entries: Vec<idazmahai_core::feeds::FilmEntry> =
-        db.read(async |c| live::<idazmahai_core::feeds::FilmEntry>(c, true).await).map_err(err)?;
-    let missing: Vec<String> =
-        entries.iter().map(|e| e.imdb_id.as_str().to_string()).filter(|i| !have.contains(i)).take(20).collect();
-    if missing.is_empty() {
+    let have: HashMap<String, FilmState> = films(db)?.into_iter().map(|f| (f.imdb_id.clone(), f)).collect();
+    let now = db.clock().now();
+    let old = |f: &FilmState| {
+        let days = if f.kind == FilmKind::Series { 7 } else { 90 };
+        f.fetched_at + SignedDuration::from_hours(24 * days) <= now
+    };
+    let (mut missing, mut stale) = (vec![], vec![]);
+    for i in listed_films(db)? {
+        match have.get(&i) {
+            None => missing.push(i),
+            Some(f) if old(f) => stale.push((f.fetched_at, i)),
+            Some(_) => {}
+        }
+    }
+    stale.sort();
+    let todo: Vec<String> = missing.into_iter().chain(stale.into_iter().map(|(_, i)| i)).take(20).collect();
+    if todo.is_empty() {
         return Ok("all films have details".into());
     }
     let mut errors: HashMap<String, usize> = HashMap::new();
     let mut ok = 0;
-    for i in &missing {
+    for i in &todo {
         match fetch_film(db, net, job, i) {
             Ok(()) => ok += 1,
             Err(e) => *errors.entry(e).or_default() += 1,
@@ -919,6 +964,102 @@ fn film_details(db: &Db, net: &Net, job: &str) -> Outcome {
         return Err(errors.into_keys().next().unwrap_or_default());
     }
     Ok(format!("details for {ok} {}", if ok == 1 { "film" } else { "films" }))
+}
+
+/// Trailers of the films that have none. One that TMDB doesn't have is asked for again after a
+/// month.
+fn film_trailers(db: &Db, net: &Net, job: &str) -> Outcome {
+    let listed: HashSet<String> = listed_films(db)?.into_iter().collect();
+    let now = db.clock().now();
+    let waits = |id: &str| {
+        state_time(db, &format!("trailer:{id}")).is_some_and(|t| t + SignedDuration::from_hours(24 * 30) > now)
+    };
+    let todo: Vec<FilmState> = films(db)?
+        .into_iter()
+        .filter(|f| !f.has_trailer && listed.contains(&f.imdb_id) && !waits(&f.imdb_id))
+        .take(20)
+        .collect();
+    if todo.is_empty() {
+        return Ok("no film waiting for a trailer".into());
+    }
+    let mut n = 0;
+    for f in &todo {
+        let imdb = f.imdb_id.as_str();
+        let q = [("external_source", "imdb_id".to_string())];
+        let path = format!("/3/find/{}", super::call::enc(imdb));
+        let found = tmdb::found(&get_json(db, net, Source::Trailers, job, "/3/find/{id}", &path, &q)?.json);
+        let link = match found {
+            Some((kind, id)) => {
+                let path = tmdb::videos_path(kind, &id);
+                tmdb::trailer(&get_json(db, net, Source::Trailers, job, "/3/{kind}/{id}/videos", &path, &[])?.json)
+            }
+            None => None,
+        };
+        match link {
+            Some(url) => {
+                db.write(async |tx| set_film_trailer(tx.conn(), imdb, url.as_str()).await).map_err(err)?;
+                n += 1;
+            }
+            None => set_state(db, &format!("trailer:{imdb}"), &now.as_microsecond().to_string())?,
+        }
+    }
+    Ok(format!("{n} trailers"))
+}
+
+/// The points of races and sprints that have results without them. Tried again every 3 hours for
+/// two weeks after the race, at most 4 weekends a run.
+fn f1_points(db: &Db, net: &Net, job: &str) -> Outcome {
+    let now = db.clock().now();
+    let mut ws = db
+        .read(async |c| {
+            let mut ws = vec![];
+            for id in idazmahai_store::queries::f1_weekend_ids(c).await? {
+                if let Some(w) = get_f1_weekend(c, id).await? {
+                    let r = session_results(c, id).await?;
+                    ws.push((w, r));
+                }
+            }
+            Ok(ws)
+        })
+        .map_err(err)?;
+    ws.sort_by_key(|(w, _)| std::cmp::Reverse(w.sessions.last().map(|s| s.start)));
+    let without = |r: &SessionResults| {
+        let counts = match r.session {
+            F1SessionKind::Race => r.kind == ResultKind::Classification,
+            s => s == F1SessionKind::Sprint,
+        };
+        counts && !r.rows.is_empty() && r.rows.iter().all(|x| x.points.is_none())
+    };
+    let (mut n, mut looked) = (0, 0);
+    for (w, results) in ws {
+        let Some(race) = w.sessions.last() else { continue };
+        let todo: Vec<SessionResults> = results.into_iter().filter(without).collect();
+        let key = format!("points:{}", w.source.external_id.as_str());
+        let again = match state_time(db, &key) {
+            None => true,
+            Some(t) => {
+                t + SignedDuration::from_hours(3) <= now && race.start + SignedDuration::from_hours(24 * 14) > now
+            }
+        };
+        if todo.is_empty() || !again {
+            continue;
+        }
+        if looked == 4 {
+            break;
+        }
+        looked += 1;
+        set_state(db, &key, &now.as_microsecond().to_string())?;
+        let day = race.start.to_zoned(jiff::tz::TimeZone::UTC).date();
+        for mut r in todo {
+            let Some(path) = jolpica::path(w.season, w.round, r.session) else { continue };
+            let f = get_json(db, net, Source::F1Points, job, "/ergast/f1/{season}/{round}", &path, &[])?;
+            let Some(points) = jolpica::points(&f.json, day).filter(|p| !p.is_empty()) else { continue };
+            jolpica::fill(&mut r.rows, &points);
+            db.write(async |tx| put_session_results(tx.conn(), &r).await).map_err(err)?;
+            n += 1;
+        }
+    }
+    Ok(if looked == 0 { "no race waiting for points".into() } else { format!("points of {n} sessions") })
 }
 
 /// True if the integration of `s` exists, is enabled and (if it needs one) has a key.

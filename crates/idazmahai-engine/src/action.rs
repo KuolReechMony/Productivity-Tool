@@ -163,6 +163,10 @@ pub enum Action {
     CycleMatches,
     /// Log a viewing of a film.
     LogWatched,
+    /// Choose which episodes of a series were watched.
+    PickEpisodes,
+    /// Open a film's trailer in the browser.
+    OpenTrailer,
     /// Remove a film's last viewing.
     RemoveLastViewing,
     /// Switch between °C and °F.

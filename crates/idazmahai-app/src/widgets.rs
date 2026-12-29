@@ -1,14 +1,25 @@
 //! Small pieces every screen is built from.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, px, relative, svg};
-use idazmahai_engine::screen::Tone;
+use gpui_kit::{
+    AnyElement, Div, ElementId, FontWeight, ObjectFit, Rgba, SharedString, Stateful, div, img, px, relative, svg,
+};
+use idazmahai_engine::screen::{Picture, Tone};
 
 use crate::theme::*;
 
 /// An icon from `assets/icons`.
 pub fn icon(name: &str, size: f32, color: Rgba) -> impl IntoElement {
     svg().path(format!("icons/{name}.svg")).size(px(size)).flex_none().text_color(color)
+}
+
+/// A badge or a flag, as large as fits a square of `size`.
+pub fn picture(p: &Picture, size: f32) -> impl IntoElement + use<> {
+    let i = match p {
+        Picture::Flag(code) => img(format!("flags/{code}.svg")),
+        Picture::File(f) => img(f.clone()),
+    };
+    i.size(px(size)).flex_none().object_fit(ObjectFit::Contain)
 }
 
 /// A key, as in the hints.

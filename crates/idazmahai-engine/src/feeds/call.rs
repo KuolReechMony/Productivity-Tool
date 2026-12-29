@@ -29,11 +29,16 @@ pub enum Source {
     Weather,
     /// OMDb (the core's `ImdbUnofficial`).
     Films,
+    /// TMDB, for trailers.
+    Trailers,
+    /// Jolpica, for the points of F1 races (no key).
+    F1Points,
 }
 
 impl Source {
     /// Every source, in the order they are set up.
-    pub const ALL: [Source; 4] = [Source::Soccer, Source::F1, Source::Weather, Source::Films];
+    pub const ALL: [Source; 6] =
+        [Source::Soccer, Source::F1, Source::Weather, Source::Films, Source::Trailers, Source::F1Points];
 
     /// The provider behind it.
     pub fn provider(self) -> Provider {
@@ -41,6 +46,7 @@ impl Source {
             Source::Soccer | Source::F1 => Provider::BigBallsData,
             Source::Weather => Provider::OpenMeteo,
             Source::Films => Provider::ImdbUnofficial,
+            Source::Trailers | Source::F1Points => Provider::Custom,
         }
     }
 
@@ -51,6 +57,8 @@ impl Source {
             Source::F1 => "BigBallsData F1",
             Source::Weather => "Open-Meteo",
             Source::Films => "OMDb",
+            Source::Trailers => "TMDB",
+            Source::F1Points => "Jolpica F1",
         }
     }
 
@@ -60,6 +68,8 @@ impl Source {
             Source::Soccer | Source::F1 => "https://api.bigballsdata.com",
             Source::Weather => "https://api.open-meteo.com",
             Source::Films => "https://www.omdbapi.com",
+            Source::Trailers => "https://api.themoviedb.org",
+            Source::F1Points => "https://api.jolpi.ca",
         }
     }
 
@@ -68,8 +78,9 @@ impl Source {
         let nes = |s: &str| NonEmptyString::parse(s).expect("literal");
         match self {
             Source::Soccer | Source::F1 => AuthScheme::ApiKeyHeader { header: nes("x-api-key") },
-            Source::Weather => AuthScheme::None,
+            Source::Weather | Source::F1Points => AuthScheme::None,
             Source::Films => AuthScheme::ApiKeyQuery { param: nes("apikey") },
+            Source::Trailers => AuthScheme::ApiKeyQuery { param: nes("api_key") },
         }
     }
 
@@ -80,6 +91,8 @@ impl Source {
             Source::F1 => "F1",
             Source::Weather => "weather",
             Source::Films => "film details and search",
+            Source::Trailers => "film trailers",
+            Source::F1Points => "F1 points",
         }
     }
 
@@ -88,7 +101,8 @@ impl Source {
         match self {
             Source::Soccer => "a BigBallsData key for football (sport: soccer), starts with bbs_",
             Source::F1 => "a BigBallsData key for Formula 1 (sport: F1), starts with bbs_",
-            Source::Weather => "no key needed",
+            Source::Weather | Source::F1Points => "no key needed",
+            Source::Trailers => "get a free API key at themoviedb.org, in your account's settings under API",
             Source::Films => "get a free key at omdbapi.com/apikey.aspx",
         }
     }
@@ -103,6 +117,8 @@ impl Source {
                 vec![("latitude", "52.52".into()), ("longitude", "13.41".into()), ("current", "temperature_2m".into())],
             ),
             Source::Films => ("/", vec![("i", "tt0111161".into())]),
+            Source::Trailers => ("/3/configuration", vec![]),
+            Source::F1Points => ("/ergast/f1/current/last/results.json", vec![("limit", "1".into())]),
         }
     }
 

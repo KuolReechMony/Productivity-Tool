@@ -152,6 +152,33 @@ fn a_film_is_searched_picked_and_saved_as_watched(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn episodes_are_picked_in_a_box(cx: &mut TestAppContext) {
+    let ui = Ui::feeds(cx);
+    ui.with(cx, |s| {
+        go(&mut s.ws, Module::Feeds, "Films");
+        s.ws.run(Action::New);
+        s.ws.type_into(at::FILM, "tt0903747");
+        assert!(s.ws.save(), "{:?}", s.ws.toast);
+        s.ws.sync_now(None);
+    });
+    let progress = |cx: &mut TestAppContext| ui.read(cx, |s| s.ws.rows[0].cells[4].text.clone());
+    assert_eq!(progress(cx), "0/7, 0/13");
+    ui.press("s space right space", cx);
+    assert_eq!(progress(cx), "2/7, 0/13");
+    ui.press("left space", cx);
+    assert_eq!(progress(cx), "1/7, 0/13", "the first is taken back");
+    ui.press("down a", cx);
+    assert_eq!(progress(cx), "1/7, 13/13", "the keys belong to the box");
+    ui.press("up 5 enter escape", cx);
+    ui.press("s", cx);
+    ui.press("G enter escape", cx);
+    assert_eq!(progress(cx), "7/7, 13/13", "everything up to the last");
+    assert_eq!(ui.read(cx, |s| s.ws.rows[0].status.clone()), "Watched");
+    ui.press("right", cx);
+    assert_eq!(ui.view(cx), "Weather", "closed, so the tabs have the arrows again");
+}
+
+#[gpui_kit::test]
 fn an_unwatched_film_has_no_date_or_rating(cx: &mut TestAppContext) {
     let ui = Ui::feeds(cx);
     ui.with(cx, |s| go(&mut s.ws, Module::Feeds, "Films"));

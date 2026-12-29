@@ -56,3 +56,26 @@ async fn rule_gr1_gr3_db_backstops() {
         assert!(e.has_rule(rule), "{values}: {e}");
     }
 }
+
+/// Migration 20 was in the app a little earlier than 19.
+#[tokio::test]
+async fn a_database_that_skipped_the_migration_gets_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let clock: std::sync::Arc<dyn idazmahai_core::Clock> =
+        std::sync::Arc::new(idazmahai_core::time::FakeClock::at("2026-12-11T14:00:00", "UTC"));
+    let st = Store::open(&path, clock.clone()).await.unwrap();
+    for sql in [
+        "DROP TABLE grocery_tags",
+        "DROP TABLE grocery_purchases",
+        "DROP TABLE groceries",
+        "DELETE FROM _sqlx_migrations WHERE version = 19",
+    ] {
+        sqlx::query(sql).execute(st.raw_writer()).await.unwrap();
+    }
+    st.raw_writer().close().await;
+    drop(st);
+    let st = Store::open(&path, clock).await.unwrap();
+    let mut tx = st.write().await.unwrap();
+    tx.create_grocery(&bread(&st, "Bread")).await.unwrap();
+}

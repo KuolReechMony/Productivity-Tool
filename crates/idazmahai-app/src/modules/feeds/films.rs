@@ -2,13 +2,14 @@
 
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, div, px};
+use gpui_kit::{AnyElement, Context, FontWeight, ObjectFit, div, img, px};
 use idazmahai_core::Id;
 use idazmahai_core::feeds::{FilmEntry, FilmEntryStatus};
 use idazmahai_engine::data::Db;
 use idazmahai_engine::modules::feeds::{FilmFacts, film_card};
 use idazmahai_engine::screen::Item;
 
+use super::episodes::Picker;
 use super::{aside, entry, pair, sheet};
 use crate::details::block;
 use crate::shell::Shell;
@@ -21,9 +22,17 @@ pub fn load(db: &Db, id: Id) -> Option<Card> {
     film_card(db, id).ok()?
 }
 
-pub fn panel(shell: &mut Shell, item: &Item, (e, facts): &Card, cx: &mut Context<Shell>) -> AnyElement {
+pub fn panel(
+    shell: &mut Shell,
+    item: &Item,
+    (e, facts): &Card,
+    picker: &Picker,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let year = facts.as_ref().and_then(|f| f.year).map(|y| y.to_string());
-    let length = facts.as_ref().and_then(|f| f.minutes).map(|m| format!("{m}m"));
+    let length = facts.as_ref().and_then(|f| Some((f.length()?, f.series)));
+    let length = length.map(|(l, series)| if series { format!("{l} an episode") } else { l });
+    let poster = facts.as_ref().and_then(|f| f.poster.clone());
     let genres = facts.as_ref().map(|f| f.genres.join(", ")).unwrap_or_default();
     let line_two = [year.clone(), length].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let title = div()
@@ -43,8 +52,13 @@ pub fn panel(shell: &mut Shell, item: &Item, (e, facts): &Card, cx: &mut Context
                 .border_1()
                 .border_color(line())
                 .bg(raised())
-                .child(icon("movie", 20., accent()))
-                .children(year.map(|y| div().font_family(MONO).text_size(px(12.)).text_color(dim()).child(y))),
+                .overflow_hidden()
+                .map(|d| match poster {
+                    Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+                    None => d
+                        .child(icon("movie", 20., accent()))
+                        .children(year.map(|y| div().font_family(MONO).text_size(px(12.)).text_color(dim()).child(y))),
+                }),
         )
         .child(
             div()
@@ -78,7 +92,11 @@ pub fn panel(shell: &mut Shell, item: &Item, (e, facts): &Card, cx: &mut Context
     values = values
         .child(pair("Added", dates(&e.added_at.to_zoned(tz).date().to_string())))
         .child(pair("IMDb", e.imdb_id.as_str().to_string()));
-    let mut blocks = vec![title.into_any_element(), values.into_any_element()];
+    let mut blocks = vec![title.into_any_element()];
+    if let Some(f) = facts.as_ref().filter(|f| !f.seasons.is_empty()) {
+        blocks.push(picker.seasons(e, f, cx));
+    }
+    blocks.push(values.into_any_element());
     if let Some(n) = &e.notes {
         let notes = TextView::markdown("film-notes", n.as_str().to_string()).selectable(true);
         blocks.push(block("Notes").child(notes).into_any_element());

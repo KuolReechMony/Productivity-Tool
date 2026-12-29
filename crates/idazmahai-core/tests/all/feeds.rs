@@ -340,6 +340,7 @@ fn rule_f1_2_results_schedule() {
         gap_seconds: None,
         laps: None,
         dnf: false,
+        points: None,
     });
     assert!(results_due(&fp1, &[r], e + SignedDuration::from_mins(200)).is_empty());
 }
@@ -376,6 +377,37 @@ fn rule_fe3_ratings_one_to_ten() {
     let w = FilmEntry::try_new(&c, s("tt0111161")).unwrap();
     assert!(w.clone().try_set_rating(&c, Some(11)).unwrap_err().has_rule("FE3"));
     assert!(w.try_log_watched(&c, date(2026, 12, 10), Some(0)).unwrap_err().has_rule("FE3"));
+}
+
+#[test]
+fn rule_fe4_episodes_in_order_and_numbered_from_one() {
+    let c = c();
+    let seasons =
+        [Season { number: 1, episodes: 10 }, Season { number: 2, episodes: 10 }, Season { number: 3, episodes: 8 }];
+    let shown = |e: &FilmEntry| {
+        e.progress(&seasons).iter().map(|p| format!("{}/{}", p.watched, p.total)).collect::<Vec<_>>().join(" ")
+    };
+    let e = FilmEntry::try_new(&c, s("tt0903747")).unwrap();
+    assert_eq!((e.series_state(&seasons), shown(&e).as_str()), (SeriesState::ToWatch, "0/10 0/10 0/8"));
+    let all: Vec<u16> = (1..=10).collect();
+    let e = e.try_set_season(&c, &seasons, 2, &[2, 1, 2]).unwrap().try_set_season(&c, &seasons, 1, &all).unwrap();
+    assert_eq!((e.series_state(&seasons), shown(&e).as_str()), (SeriesState::Watching, "10/10 2/10 0/8"));
+    assert_eq!(e.episodes[10], Episode { season: 2, episode: 1 }, "in order, each once");
+    assert!(e.clone().try_set_season(&c, &seasons, 0, &[1]).unwrap_err().has_rule("FE4"));
+    assert!(e.clone().try_set_season(&c, &seasons, 1, &[0]).unwrap_err().has_rule("FE4"));
+    let mut twice = e.clone();
+    twice.episodes.push(e.episodes[0]);
+    assert!(twice.validate(&c).unwrap_err().has_rule("FE4"));
+    // Logged as watched before its episodes were known: all of it was watched.
+    let whole = FilmEntry::try_new_watched(&c, s("tt0903747"), date(2026, 12, 1), None).unwrap();
+    assert_eq!((whole.series_state(&seasons), shown(&whole).as_str()), (SeriesState::Watched, "10/10 10/10 8/8"));
+    let less = whole.try_set_season(&c, &seasons, 3, &[]).unwrap();
+    assert_eq!((less.series_state(&seasons), shown(&less).as_str()), (SeriesState::Watching, "10/10 10/10 0/8"));
+    let none = less.try_set_season(&c, &seasons, 1, &[]).unwrap().try_set_season(&c, &seasons, 2, &[]).unwrap();
+    assert_eq!((none.series_state(&seasons), none.status), (SeriesState::ToWatch, FilmEntryStatus::Watchlist));
+    // A new season comes out after everything was watched.
+    let seen = none.try_log_series_watched(&c, &seasons[..2], date(2026, 12, 1), None).unwrap();
+    assert_eq!(shown(&seen), "10/10 10/10 0/8");
 }
 
 fn hourly(loc: Id, hour: Timestamp, issued: Timestamp, temp: i64) -> HourlyWeather {

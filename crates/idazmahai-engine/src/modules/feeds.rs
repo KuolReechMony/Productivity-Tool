@@ -9,16 +9,18 @@
 
 use std::cell::Cell as Slot;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
 
 use idazmahai_core::feeds::{
-    F1Session, F1SessionKind, F1Weekend, F1WeekendStatus, FilmEntry, FilmEntryStatus, Match, MatchStatus, ResultKind,
-    SessionResults, TrackingListKind,
+    F1Session, F1SessionKind, F1Weekend, F1WeekendStatus, FilmEntry, FilmEntryStatus, FilmKind, Match, MatchStatus,
+    ResultKind, ResultRow, Season as Episodes, SeriesState, SessionResults, TrackingListKind,
 };
 use idazmahai_core::time::{Clock, Date, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainResult, Id};
 use idazmahai_store::StoreResult;
-use idazmahai_store::queries::{competition_names, f1_weekend_ids, match_ids, matches_with_details, team_short_names};
+use idazmahai_store::queries::{competition_names, f1_weekend_ids, match_ids, matches_with_details, team_labels};
 
 use super::match_view::{TeamName, is_over, match_item, match_state, team_names};
 
@@ -26,6 +28,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::data::Db;
 use crate::feeds::call::Source;
+use crate::feeds::images;
 use crate::form::{Creates, Field, Form, Kind, Opt, Peers, save, split_camel};
 use crate::limits::{At, Limits};
 use crate::save_steps;
@@ -101,9 +104,9 @@ pub(super) fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
                 details.insert(id, d);
             }
         }
-        Ok((ms, team_short_names(conn).await?, competition_names(conn).await?, details))
+        Ok((ms, team_labels(conn).await?, competition_names(conn).await?, details))
     })?;
-    Ok((ms, team_names(teams), comps.into_iter().collect(), details))
+    Ok((ms, team_names(cx.db, teams), comps.into_iter().collect(), details))
 }
 
 /// The Feeds sub-views.
@@ -242,22 +245,83 @@ pub struct FilmFacts {
     pub genres: Vec<String>,
     /// IMDb rating (0–10).
     pub imdb_rating: Option<String>,
+    /// Whether it is a series.
+    pub series: bool,
+    /// The seasons of a series, with how many episodes each has.
+    pub seasons: Vec<Episodes>,
+    /// Where to watch the trailer, once it is known.
+    pub trailer: Option<String>,
+    /// The poster, once it is fetched.
+    pub poster: Option<Arc<Path>>,
+}
+
+impl FilmFacts {
+    /// How long it is, `2h 16m`; for a series, one episode.
+    pub fn length(&self) -> Option<String> {
+        let m = self.minutes?;
+        Some(match (m / 60, m % 60) {
+            (0, m) => format!("{m}m"),
+            (h, 0) => format!("{h}h"),
+            (h, m) => format!("{h}h {m}m"),
+        })
+    }
+    /// How a series stands by its episodes; `None` for a film.
+    pub fn state(&self, e: &FilmEntry) -> Option<SeriesState> {
+        self.series.then(|| e.series_state(&self.seasons))
+    }
+    /// How much of each season was watched: `10/10, 2/10, 0/10`. Empty for a film.
+    pub fn progress(&self, e: &FilmEntry) -> String {
+        e.progress(&self.seasons).iter().map(|p| format!("{}/{}", p.watched, p.total)).collect::<Vec<_>>().join(", ")
+    }
+    /// The trailer, or a search for it while none is known.
+    pub fn trailer_link(&self) -> String {
+        self.trailer.clone().unwrap_or_else(|| {
+            let what = format!("{} {} trailer", self.title, self.year.map(|y| y.to_string()).unwrap_or_default());
+            url::Url::parse_with_params("https://www.youtube.com/results", [("search_query", what)])
+                .map(String::from)
+                .unwrap_or_default()
+        })
+    }
 }
 
 /// The stored facts of every film, by IMDb id.
 fn film_facts(db: &Db) -> StoreResult<HashMap<String, FilmFacts>> {
-    type Row = (String, String, Option<i64>, Option<i64>, String, Option<String>);
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        imdb_id: String,
+        title: String,
+        year: Option<i64>,
+        runtime_mins: Option<i64>,
+        genres: String,
+        imdb_rating: Option<String>,
+        kind: String,
+        seasons: String,
+        trailer: Option<String>,
+        poster: Option<String>,
+    }
     let rows: Vec<Row> = db.read(async |c| {
-        Ok(sqlx::query_as("SELECT imdb_id, title, year, runtime_mins, genres, imdb_rating FROM films")
-            .fetch_all(c)
-            .await?)
+        Ok(sqlx::query_as(
+            "SELECT imdb_id, title, year, runtime_mins, genres, imdb_rating, kind, seasons, trailer, poster FROM films",
+        )
+        .fetch_all(c)
+        .await?)
     })?;
     Ok(rows
         .into_iter()
-        .map(|(id, title, year, minutes, genres, imdb_rating)| {
-            // The table only takes valid JSON; anything but a list of names reads as none.
-            let genres = serde_json::from_str(&genres).unwrap_or_default();
-            (id, FilmFacts { title, year, minutes, genres, imdb_rating })
+        .map(|r| {
+            let facts = FilmFacts {
+                title: r.title,
+                year: r.year,
+                minutes: r.runtime_mins,
+                // The table only takes valid JSON; anything but such a list reads as none.
+                genres: serde_json::from_str(&r.genres).unwrap_or_default(),
+                imdb_rating: r.imdb_rating,
+                series: r.kind == FilmKind::Series.as_str(),
+                seasons: serde_json::from_str(&r.seasons).unwrap_or_default(),
+                trailer: r.trailer,
+                poster: r.poster.and_then(|u| images::find(db, &u)),
+            };
+            (r.imdb_id, facts)
         })
         .collect())
 }
@@ -285,9 +349,15 @@ pub fn race_results(results: &[SessionResults]) -> Option<&SessionResults> {
         .find_map(|k| results.iter().find(|r| r.session == F1SessionKind::Race && r.kind == *k && !r.rows.is_empty()))
 }
 
-/// Points for finishing at `position`: the top ten of a race, the top eight of a sprint. The
-/// provider doesn't send points, and races cut short give fewer, so this is the usual scale.
-pub fn f1_points(session: F1SessionKind, position: u8) -> u8 {
+/// The points of a line of `session`: what was given for it once that is known, else the usual
+/// scale, which is too much for a race that was cut short.
+pub fn points(session: F1SessionKind, r: &ResultRow) -> rust_decimal::Decimal {
+    let usual = || r.position.filter(|_| !r.dnf).map_or(0, |p| f1_points(session, p)).into();
+    r.points.map_or_else(usual, |p| p.normalize())
+}
+
+/// Points for finishing at `position` in a full race: the top ten, or the top eight of a sprint.
+fn f1_points(session: F1SessionKind, position: u8) -> u8 {
     let scale: &[u8] = match session {
         F1SessionKind::Race => &[25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
         F1SessionKind::Sprint => &[8, 7, 6, 5, 4, 3, 2, 1],
@@ -405,8 +475,18 @@ fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> 
     d
 }
 
+/// The columns of [`film_item`] that say what can be done with a film.
+const EPISODES_COL: usize = 4;
+const TIMES_COL: usize = 10;
+
 fn film_item(e: &FilmEntry, facts: Option<&FilmFacts>, n: &Names, c: &dyn Clock) -> Item {
     let watched = e.status == FilmEntryStatus::Watched;
+    let series = facts.and_then(|f| f.state(e));
+    let (state, done) = match series {
+        Some(s) => (s.label(), s == SeriesState::Watched),
+        None => (e.status.label(), watched),
+    };
+    let progress = facts.map(|f| f.progress(e)).unwrap_or_default();
     // A rating is of a viewing, so it doesn't count while there is none.
     let my_rating = e.my_rating.filter(|_| watched);
     let title = facts.map_or_else(|| e.imdb_id.as_str().to_string(), |f| f.title.clone());
@@ -425,9 +505,17 @@ fn film_item(e: &FilmEntry, facts: Option<&FilmFacts>, n: &Names, c: &dyn Clock)
         None => d.push(Detail::Kv("Details".into(), "title, year and length come from OMDb".into(), Tone::Dim)),
         Some(f) => {
             d.extend(f.year.map(|y| kv("Year", y.to_string())));
-            d.extend(minutes.map(|m| kv("Length", format!("{m}m"))));
+            d.extend(f.length().map(|l| kv(if f.series { "Episode length" } else { "Length" }, l)));
+            d.extend(e.progress(&f.seasons).iter().map(|p| {
+                Detail::Kv(
+                    format!("Season {}", p.season),
+                    format!("{} / {}", p.watched, p.total),
+                    if p.watched >= p.total { Tone::Ok } else { Tone::Fg },
+                )
+            }));
             d.extend((!genres.is_empty()).then(|| kv("Genres", genres.clone())));
             d.extend(imdb.as_ref().map(|r| kv("IMDb rating", format!("{r} / 10"))));
+            d.push(kv("Trailer", f.trailer_link()));
         }
     }
     d.push(kv("Added", ts(c, e.added_at)));
@@ -449,16 +537,17 @@ fn film_item(e: &FilmEntry, facts: Option<&FilmFacts>, n: &Names, c: &dyn Clock)
         d.push(Detail::Gap);
         d.push(Detail::Markdown(x.as_str().into()));
     }
-    let tone = if watched { Tone::Ok } else { Tone::Accent };
+    let tone = if done { Tone::Ok } else { Tone::Accent };
     Item {
         id: e.meta.id,
         record: "FilmEntry",
-        glyph: (if watched { "✓" } else { "◌" }, tone),
+        glyph: (if done { "✓" } else { "◌" }, tone),
         cells: vec![
             Cell::text(title.clone()),
-            Cell::text(e.status.label()).tone(tone),
+            Cell::text(state).tone(tone),
             dash(facts.and_then(|f| f.year).map(|y| y.to_string()), num(facts.and_then(|f| f.year))).dim(),
-            dash(minutes.map(|m| format!("{m}m")), num(minutes)).dim(),
+            dash(facts.and_then(FilmFacts::length), num(minutes)).dim(),
+            Cell::text(progress),
             dash(my_rating.map(|r| format!("{r}/10")), num(my_rating.map(i64::from))),
             dash(last.map(|d| d.to_string()), last.map_or(Key::None, date_key)).dim(),
             Cell::text(genres).dim(),
@@ -467,7 +556,7 @@ fn film_item(e: &FilmEntry, facts: Option<&FilmFacts>, n: &Names, c: &dyn Clock)
             Cell::keyed(e.viewings.len().to_string(), Key::Num(e.viewings.len() as f64)).dim(),
             Cell::text(n.list(&e.tags)).dim(),
         ],
-        status: e.status.label().into(),
+        status: state.into(),
         title,
         details: d,
         archived: e.meta.archived_at.is_some(),
@@ -512,9 +601,10 @@ impl View for Feeds {
             ],
             Which::Films => vec![
                 always("Title", W::Flex(16)).about("The film's title, from OMDb"),
-                always("Status", W::Fixed(9)).badge().about("To watch, or Watched once there is a viewing"),
+                always("Status", W::Fixed(9)).badge().about("To watch, Watching (a series), or Watched"),
                 on("Year", W::Fixed(4)).number().about("The year it came out"),
-                on("Length", W::Fixed(6)).number().about("How long it is, in minutes"),
+                on("Length", W::Fixed(7)).number().about("How long it is; for a series, one episode"),
+                on("Episodes", W::Flex(10)).about("Of a series: how many episodes of each season you have watched"),
                 on("My rating", W::Fixed(9)).number().about("Your rating from 1 to 10, once you have watched it"),
                 on("Last watched", W::Fixed(12)).number().about("The day of your last viewing"),
                 off("Genres", W::Flex(12)).about("Its genres, from OMDb"),
@@ -613,6 +703,8 @@ impl View for Feeds {
         match self.which {
             Which::Films => vec![
                 (Action::LogWatched, "watched it"),
+                (Action::PickEpisodes, "episodes"),
+                (Action::OpenTrailer, "trailer"),
                 (Action::Edit, "edit"),
                 (Action::RemoveLastViewing, "remove last viewing"),
                 (Action::New, "add film"),
@@ -626,9 +718,11 @@ impl View for Feeds {
     fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
         let mut v = self.actions();
         if self.which == Which::Films {
-            let watched = it.is_some_and(|i| i.status == FilmEntryStatus::Watched.label());
+            let cell = |i: usize| it.and_then(|x| x.cells.get(i)).map_or("", |c| c.text.as_str());
+            let watched = !matches!(cell(TIMES_COL), "" | "0");
             v.retain(|(a, _)| match a {
-                Action::LogWatched | Action::Edit => it.is_some(),
+                Action::LogWatched | Action::Edit | Action::OpenTrailer => it.is_some(),
+                Action::PickEpisodes => !cell(EPISODES_COL).is_empty(),
                 Action::RemoveLastViewing => watched,
                 _ => true,
             });
@@ -728,7 +822,14 @@ impl View for Feeds {
                     Ok(r) => r,
                     Err(e) => return Act::Err(e),
                 };
-                film_step(cx, it.id, "log_watched", |e| e.try_log_watched(c, on, rating))
+                let seasons = match film_card(cx.db, it.id) {
+                    Ok(card) => card.and_then(|(_, f)| f).map(|f| f.seasons).unwrap_or_default(),
+                    Err(e) => return Act::Err(e.to_string()),
+                };
+                film_step(cx, it.id, "log_watched", |e| match seasons.is_empty() {
+                    true => e.try_log_watched(c, on, rating),
+                    false => e.try_log_series_watched(c, &seasons, on, rating),
+                })
             }
             _ => Act::Unhandled,
         }
@@ -830,6 +931,18 @@ fn film_step(cx: &Ctx<'_>, id: Id, action: &'static str, f: impl FnOnce(FilmEntr
         tx.save_film_entry(action, &before, &after).await
     });
     Act::from(r, action.replace('_', " "))
+}
+
+/// Saves which episodes of a season were watched.
+pub(crate) fn set_episodes(cx: &Ctx<'_>, id: Id, season: u16, watched: &[u16]) -> Result<(), String> {
+    let seasons = film_card(cx.db, id).map_err(|e| e.to_string())?.and_then(|(_, f)| f).map(|f| f.seasons);
+    let act = film_step(cx, id, "set_episodes", |e| {
+        e.try_set_season(cx.clock, &seasons.unwrap_or_default(), season, watched)
+    });
+    match act {
+        Act::Err(e) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn film_edit_form(cx: &Ctx<'_>, d: FilmEntry, title: &str) -> StoreResult<Form> {

@@ -117,6 +117,17 @@ pub const OMDB_SEARCH: &str = r#"{"Search": [{"Title": "The Matrix", "Year": "19
 pub const OMDB_TITLE: &str = r#"{"Title": "The Matrix", "Year": "1999", "Runtime": "136 min", "Genre": "Action, Sci-Fi", "Poster": "N/A",
   "imdbRating": "8.7", "imdbID": "tt0133093", "Response": "True"}"#;
 
+/// A series with two seasons.
+pub const OMDB_SERIES: &str = r#"{"Title": "Breaking Bad", "Year": "2008–2013", "Runtime": "49 min", "Genre": "Crime, Drama",
+  "Poster": "https://img.example/poster.svg", "imdbRating": "9.5", "imdbID": "tt0903747", "Type": "series",
+  "totalSeasons": "2", "Response": "True"}"#;
+
+/// A season of `n` episodes.
+pub fn episodes(n: usize) -> String {
+    let list: Vec<String> = (1..=n).map(|i| format!(r#"{{"Episode": "{i}"}}"#)).collect();
+    format!(r#"{{"Episodes": [{}], "Response": "True"}}"#, list.join(","))
+}
+
 /// Every reply above, at its address.
 pub fn replies() -> Recorded {
     Recorded::new()
@@ -138,4 +149,11 @@ pub fn replies() -> Recorded {
         .route("/v1/forecast", 200, &forecast())
         .route("s=matrix", 200, OMDB_SEARCH)
         .route("i=tt0133093", 200, OMDB_TITLE)
+        .route("i=tt0903747&Season=1", 200, &episodes(7))
+        .route("i=tt0903747&Season=2", 200, &episodes(13))
+        .route("i=tt0903747", 200, OMDB_SERIES)
+        .route("/3/find/tt0133093", 200, r#"{"movie_results": [{"id": 603}], "tv_results": []}"#)
+        .route("/3/movie/603/videos", 200, r#"{"results": [{"key": "neo", "site": "YouTube", "type": "Trailer"}]}"#)
+        .route("/ergast/", 200, r#"{"MRData": {"RaceTable": {"Races": []}}}"#)
+        .route("poster.svg", 200, "<svg/>")
 }

@@ -175,6 +175,8 @@ pub struct MatchRow {
     pub season: String,
     /// Whether it is a final.
     pub is_final: bool,
+    /// Badge images of the home and away team.
+    pub logos: [Option<String>; 2],
 }
 
 /// The provider's status in our terms (`in_progress` = live, `suspended` = abandoned).
@@ -290,6 +292,11 @@ fn match_row(m: &Value) -> Option<MatchRow> {
         stage,
         season,
         is_final,
+        logos: ["home", "away"].map(|s| {
+            let paths =
+                [format!("{s}.logo_url"), format!("{s}.logo"), format!("{s}_team.logo_url"), format!("{s}_logo_url")];
+            str_(m, &paths.each_ref().map(String::as_str))
+        }),
     })
 }
 
@@ -705,6 +712,7 @@ fn result_row(r: &Value) -> Option<ResultRow> {
         laps: int(r, &["laps_completed", "laps"]).and_then(|l| u16::try_from(l).ok()),
         dnf: bool_(r, &["dnf", "did_not_finish"]).unwrap_or(false)
             || str_(r, &["status"]).is_some_and(|s| matches!(fold(&s).as_str(), "dnf" | "retired" | "dsq" | "dns")),
+        points: None,
     })
 }
 
