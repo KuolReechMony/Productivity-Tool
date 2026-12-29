@@ -3938,6 +3938,7 @@ dependencies = [
  "idazmahai-store",
  "idazmahai-vault",
  "jiff 0.2.46",
+ "opening-hours-syntax",
  "qrcode",
  "rust_decimal",
  "rustls",

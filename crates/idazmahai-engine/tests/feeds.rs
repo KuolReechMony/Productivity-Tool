@@ -69,8 +69,8 @@ fn api_keys_are_sent_but_never_stored_in_clear() {
         })
         .unwrap();
     assert_eq!(leaked, 0, "the key must not appear in the change log or call log");
-    assert_eq!(t.ws.rows.iter().find(|r| r.title == "BigBallsData Soccer").unwrap().status, "on");
-    assert_eq!(t.ws.rows.iter().find(|r| r.title == "BigBallsData F1").unwrap().status, "needs a key");
+    assert_eq!(t.ws.rows.iter().find(|r| r.title == "BigBallsData Soccer").unwrap().status, "Working");
+    assert_eq!(t.ws.rows.iter().find(|r| r.title == "BigBallsData F1").unwrap().status, "Needs a key");
 }
 
 #[test]

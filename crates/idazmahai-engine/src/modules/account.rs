@@ -1,18 +1,19 @@
 //! Account: Profile · Security · Tags · Places · Contacts ·
-//! Links · Trash. Tags, Places, Contacts and Links are the shared records other modules point at.
+//! Links · Integrations · Trash. Tags, Places, Contacts and Links are the shared records other modules point at.
 
-use idazmahai_core::Id;
-use idazmahai_core::primitives::{Contact, Location, Resource, Tag};
+use idazmahai_core::feeds::WeatherLocation;
+use idazmahai_core::primitives::{Contact, Location, Resource, Tag, normalize_link, normalize_text};
 use idazmahai_core::settings::UserSettings;
 use idazmahai_core::tasks::TzName;
-use idazmahai_core::types::NonEmptyString;
-use idazmahai_store::StoreResult;
+use idazmahai_core::types::{Availability, Email, NonEmptyString};
+use idazmahai_core::{Id, Record};
+use idazmahai_store::{Repo, StoreResult};
 
 use super::common::*;
+use super::usage::{Shared, Usage};
 use crate::action::Action;
 use crate::form::{Field, Form, Kind, Opt, Out, Vals, save};
 use crate::limits::{At, Limits};
-use crate::records::{self, Op};
 use crate::screen::*;
 
 /// The Account sub-views.
@@ -25,7 +26,7 @@ pub fn views() -> Vec<Box<dyn View>> {
         Box::new(Library(Lib::Contacts)),
         Box::new(Library(Lib::Links)),
         Box::new(super::integrations::Integrations),
-        Box::new(Trash),
+        Box::new(super::trash::Trash),
     ]
 }
 
@@ -49,54 +50,113 @@ fn settings(cx: &Ctx<'_>) -> StoreResult<Option<UserSettings>> {
 
 // ───────────────────────────── Profile ─────────────────────────────
 
-/// Username, time zone, active hours, record counts.
+/// Username, time zone, active hours.
 pub struct Profile;
+
+/// How many records of each kind there are, trashed ones left out.
+pub fn counts(cx: &Ctx<'_>) -> StoreResult<Vec<(&'static str, i64)>> {
+    const TABLES: [(&str, &str); 7] = [
+        ("Tasks", "tasks"),
+        ("Events", "events"),
+        ("Transactions", "finance_transactions"),
+        ("Recipes", "recipes"),
+        ("Pages", "wikis"),
+        ("Films", "film_entries"),
+        ("Belongings", "assets"),
+    ];
+    cx.db.read(async |c| {
+        let mut out = vec![];
+        for (name, table) in TABLES {
+            // Only the constants above go into the SQL.
+            let sql = format!("SELECT count(*) FROM {table} WHERE trashed_at IS NULL");
+            out.push((name, sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&mut *c).await?));
+        }
+        Ok(out)
+    })
+}
+
+/// `Europe/Madrid (UTC+01:00)`: a zone and its offset now.
+fn zone_label(cx: &Ctx<'_>, tz: &TzName) -> String {
+    let s = tz.tz().to_offset(cx.clock.now()).seconds();
+    let (sign, a) = if s < 0 { ('-', -s) } else { ('+', s) };
+    let utc = format!("UTC{sign}{:02}:{:02}", a / 3600, a % 3600 / 60);
+    if tz.as_str().starts_with(['+', '-']) { utc } else { format!("{} ({utc})", tz.as_str()) }
+}
+
+/// Every time zone by name, then the plain offsets, then `current` if it is neither.
+fn zone_opts(cx: &Ctx<'_>, current: &TzName) -> Vec<Opt> {
+    let mut names: Vec<String> = jiff::tz::db().available().map(|n| n.to_string()).collect();
+    names.sort_unstable();
+    names.extend((-12..=14).map(|h: i32| format!("{}{:02}:00", if h < 0 { '-' } else { '+' }, h.abs())));
+    names.extend(["-09:30", "-03:30", "+03:30", "+04:30", "+05:30", "+05:45", "+06:30", "+09:30"].map(String::from));
+    if !names.iter().any(|n| n == current.as_str()) {
+        names.push(current.as_str().to_string());
+    }
+    names.iter().filter_map(|n| TzName::parse(n).ok()).map(|tz| Opt::new(tz.as_str(), zone_label(cx, &tz))).collect()
+}
+
+/// `today`, `3 months ago`.
+fn ago(cx: &Ctx<'_>, t: idazmahai_core::time::Timestamp) -> String {
+    let days = (cx.clock.today() - t.to_zoned(cx.clock.tz()).date()).get_days();
+    let some = |n: i32, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match days {
+        ..=0 => "today".into(),
+        1 => "yesterday".into(),
+        2..=59 => some(days, "day"),
+        60..=729 => some(days / 30, "month"),
+        _ => some(days / 365, "year"),
+    }
+}
 
 impl View for Profile {
     fn name(&self) -> &'static str {
         "Profile"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![always("", W::Fixed(18)), always("", W::Flex(10))]
+        vec![always("", W::Fixed(22)), always("", W::Flex(10))]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         let auth = cx.db.read(async |c| idazmahai_store::auth::load_auth(c).await)?;
-        let s = settings(cx)?;
-        let stats = cx.db.read(async |c| idazmahai_store::queries::stats(c).await)?;
         let mut v = vec![];
         if let Some(a) = &auth {
             v.push(row("Username", a.username.as_str()));
-            v.push(row("Password changed", ts(cx.clock, a.password_changed_at)));
         }
-        if let Some(s) = &s {
-            v.push(row("Home time zone", s.home_tz.as_str()));
+        if let Some(s) = &settings(cx)? {
+            v.push(row("Home time zone", zone_label(cx, &s.home_tz)));
             v.push(row("Active hours", s.active_hours.as_str()));
-            v.push(row("Using Idazmahai since", ts(cx.clock, s.app_started_at)));
+            let since = s.app_started_at.to_zoned(cx.clock.tz()).date();
+            v.push(row("Using Idazmahai since", since.to_string()));
         }
-        v.push(row("Clock time zone", cx.clock.tz().iana_name().unwrap_or("fixed offset")));
-        for (k, n) in stats {
-            v.push(row(k, n.to_string()));
+        if let Some(a) = &auth {
+            let t = a.password_changed_at;
+            let day = t.to_zoned(cx.clock.tz()).date();
+            v.push(row("Password changed", format!("{day} · {}", ago(cx, t))));
+        }
+        // Each line has an id of its own, so that the selection stays where it is.
+        for (i, it) in v.iter_mut().enumerate() {
+            it.id = Id(uuid::Uuid::from_u64_pair(0x5052_4F46_494C_4500, i as u64));
         }
         Ok(v)
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
-        vec![(Action::Edit, "edit settings")]
+        vec![(Action::Edit, "edit")]
     }
     fn lifecycle(&self) -> bool {
         false
     }
     fn edit_form(&self, cx: &Ctx<'_>, _it: &Item) -> StoreResult<Option<Form>> {
         let Some(s) = settings(cx)? else { return Ok(None) };
-        let f = Form::new("Edit settings", "settings", false)
-            .field(Field::new("Home time zone", Kind::Text).req().saved(Some(s.home_tz.as_str().to_string())))
-            .field(Field::new("Active hours", Kind::Hours).req().saved(Some(s.active_hours.as_str().to_string())));
+        let zones = zone_opts(cx, &s.home_tz);
+        let f = Form::new("Edit profile", "settings", false)
+            .field(Field::new("Home time zone", Kind::Choice).req().opts(zones).saved(Some(s.home_tz.as_str())))
+            .field(Field::new("Active hours", Kind::Hours).req().saved(Some(s.active_hours.as_str())));
         Ok(Some(f.plan(cx.clock, move |v| {
             let c = v.clock;
-            let tz = v.raw(0).and_then(|t| TzName::parse(t).map_err(|_| ()).ok());
+            let tz = v.raw(0).and_then(|t| TzName::parse(t).ok());
             if v.raw(0).is_some() && tz.is_none() {
-                v.problem(Some(0), "unknown time zone (e.g. Europe/Berlin or +01:00)");
+                v.problem(Some(0), "unknown time zone. Try Europe/Berlin or +01:00");
             }
-            let hours = v.hours(1);
+            let hours = hours(v, 1);
             v.stop()?;
             let (tz, hours) = (tz?, hours?);
             let mut cur = s.clone();
@@ -112,6 +172,16 @@ impl View for Profile {
             Some(crate::save_steps!(s.clone(), steps, s.meta.id, save_settings))
         })))
     }
+}
+
+/// Opening hours, with an example instead of the parser's own words when they can't be read.
+fn hours(v: &mut Vals<'_>, i: usize) -> Option<Availability> {
+    let text = v.raw(i)?;
+    let read = Availability::parse(text).ok();
+    if read.is_none() {
+        v.problem(Some(i), "write days and hours, such as Mo-Fr 09:00-18:00");
+    }
+    read
 }
 
 // ───────────────────────────── Security ─────────────────────────────
@@ -214,16 +284,38 @@ pub enum Lib {
 /// One Library sub-view: tags, places, contacts or links (shared by every picker).
 pub struct Library(pub Lib);
 
-fn lib_item(id: Id, record: &'static str, name: String, det: String, archived: bool, details: Vec<Detail>) -> Item {
+/// A row: its state (empty for most), cells and saved values, then what uses it.
+fn lib_item<T: Record>(r: &T, name: &str, cells: Vec<Cell>, mut details: Vec<Detail>, usage: &Usage) -> Item {
+    let m = r.meta();
+    details.extend(usage.details(m.id));
     Item {
-        id,
-        record,
+        id: m.id,
+        record: T::RECORD_TYPE,
         glyph: ("·", Tone::Dim),
-        cells: vec![Cell::text(name.clone()), Cell::text(det).dim()],
-        status: record.to_string(),
-        title: name,
+        cells,
+        status: String::new(),
+        title: name.to_string(),
         details,
-        archived,
+        archived: m.archived_at.is_some(),
+    }
+}
+
+/// A saved value, if there is one.
+fn some(k: &str, v: Option<impl Into<String>>) -> Option<Detail> {
+    v.map(|v| kv(k, v))
+}
+
+impl Library {
+    fn usage(&self, cx: &Ctx<'_>) -> StoreResult<Usage> {
+        Usage::load(
+            cx,
+            match self.0 {
+                Lib::Tags => Shared::Tags,
+                Lib::Places => Shared::Places,
+                Lib::Contacts => Shared::Contacts,
+                Lib::Links => Shared::Links,
+            },
+        )
     }
 }
 
@@ -237,100 +329,107 @@ impl View for Library {
         }
     }
     fn columns(&self) -> Vec<Col> {
-        let det = match self.0 {
-            Lib::Tags => "",
-            Lib::Places => "ADDRESS",
-            Lib::Contacts => "E-MAIL · PHONE",
-            Lib::Links => "LINK",
-        };
-        vec![always("Name", W::Flex(14)), on(det, W::Flex(14))]
+        let used = |c: Col| c.number().about("How many records in all modules use it");
+        match self.0 {
+            Lib::Tags => vec![
+                always("Name", W::Flex(14)).about("The tag, as you pick it in every form"),
+                used(on("Used by", W::Fixed(8))),
+                off("Created", W::Fixed(11)).number().about("The day you made it"),
+            ],
+            Lib::Places => vec![
+                always("Name", W::Flex(10)).about("What you call the place"),
+                on("Address", W::Flex(16)).about("Street and city"),
+                on("Weather", W::Fixed(12)).badge().about("Which place the weather in Feeds is for"),
+                off("Unit", W::Fixed(10)).about("Flat, floor or room, for several places at one address"),
+                off("Coordinates", W::Fixed(18)).number().about("Latitude and longitude, needed for the weather"),
+            ],
+            Lib::Contacts => vec![
+                always("Name", W::Flex(12)).about("Who it is"),
+                on("E-mail", W::Flex(14)).about("Where to write"),
+                on("Phone", W::Fixed(16)).number().about("The number, with its country code"),
+                off("Reachable", W::Fixed(18)).about("When the phone is answered"),
+                used(off("Used by", W::Fixed(8))),
+            ],
+            Lib::Links => vec![
+                always("Title", W::Flex(12)).about("What the link is"),
+                on("Link", W::Flex(18)).about("The web address"),
+                off("Expires", W::Fixed(11)).number().about("The day it stops working. Red once it has passed"),
+                used(off("Used by", W::Fixed(8))),
+            ],
+        }
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
+        let usage = self.usage(cx)?;
+        let used = |id: Id| {
+            let n = usage.count(id);
+            Cell::keyed(n.to_string(), Key::Num(n as f64)).dim()
+        };
         let mut v = vec![];
         match self.0 {
             Lib::Tags => {
                 for t in all::<Tag>(cx, archived)? {
-                    let name = format!("#{}", t.name.as_str());
-                    v.push(lib_item(
-                        t.meta.id,
-                        "Tag",
-                        name.clone(),
-                        String::new(),
-                        t.meta.archived_at.is_some(),
-                        vec![Detail::Heading(name)],
-                    ));
+                    let day = t.meta.created_at.to_zoned(cx.clock.tz()).date().to_string();
+                    let cells = vec![Cell::text(t.name.as_str()), used(t.meta.id), Cell::text(day.clone()).dim()];
+                    v.push(lib_item(&t, t.name.as_str(), cells, vec![kv("Created", day)], &usage));
                 }
             }
             Lib::Places => {
+                let weather = cx.db.read(async |c| idazmahai_store::queries::primary_weather_location(c).await)?;
+                let on: Option<Id> =
+                    weather.and_then(|(id, _)| get::<WeatherLocation>(cx, id).ok().flatten()).map(|w| w.location_id.id);
                 for l in all::<Location>(cx, archived)? {
-                    let det = format!(
-                        "{}{}",
-                        l.address.as_str(),
-                        l.unit.as_ref().map(|u| format!(", {}", u.as_str())).unwrap_or_default()
-                    );
-                    let mut d = vec![Detail::Heading(l.name.as_str().into()), kv("Address", det.clone())];
-                    match &l.coordinates {
-                        Some(c) => d.push(kv("Coordinates", latlon(c))),
-                        None => d.push(Detail::Kv("Coordinates".into(), "none (needed for weather)".into(), Tone::Dim)),
+                    let unit = l.unit.as_ref().map(|u| u.as_str().to_string());
+                    let at = l.coordinates.as_ref().map(latlon);
+                    let (weather, tone) = if on == Some(l.meta.id) { ("In use", Tone::Ok) } else { ("", Tone::Dim) };
+                    let cells = vec![
+                        Cell::text(l.name.as_str()),
+                        Cell::text(l.address.as_str()).dim(),
+                        Cell::text(weather).tone(tone),
+                        Cell::text(unit.clone().unwrap_or_default()).dim(),
+                        Cell::text(at.clone().unwrap_or_default()).dim(),
+                    ];
+                    let mut d = vec![kv("Address", l.address.as_str())];
+                    d.extend(some("Unit", unit));
+                    d.push(match at {
+                        Some(at) => kv("Coordinates", at),
+                        None => Detail::Kv("Coordinates".into(), "none (needed for weather)".into(), Tone::Dim),
+                    });
+                    if !weather.is_empty() {
+                        d.push(Detail::Kv("Weather".into(), "used in Feeds".into(), Tone::Ok));
                     }
-                    v.push(lib_item(
-                        l.meta.id,
-                        "Location",
-                        l.name.as_str().into(),
-                        det,
-                        l.meta.archived_at.is_some(),
-                        d,
-                    ));
+                    v.push(lib_item(&l, l.name.as_str(), cells, d, &usage));
                 }
             }
             Lib::Contacts => {
                 for p in all::<Contact>(cx, archived)? {
-                    let det = [
-                        p.email.as_ref().map(|e| e.as_str().to_string()),
-                        p.phone_no().map(|x| x.as_str().to_string()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    let mut d = vec![Detail::Heading(p.name.as_str().into())];
-                    if let Some(e) = &p.email {
-                        d.push(kv("E-mail", e.as_str()));
-                    }
-                    if let Some(ph) = p.phone_no() {
-                        d.push(kv("Phone", ph.as_str()));
-                    }
-                    if let Some(h) = p.phone_availability() {
-                        d.push(kv("Reachable", h.as_str()));
-                    }
-                    v.push(lib_item(
-                        p.meta.id,
-                        "Contact",
-                        p.name.as_str().into(),
-                        det,
-                        p.meta.archived_at.is_some(),
-                        d,
-                    ));
+                    let email = p.email.as_ref().map(|e| e.as_str().to_string());
+                    let phone = p.phone_no().map(|x| x.as_str().to_string());
+                    let hours = p.phone_availability().map(|x| x.as_str().to_string());
+                    let text = |x: &Option<String>| Cell::text(x.clone().unwrap_or_default()).dim();
+                    let cells =
+                        vec![Cell::text(p.name.as_str()), text(&email), text(&phone), text(&hours), used(p.meta.id)];
+                    let d = [some("E-mail", email), some("Phone", phone), some("Reachable", hours)];
+                    v.push(lib_item(&p, p.name.as_str(), cells, d.into_iter().flatten().collect(), &usage));
                 }
             }
             Lib::Links => {
                 for r in all::<Resource>(cx, archived)? {
-                    let mut d = vec![Detail::Heading(r.title.as_str().into()), kv("Link", r.link.to_string())];
-                    if let Some(e) = r.expiry {
-                        d.push(Detail::Kv(
-                            "Expires".into(),
-                            e.to_string(),
-                            if r.is_expired(cx.clock) { Tone::Error } else { Tone::Fg },
-                        ));
+                    let old = r.is_expired(cx.clock);
+                    let day = r.expiry.map(|e| e.to_string());
+                    let cells = vec![
+                        Cell::text(r.title.as_str()),
+                        Cell::text(r.link.to_string()).dim(),
+                        Cell::text(day.clone().unwrap_or_default()).tone(if old { Tone::Error } else { Tone::Dim }),
+                        used(r.meta.id),
+                    ];
+                    let mut d = vec![kv("Link", r.link.to_string())];
+                    let tone = if old { Tone::Error } else { Tone::Fg };
+                    d.extend(day.map(|e| Detail::Kv("Expires".into(), e, tone)));
+                    let mut it = lib_item(&r, r.title.as_str(), cells, d, &usage);
+                    if old {
+                        (it.status, it.glyph) = ("Expired".into(), ("!", Tone::Error));
                     }
-                    v.push(lib_item(
-                        r.meta.id,
-                        "Resource",
-                        r.title.as_str().into(),
-                        r.link.to_string(),
-                        r.meta.archived_at.is_some(),
-                        d,
-                    ));
+                    v.push(it);
                 }
             }
         }
@@ -378,9 +477,51 @@ pub fn latlon(c: &idazmahai_core::primitives::LatLon) -> String {
 /// Reads `lat, lon` in degrees (`52.52, 13.405` or `52.52 13.405`).
 pub fn parse_latlon(s: &str) -> Result<idazmahai_core::primitives::LatLon, String> {
     let parts: Vec<&str> = s.split([',', ' ']).filter(|p| !p.is_empty()).collect();
-    let [lat, lon] = parts[..] else { return Err("expected latitude, longitude (e.g. 52.52, 13.405)".into()) };
-    let num = |x: &str| x.parse::<rust_decimal::Decimal>().map_err(|_| format!("not a number: {x}"));
-    idazmahai_core::primitives::LatLon::new(num(lat)?, num(lon)?).map_err(|e| crate::form::plain(&e))
+    let [lat, lon] = parts[..] else { return Err("write latitude, longitude, such as 52.52, 13.405".into()) };
+    let num = |x: &str, name: &str, max: i64| {
+        let n: rust_decimal::Decimal = x.parse().map_err(|_| format!("{x} is not a number"))?;
+        let ok = n.abs() <= max.into();
+        ok.then_some(n).ok_or_else(|| format!("{name} must be between -{max} and {max}"))
+    };
+    let (lat, lon) = (num(lat, "latitude", 90)?, num(lon, "longitude", 180)?);
+    idazmahai_core::primitives::LatLon::new(lat, lon).map_err(|e| crate::form::plain(&e))
+}
+
+/// What must be unique among records of one kind, to say so while it is typed. The store has
+/// the last word when saving.
+struct Taken(Vec<(String, String, bool)>);
+
+impl Taken {
+    /// `key` of every record but `me` (archived and trashed ones count too), beside its name.
+    fn load<T: Repo>(
+        cx: &Ctx<'_>,
+        me: Option<Id>,
+        name: impl Fn(&T) -> String,
+        key: impl Fn(&T) -> Option<String>,
+    ) -> StoreResult<Self> {
+        let (live, trashed) = cx.db.read(async |c| {
+            let mut gone = vec![];
+            for (id, _) in idazmahai_store::queries::trashed_ids::<T>(c).await? {
+                gone.extend(T::get(c, id).await?);
+            }
+            Ok((idazmahai_store::queries::live::<T>(c, true).await?, gone))
+        })?;
+        let all = live.iter().map(|r| (r, false)).chain(trashed.iter().map(|r| (r, true)));
+        Ok(Self(
+            all.filter(|(r, _)| Some(r.meta().id) != me)
+                .filter_map(|(r, gone)| Some((key(r)?.to_ascii_lowercase(), name(r), gone)))
+                .collect(),
+        ))
+    }
+
+    /// Records a problem on field `i` if `value` is taken: `what` says by whom.
+    fn check(&self, v: &mut Vals<'_>, i: usize, value: Option<&str>, what: impl Fn(&str) -> String) {
+        let Some(value) = value.map(str::to_ascii_lowercase) else { return };
+        if let Some((_, name, gone)) = self.0.iter().find(|(k, ..)| *k == value) {
+            let end = if *gone { ". It is in the trash" } else { "" };
+            v.problem(Some(i), format!("{}{end}", what(name)));
+        }
+    }
 }
 
 macro_rules! simple_save {
@@ -411,15 +552,25 @@ macro_rules! simple_save {
 }
 
 fn tag_form(cx: &Ctx<'_>, t: Option<Tag>) -> StoreResult<Form> {
+    let taken = Taken::load::<Tag>(
+        cx,
+        t.as_ref().map(|t| t.meta.id),
+        |t| t.name.as_str().into(),
+        |t| Some(t.name.as_str().into()),
+    )?;
     let f = Form::new(
-        t.as_ref().map_or("New tag".into(), |t| format!("Edit tag — #{}", t.name.as_str())),
+        t.as_ref().map_or("New tag".into(), |t| format!("Edit tag — {}", t.name.as_str())),
         "tag",
         t.is_none(),
     )
     .field(Field::new("Name", Kind::Text).req().saved(t.as_ref().map(|t| t.name.as_str().to_string())));
     Ok(f.plan(cx.clock, move |v: &mut Vals<'_>| {
         let c = v.clock;
-        let name = v.text(0)?;
+        // `#travel` is the tag `travel`, as in the pickers.
+        let name = v.raw(0)?.trim_start_matches('#');
+        let name = v.at(0, NonEmptyString::parse(name))?;
+        taken.check(v, 0, Some(name.as_str()), |n| format!("you already have a tag called {n}"));
+        v.stop()?;
         let after = match &t {
             None => v.at(0, Tag::try_new(c, name))?,
             Some(t) if v.changed(0) => v.at(0, t.clone().rename(c, name))?,
@@ -431,6 +582,11 @@ fn tag_form(cx: &Ctx<'_>, t: Option<Tag>) -> StoreResult<Form> {
 
 fn location_form(cx: &Ctx<'_>, l: Option<Location>) -> StoreResult<Form> {
     let g = |f: fn(&Location) -> Option<String>| l.as_ref().and_then(f);
+    let me = l.as_ref().map(|l| l.meta.id);
+    let title = |l: &Location| l.name.as_str().to_string();
+    let names = Taken::load::<Location>(cx, me, title, |l| Some(l.name.as_str().into()))?;
+    let whole = |a: String, u: Option<String>| format!("{a}\n{}", u.unwrap_or_default());
+    let addresses = Taken::load::<Location>(cx, me, title, |l| Some(whole(l.address_norm(), l.unit_norm())))?;
     let f = Form::new(
         l.as_ref().map_or("New place".into(), |l| format!("Edit place — {}", l.name.as_str())),
         "place",
@@ -444,6 +600,10 @@ fn location_form(cx: &Ctx<'_>, l: Option<Location>) -> StoreResult<Form> {
         let c = v.clock;
         let (name, addr, unit) = (v.text(0), v.text(1), v.text(2));
         let coords = v.raw(3).and_then(|s| parse_latlon(s).map_err(|e| v.problem(Some(3), e)).ok());
+        names.check(v, 0, name.as_ref().map(|n| n.as_str()), |n| format!("you already have a place called {n}"));
+        let at =
+            addr.as_ref().map(|a| whole(normalize_text(a.as_str()), unit.as_ref().map(|u| normalize_text(u.as_str()))));
+        addresses.check(v, 1, at.as_deref(), |n| format!("{n} has this address and unit already"));
         v.stop()?;
         let (name, addr) = (name?, addr?);
         let after = match &l {
@@ -468,6 +628,11 @@ fn location_form(cx: &Ctx<'_>, l: Option<Location>) -> StoreResult<Form> {
 
 fn contact_form(cx: &Ctx<'_>, p: Option<Contact>) -> StoreResult<Form> {
     let g = |f: fn(&Contact) -> Option<String>| p.as_ref().and_then(f);
+    let me = p.as_ref().map(|p| p.meta.id);
+    let title = |p: &Contact| p.name.as_str().to_string();
+    let names = Taken::load::<Contact>(cx, me, title, |p| Some(p.name.as_str().into()))?;
+    let emails = Taken::load::<Contact>(cx, me, title, |p| p.email.as_ref().map(|e| e.as_str().into()))?;
+    let phones = Taken::load::<Contact>(cx, me, title, |p| p.phone_no().map(|x| x.as_str().into()))?;
     let f = Form::new(
         p.as_ref().map_or("New contact".into(), |p| format!("Edit contact — {}", p.name.as_str())),
         "contact",
@@ -479,18 +644,26 @@ fn contact_form(cx: &Ctx<'_>, p: Option<Contact>) -> StoreResult<Form> {
     .field(Field::new("Reachable", Kind::Hours).saved(g(|p| p.phone_availability().map(|x| x.as_str().into()))));
     Ok(f.plan(cx.clock, move |v| {
         let c = v.clock;
-        let (name, email, phone, hours) = (v.text(0), v.email(1), v.phone(2), v.hours(3));
+        let (name, phone, hours) = (v.text(0), v.phone(2), hours(v, 3));
+        let email = v.raw(1).and_then(|s| {
+            let e = Email::parse(s).ok();
+            if e.is_none() {
+                v.problem(Some(1), "this is not a valid e-mail address");
+            }
+            e
+        });
+        names.check(v, 0, name.as_ref().map(|n| n.as_str()), |n| format!("you already have a contact called {n}"));
+        emails.check(v, 1, email.as_ref().map(|e| e.as_str()), |n| format!("{n} has this e-mail address already"));
+        phones.check(v, 2, phone.as_ref().map(|p| p.as_str()), |n| format!("{n} has this phone number already"));
+        // A number and its hours go together.
+        match (v.raw(2), v.raw(3)) {
+            (Some(_), None) => v.problem(Some(3), "add reachable hours for this phone number"),
+            (None, Some(_)) => v.problem(Some(2), "add the phone number for these hours"),
+            _ => {}
+        }
         v.stop()?;
         let name = name?;
-        let phone = match (phone, hours) {
-            (Some(p), Some(h)) => Some((p, h)),
-            (Some(p), None) => Some((p, idazmahai_core::types::Availability::parse("24/7").ok()?)),
-            (None, Some(_)) => {
-                v.problem(Some(2), "add the phone number for these hours");
-                return None;
-            }
-            (None, None) => None,
-        };
+        let phone = phone.zip(hours);
         let after = match &p {
             None => v.ok(None, Contact::try_new(c, name, email, phone))?,
             Some(p) => {
@@ -513,6 +686,12 @@ fn contact_form(cx: &Ctx<'_>, p: Option<Contact>) -> StoreResult<Form> {
 
 fn resource_form(cx: &Ctx<'_>, r: Option<Resource>) -> StoreResult<Form> {
     let g = |f: fn(&Resource) -> Option<String>| r.as_ref().and_then(f);
+    let taken = Taken::load::<Resource>(
+        cx,
+        r.as_ref().map(|r| r.meta.id),
+        |r| r.title.as_str().into(),
+        |r| Some(r.link_norm()),
+    )?;
     let f = Form::new(
         r.as_ref().map_or("New link".into(), |r| format!("Edit link — {}", r.title.as_str())),
         "link",
@@ -522,12 +701,21 @@ fn resource_form(cx: &Ctx<'_>, r: Option<Resource>) -> StoreResult<Form> {
     .field(Field::new("Link", Kind::Url).req().saved(g(|r| Some(r.link.to_string()))))
     .field(Field::new("Expires", Kind::Date).saved(g(|r| r.expiry.map(|d| d.to_string()))));
     let f = f.limit(2, |p| match p.fresh {
-        true => Limits::any().after(At::Today, "must be after today"),
+        true => Limits::any().after(At::Today, "expires must be after today"),
         false => Limits::any(),
     });
     Ok(f.rules(&[("RS1", 1), ("RS2", 2)]).plan(cx.clock, move |v| {
         let c = v.clock;
-        let (title, link, exp) = (v.text(0), v.url(1), v.date(2));
+        let (title, exp) = (v.text(0), v.date(2));
+        let link = v.raw(1).and_then(|s| {
+            let u = url::Url::parse(s).ok().filter(|u| u.has_host() || !matches!(u.scheme(), "http" | "https"));
+            if u.is_none() {
+                v.problem(Some(1), "enter a full address starting with https://");
+            }
+            u
+        });
+        let norm = link.as_ref().map(normalize_link);
+        taken.check(v, 1, norm.as_deref(), |n| format!("you already have this link as {n}"));
         v.stop()?;
         let (title, link) = (title?, link?);
         let after = match &r {
@@ -582,62 +770,4 @@ pub fn quick_create(cx: &Ctx<'_>, kind: crate::form::Creates, text: &str) -> Res
         }
     };
     r.map_err(|e| store_msg(&e))
-}
-
-// ───────────────────────────── Trash ─────────────────────────────
-
-/// Everything trashed, across modules.
-pub struct Trash;
-
-impl View for Trash {
-    fn name(&self) -> &'static str {
-        "Trash"
-    }
-    fn columns(&self) -> Vec<Col> {
-        vec![always("Type", W::Fixed(14)), always("Title", W::Flex(14)), on("Trashed on", W::Fixed(16))]
-    }
-    fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
-        let v = cx.db.read(async |c| records::trashed(c).await)?;
-        Ok(v.into_iter()
-            .map(|t| Item {
-                id: t.id,
-                record: t.record,
-                glyph: ("🗑", Tone::Dim),
-                cells: vec![
-                    Cell::text(crate::form::split_camel(t.record.trim_end_matches("Data"))).dim(),
-                    Cell::text(t.title.clone()),
-                    Cell::keyed(ts(cx.clock, idazmahai_core::time::from_micros(t.at)), Key::Num(t.at as f64)).dim(),
-                ],
-                status: t.record.to_string(),
-                title: t.title.clone(),
-                details: vec![
-                    Detail::Heading(t.title),
-                    kv("Type", t.record),
-                    kv("Trashed", ts(cx.clock, idazmahai_core::time::from_micros(t.at))),
-                ],
-                archived: false,
-            })
-            .collect())
-    }
-    fn actions(&self) -> Vec<(Action, &'static str)> {
-        vec![(Action::Restore, "restore"), (Action::DeleteForever, "delete forever")]
-    }
-    fn empty(&self) -> &'static str {
-        "the trash is empty"
-    }
-    fn lifecycle(&self) -> bool {
-        false
-    }
-    fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
-        let Some(it) = it else { return Act::Unhandled };
-        let (rec, id) = (it.record, it.id);
-        match action {
-            Action::Restore => Act::from(
-                cx.db.write(async |tx| records::apply(tx, Op::Restore, rec, id).await),
-                format!("restored \"{}\"", it.title),
-            ),
-            Action::DeleteForever => Act::Flow(Flow::Purge(rec, id, it.title.clone())),
-            _ => Act::Unhandled,
-        }
-    }
 }

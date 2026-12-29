@@ -10,7 +10,7 @@ mod feeds;
 mod food;
 mod items;
 mod lists;
-mod me;
+pub mod me;
 mod money;
 mod notifications;
 mod school;
