@@ -28,8 +28,8 @@ pub enum Icon {
 }
 
 impl Icon {
-    /// Plain Unicode for the icon, empty if there is no good character for it. Never an emoji:
-    /// those are two cells wide in fixed-width text.
+    /// Plain Unicode for the icon, empty if there is no good character for it. Never an
+    /// emoji, whose colours and width vary.
     pub fn plain(self) -> &'static str {
         match self {
             Icon::Sky { sky, night } => match sky {

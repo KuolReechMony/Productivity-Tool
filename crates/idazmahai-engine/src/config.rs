@@ -5,43 +5,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 /// The whole config file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// `[ui]`.
-    pub ui: Ui,
+    /// `[ui]` held the old terminal app's settings: accepted, so its files still load, and ignored.
+    #[serde(rename = "ui")]
+    _ui: IgnoredAny,
     /// `[security]`.
     pub security: Security,
     /// `[data]`.
     pub data: Data,
-}
-
-/// `[ui]` settings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Ui {
-    /// Theme name (only `default-dark` exists).
-    pub theme: String,
-    /// `auto`, `true` or `false`: Nerd Font glyphs (weather icons) or plain Unicode. `auto` uses
-    /// them everywhere except the Linux text console (`TERM=linux`), which can't draw them.
-    pub nerd_font: String,
-    /// `relative`, `absolute` or `none`.
-    pub line_numbers: String,
-    /// Editor for long text; empty = `$VISUAL`, `$EDITOR`, `nvim`, `vi`.
-    pub editor: String,
-}
-
-impl Default for Ui {
-    fn default() -> Self {
-        Self {
-            theme: "default-dark".into(),
-            nerd_font: "auto".into(),
-            line_numbers: "relative".into(),
-            editor: String::new(),
-        }
-    }
 }
 
 /// `[security]` settings.
@@ -107,42 +83,6 @@ impl Config {
             (secs > 0.0).then(|| std::time::Duration::from_secs_f64(secs))
         })
     }
-
-    /// Whether to draw Nerd Font glyphs; `term` is `$TERM`.
-    pub fn nerd_font(&self, term: Option<&str>) -> bool {
-        match self.ui.nerd_font.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "on" => true,
-            "false" | "no" | "off" => false,
-            _ => term != Some("linux"),
-        }
-    }
-
-    /// The editor command for long text.
-    pub fn editor(&self) -> String {
-        if !self.ui.editor.trim().is_empty() {
-            return self.ui.editor.trim().to_string();
-        }
-        for var in ["VISUAL", "EDITOR"] {
-            if let Ok(v) = std::env::var(var)
-                && !v.trim().is_empty()
-            {
-                return v;
-            }
-        }
-        if which("nvim") {
-            "nvim".into()
-        } else if cfg!(windows) {
-            "notepad".into()
-        } else {
-            "vi".into()
-        }
-    }
-}
-
-fn which(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| d.join(cmd).is_file() || d.join(format!("{cmd}.exe")).is_file())
-    })
 }
 
 #[cfg(test)]
@@ -150,12 +90,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nerd_font_auto_is_off_only_on_the_linux_console() {
-        let auto = Config::parse("").unwrap();
-        assert!(auto.nerd_font(Some("xterm-256color")));
-        assert!(auto.nerd_font(None));
-        assert!(!auto.nerd_font(Some("linux")));
-        assert!(!Config::parse("[ui]\nnerd_font = \"false\"").unwrap().nerd_font(Some("xterm")));
-        assert!(Config::parse("[ui]\nnerd_font = \"true\"").unwrap().nerd_font(Some("linux")));
+    fn missing_keys_mean_the_defaults() {
+        let c = Config::parse("").unwrap();
+        assert_eq!((c.auto_lock(), c.data_dir()), (Some(std::time::Duration::from_secs(900)), None));
+        let c = Config::parse("[security]\nauto_lock_after = \"0\"\n[data]\ndir = \"/x\"\nbackups_keep = 3").unwrap();
+        assert_eq!((c.auto_lock(), c.data_dir(), c.data.backups_keep), (None, Some("/x".into()), 3));
+        assert!(Config::parse("[data]\nbackup_keep = 3").is_err(), "a misspelt key is reported");
+    }
+
+    #[test]
+    fn a_config_from_the_terminal_app_still_loads() {
+        let c = Config::parse("[ui]\nline_numbers = \"off\"\nnerd_font = \"true\"\n[data]\nbackups_keep = 3").unwrap();
+        assert_eq!(c.data.backups_keep, 3);
     }
 }

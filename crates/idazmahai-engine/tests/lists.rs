@@ -118,7 +118,7 @@ fn an_event_is_attended_only_after_it_ends() {
     assert!(t.ws.db().events(EventView::Past).unwrap()[0].attended);
 }
 
-/// Everything can be listed, opened and edited: no view needs a terminal.
+/// Every view can be listed, and creates records or says it can't.
 #[test]
 fn every_view_loads_and_opens_a_form() {
     let mut t = fresh();

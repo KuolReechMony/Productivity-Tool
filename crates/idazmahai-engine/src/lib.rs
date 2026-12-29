@@ -1,4 +1,4 @@
-//! Everything Idazmahai does apart from showing it: no drawing, no key handling, no terminal.
+//! Everything Idazmahai does apart from showing it: no drawing, no key handling.
 //! An interface owns a [`workspace::Workspace`], shows what is in it, and turns keys, clicks
 //! and typing into calls on it.
 //!

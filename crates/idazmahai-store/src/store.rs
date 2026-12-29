@@ -79,6 +79,13 @@ impl Store {
         Ok(WriteTx { tx: self.writer.begin().await?, store: self, create_action: "create" })
     }
 
+    /// Writes a consistent copy of the whole database to a new file at `to`. It runs on the writer:
+    /// SQLite refuses `VACUUM INTO` on the read-only connections.
+    pub async fn snapshot(&self, to: &str) -> StoreResult<()> {
+        sqlx::query("VACUUM INTO ?").bind(to).execute(&self.writer).await?;
+        Ok(())
+    }
+
     /// A read-only connection.
     pub async fn read(&self) -> StoreResult<sqlx::pool::PoolConnection<Sqlite>> {
         Ok(self.reader.acquire().await?)

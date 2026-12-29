@@ -23,12 +23,8 @@ allow = [
 confidence-threshold = 0.9
 # MPL-2.0 is file-level copyleft: using the crate unmodified is fine for an MIT project.
 # Allowed only for this crate (pulled in by `directories` → `dirs-sys`).
-# BSL-1.0 (Boost) is permissive (OSI-approved, like MIT); used by the Windows clipboard crates
-# under `arboard`.
 exceptions = [
   { crate = "option-ext", allow = ["MPL-2.0"] },
-  { crate = "clipboard-win", allow = ["BSL-1.0"] },
-  { crate = "error-code", allow = ["BSL-1.0"] },
   # The Mozilla root certificates used for TLS (data licence, permissive).
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/idazmahai-core", "crates/idazmahai-store", "crates/idazmahai-vault", "crates/idazmahai-engine", "crates/idazmahai-app", "xtask"]
+members = ["crates/idazmahai-core", "crates/idazmahai-store", "crates/idazmahai-vault", "crates/idazmahai-engine", "xtask"]
 
 [workspace.package]
 edition = "2024"
@@ -24,7 +24,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 idazmahai-core = { path = "crates/idazmahai-core" }
 idazmahai-vault = { path = "crates/idazmahai-vault" }
 idazmahai-store = { path = "crates/idazmahai-store" }
-idazmahai-engine = { path = "crates/idazmahai-engine" }
 
 
 [profile.dev.package.sqlx-macros]

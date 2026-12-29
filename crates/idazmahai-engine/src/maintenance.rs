@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::data::Db;
 use crate::paths::Paths;
 
-/// `idazmahai doctor`: where things live, whether the database is healthy, and what's in it.
+/// Where things live, whether the database is healthy, and what's in it.
 /// Returns the report text; the database is opened (and migrated) if it exists.
 pub fn doctor(paths: &Paths, config: &Config, clock: Arc<dyn Clock>) -> Result<String> {
     let mut out = String::new();
@@ -20,11 +20,10 @@ pub fn doctor(paths: &Paths, config: &Config, clock: Arc<dyn Clock>) -> Result<S
     line(&mut out, "data dir", describe(&paths.data_dir));
     line(&mut out, "database", describe(&paths.db()));
     line(&mut out, "backups", format!("{} (keep {})", describe(&paths.backups()), config.data.backups_keep));
-    line(&mut out, "editor", config.editor());
     line(&mut out, "auto-lock", config.security.auto_lock_after.clone());
     line(&mut out, "time zone", clock.tz().iana_name().unwrap_or("fixed offset").to_string());
     if !paths.db().exists() {
-        out.push_str("\nNo database yet: run `idazmahai` to create your account.\n");
+        out.push_str("\nNo database yet: it is made with your account.\n");
         return Ok(out);
     }
     let db = Db::open(&paths.db(), clock)?;
@@ -51,7 +50,7 @@ fn describe(p: &Path) -> String {
     format!("{}{state}", p.display())
 }
 
-/// `idazmahai backup`: a consistent copy of the database via `VACUUM INTO`, named by date and time,
+/// A consistent copy of the database via `VACUUM INTO`, named by date and time,
 /// then removes the oldest backups beyond `data.backups_keep`. Returns the new file's path.
 pub fn backup(paths: &Paths, config: &Config, clock: Arc<dyn Clock>) -> Result<PathBuf> {
     anyhow::ensure!(paths.db().exists(), "no database at {}", paths.db().display());
@@ -62,11 +61,11 @@ pub fn backup(paths: &Paths, config: &Config, clock: Arc<dyn Clock>) -> Result<P
     anyhow::ensure!(!target.exists(), "{} already exists", target.display());
     let db = Db::open(&paths.db(), clock)?;
     let t = target.to_string_lossy().to_string();
-    db.block_on(async {
-        let mut c = db.store().read().await?;
-        sqlx::query("VACUUM INTO ?").bind(&t).execute(&mut *c).await?;
-        anyhow::Ok(())
-    })?;
+    if let Err(e) = db.block_on(db.store().snapshot(&t)) {
+        // Don't leave a half-written file that looks like a backup.
+        let _ = std::fs::remove_file(&target);
+        return Err(e).with_context(|| format!("writing {}", target.display()));
+    }
     prune(&dir, config.data.backups_keep as usize)?;
     Ok(target)
 }
@@ -85,4 +84,34 @@ fn prune(dir: &Path, keep: usize) -> Result<()> {
         std::fs::remove_file(f).with_context(|| format!("removing old backup {}", f.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use idazmahai_core::time::FakeClock;
+
+    use super::*;
+
+    #[test]
+    fn reports_on_the_database_and_keeps_the_newest_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data_dir: dir.path().join("data"), config_dir: dir.path().join("config") };
+        let config = Config::parse("[data]\nbackups_keep = 2").unwrap();
+        let clock = Arc::new(FakeClock::at("2026-12-14T10:00:00", "UTC"));
+        assert!(doctor(&paths, &config, clock.clone()).unwrap().contains("No database yet"));
+        assert!(backup(&paths, &config, clock.clone()).is_err());
+        paths.ensure_data_dir().unwrap();
+        drop(Db::open(&paths.db(), clock.clone()).unwrap());
+        let report = doctor(&paths, &config, clock.clone()).unwrap();
+        let line = |k: &str| report.lines().find(|l| l.starts_with(k)).unwrap_or_default().to_string();
+        assert!(line("integrity").ends_with("ok") && line("foreign keys").ends_with("ok"), "{report}");
+        let made: Vec<PathBuf> = (0..3)
+            .map(|_| {
+                clock.advance(jiff::Span::new().hours(1));
+                backup(&paths, &config, clock.clone()).unwrap()
+            })
+            .collect();
+        assert_eq!(made.iter().map(|p| p.exists()).collect::<Vec<_>>(), [false, true, true]);
+        drop(Db::open(&made[2], clock).expect("a backup is a whole database"));
+    }
 }
