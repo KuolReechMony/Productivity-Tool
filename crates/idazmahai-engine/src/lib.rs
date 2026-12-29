@@ -8,6 +8,7 @@
 //! - [`screen`]: what a module's view provides; [`modules`]: the views themselves.
 //! - [`form`] and [`picker`]: edit forms with a check per field, calendar and list pickers.
 //! - [`limits`]: which dates a field may hold, and why not the others.
+//! - [`columns`]: which columns each table shows.
 //! - [`stats`], [`charts`] and [`icon`]: statistics, and what drawings and icons stand for.
 //! - [`records`]: trash, restore, purge, archive and history for every record type.
 //! - [`account`] and [`secret`]: setup, unlock, recovery, and handing out recovery secrets.
@@ -23,6 +24,7 @@ pub mod account;
 pub mod action;
 pub mod charts;
 pub mod clock;
+pub mod columns;
 pub mod config;
 pub mod data;
 pub mod feeds;

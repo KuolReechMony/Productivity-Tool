@@ -63,9 +63,7 @@ fn item(e: &EventData, c: &dyn Clock, n: &Names) -> Item {
     d.push(kv("Start", format!("{} ({})", dt(e.start), rel_days(c.today(), e.start.date()))));
     d.push(kv("End", dt(e.end)));
     d.push(kv("Duration", dur.clone()));
-    if e.location.is_some() {
-        d.push(kv("Location", n.opt(&e.location)));
-    }
+    d.push(n.attached("Locations", e.location.as_slice()));
     d.extend(ref_details(n, &e.tags, &e.resources));
     d.push(kv("Time zone", e.tz.as_str()));
     if let Some(x) = &e.description {
@@ -101,12 +99,15 @@ impl View for Events {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("WHEN", W::Fixed(16), 0),
-            col("TITLE", W::Flex(14), 0),
-            col("LENGTH", W::Fixed(8), 60),
-            col("LOCATION", W::Fixed(16), 80),
-            col("TAGS", W::Fixed(16), 110),
+            always("When", W::Fixed(16)),
+            always("Title", W::Flex(14)),
+            on("Length", W::Fixed(8)),
+            on("Location", W::Fixed(16)),
+            on("Tags", W::Fixed(16)),
         ]
+    }
+    fn rows_name(&self) -> &'static str {
+        "Events"
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let c = cx.clock;
@@ -222,7 +223,7 @@ fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
     )
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|d| keys(&d.resources))),

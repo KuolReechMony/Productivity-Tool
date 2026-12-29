@@ -360,7 +360,7 @@ fn film_item(e: &FilmEntry, titles: &HashMap<String, FilmRow>, n: &Names, c: &dy
                 .join("\n"),
         ));
     }
-    d.extend(ref_details(n, &e.tags, &[]));
+    d.push(n.attached("Tags", &e.tags));
     if let Some(x) = &e.notes {
         d.push(Detail::Gap);
         d.push(Detail::Markdown(x.as_str().into()));
@@ -399,34 +399,34 @@ impl View for Feeds {
     fn columns(&self) -> Vec<Col> {
         match self.which {
             Which::Soccer => vec![
-                col("TIME", W::Fixed(11), 0),
-                col("HOME", W::Flex(10), 0),
-                col("SCORE", W::Fixed(7), 0),
-                col("AWAY", W::Flex(10), 0),
-                col("COMP", W::Fixed(14), 80),
-                col("LIST", W::Fixed(9), 100),
+                always("Time", W::Fixed(11)),
+                always("Home", W::Flex(10)),
+                always("Score", W::Fixed(7)),
+                always("Away", W::Flex(10)),
+                on("Competition", W::Fixed(14)),
+                off("List", W::Fixed(9)),
             ],
             Which::F1 => vec![
-                col("RND", W::Fixed(4), 0),
-                col("GRAND PRIX", W::Flex(14), 0),
-                col("RACE", W::Fixed(16), 0),
-                col("WINNER", W::Flex(10), 60),
-                col("CIRCUIT", W::Fixed(18), 90),
+                always("Round", W::Fixed(4)),
+                always("Grand Prix", W::Flex(14)),
+                always("Race date", W::Fixed(16)),
+                on("Winner", W::Flex(10)),
+                off("Circuit", W::Fixed(18)),
             ],
             Which::Calendar => vec![
-                col("DAY", W::Fixed(10), 0),
-                col("TIME", W::Fixed(5), 0),
-                col("WHAT", W::Flex(18), 0),
-                col("COMPETITION", W::Flex(14), 70),
-                col("WHERE", W::Flex(12), 110),
+                always("Day", W::Fixed(10)),
+                always("Time", W::Fixed(5)),
+                always("What", W::Flex(18)),
+                on("Competition", W::Flex(14)),
+                off("Where", W::Flex(12)),
             ],
             Which::Films => vec![
-                col("TITLE", W::Flex(16), 0),
-                col("STATUS", W::Fixed(8), 0),
-                col("YEAR", W::Fixed(4), 50),
-                col("LENGTH", W::Fixed(6), 70),
-                col("MY RATING", W::Fixed(9), 0),
-                col("LAST WATCHED", W::Fixed(12), 60),
+                always("Title", W::Flex(16)),
+                always("Status", W::Fixed(8)),
+                on("Year", W::Fixed(4)),
+                on("Length", W::Fixed(6)),
+                always("My rating", W::Fixed(9)),
+                on("Last watched", W::Fixed(12)),
             ],
         }
     }

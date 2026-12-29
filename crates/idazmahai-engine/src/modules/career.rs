@@ -89,12 +89,8 @@ fn prospect_item(p: &JobProspectData, n: &Names, c: &dyn Clock) -> Item {
     if let Some(comp) = &p.estimated_compensation {
         d.push(kv("Pay (est.)", comp_text(comp)));
     }
-    if p.location.is_some() {
-        d.push(kv("Location", n.opt(&p.location)));
-    }
-    if !p.contacts.is_empty() {
-        d.push(kv("Contacts", n.list(&p.contacts)));
-    }
+    d.push(n.attached("Locations", p.location.as_slice()));
+    d.push(n.attached("Contacts", &p.contacts));
     d.extend(ref_details(n, &p.tags, &p.resources));
     d.push(Detail::Gap);
     d.push(Detail::Heading("History".into()));
@@ -169,7 +165,7 @@ fn app_item(a: &JobApplicationData, pn: &HashMap<Id, (String, String)>, n: &Name
     if let Some(f) = a.last_feedback_date {
         d.push(kv("Last feedback", format!("{f} ({})", rel_days(c.today(), f))));
     }
-    d.extend(ref_details(n, &a.tags, &[]));
+    d.push(n.attached("Tags", &a.tags));
     d.push(Detail::Gap);
     d.push(Detail::Heading("Timeline".into()));
     d.push(Detail::Text(
@@ -220,12 +216,8 @@ fn position_item(p: &JobPosition, company: &str, n: &Names, c: &dyn Clock) -> It
     d.push(kv("Pay", pay.clone()));
     d.push(kv("Hours / week", p.weekly_hours.normalize().to_string()));
     d.push(kv("Work mode", crate::form::split_camel(p.work_mode.as_str())));
-    if p.location.is_some() {
-        d.push(kv("Location", n.opt(&p.location)));
-    }
-    if !p.contacts.is_empty() {
-        d.push(kv("Contacts", n.list(&p.contacts)));
-    }
+    d.push(n.attached("Locations", p.location.as_slice()));
+    d.push(n.attached("Contacts", &p.contacts));
     d.extend(ref_details(n, &p.tags, &p.resources));
     Item {
         id: p.meta.id,
@@ -261,28 +253,28 @@ impl View for Career {
     fn columns(&self) -> Vec<Col> {
         match self.0 {
             Which::Prospects => vec![
-                col("ROLE", W::Flex(14), 0),
-                col("COMPANY", W::Fixed(14), 0),
-                col("STATUS", W::Fixed(14), 60),
-                col("APPLY BY", W::Fixed(16), 75),
-                col("OPENS", W::Fixed(16), 100),
-                col("MODE", W::Fixed(8), 110),
-                col("PAY", W::Fixed(18), 130),
+                always("Role", W::Flex(14)),
+                always("Company", W::Fixed(14)),
+                on("Status", W::Fixed(14)),
+                on("Apply by", W::Fixed(16)),
+                off("Opens", W::Fixed(16)),
+                on("Work mode", W::Fixed(8)),
+                off("Pay", W::Fixed(18)),
             ],
             Which::Applications => vec![
-                col("ROLE @ COMPANY", W::Flex(16), 0),
-                col("STAGE", W::Fixed(10), 0),
-                col("APPLIED", W::Fixed(10), 60),
-                col("RESPOND BY", W::Fixed(16), 85),
-                col("FEEDBACK", W::Fixed(10), 110),
+                always("Role and company", W::Flex(16)),
+                always("Stage", W::Fixed(10)),
+                on("Applied", W::Fixed(10)),
+                on("Respond by", W::Fixed(16)),
+                on("Last feedback", W::Fixed(10)),
             ],
             Which::Positions => vec![
-                col("TITLE", W::Flex(14), 0),
-                col("COMPANY", W::Fixed(14), 0),
-                col("START", W::Fixed(10), 60),
-                col("END", W::Fixed(10), 75),
-                col("PAY", W::Fixed(16), 100),
-                col("HOURS", W::Fixed(5), 115),
+                always("Title", W::Flex(14)),
+                always("Company", W::Fixed(14)),
+                on("Start", W::Fixed(10)),
+                on("End", W::Fixed(10)),
+                off("Pay", W::Fixed(16)),
+                on("Hours", W::Fixed(5)),
             ],
         }
     }
@@ -616,7 +608,7 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     )
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|d| keys(&d.resources))),
@@ -934,7 +926,7 @@ fn position_form(cx: &Ctx<'_>, p: JobPosition) -> StoreResult<Form> {
         )
         .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(keys(&p.tags)))
         .field(
-            Field::new("Resources", Kind::Multi)
+            Field::new("Links", Kind::Multi)
                 .opts(resource_opts(cx)?)
                 .creates(Creates::Resource)
                 .saved(keys(&p.resources)),

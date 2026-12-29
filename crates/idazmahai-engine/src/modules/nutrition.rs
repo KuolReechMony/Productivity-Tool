@@ -132,11 +132,11 @@ impl View for Recipes {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("TITLE", W::Flex(16), 0),
-            col("TIME", W::Fixed(7), 0),
-            col("SERVES", W::Fixed(6), 50),
-            col("TAGS", W::Fixed(16), 80),
-            col("LAST COOKED", W::Fixed(16), 110),
+            always("Title", W::Flex(16)),
+            always("Time", W::Fixed(7)),
+            on("Serves", W::Fixed(6)),
+            on("Tags", W::Fixed(16)),
+            on("Last cooked", W::Fixed(16)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
@@ -265,7 +265,7 @@ fn form(cx: &Ctx<'_>, r: Option<Recipe>) -> StoreResult<Form> {
     })))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|r| keys(&r.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|r| keys(&r.resources))),

@@ -57,7 +57,7 @@ impl View for Profile {
         "Profile"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("", W::Fixed(18), 0), col("", W::Flex(10), 0)]
+        vec![always("", W::Fixed(18)), always("", W::Flex(10))]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         let auth = cx.db.read(async |c| idazmahai_store::auth::load_auth(c).await)?;
@@ -158,7 +158,7 @@ impl View for Security {
         "Security"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("", W::Flex(10), 0)]
+        vec![always("", W::Flex(10))]
     }
     fn load(&self, _cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         Ok(Secret::ALL
@@ -243,7 +243,7 @@ impl View for Library {
             Lib::Contacts => "E-MAIL · PHONE",
             Lib::Links => "LINK",
         };
-        vec![col("NAME", W::Flex(14), 0), col(det, W::Flex(14), 50)]
+        vec![always("Name", W::Flex(14)), on(det, W::Flex(14))]
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let mut v = vec![];
@@ -619,7 +619,7 @@ impl View for Trash {
         "Trash"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("TYPE", W::Fixed(14), 0), col("TITLE", W::Flex(14), 0), col("TRASHED", W::Fixed(16), 60)]
+        vec![always("Type", W::Fixed(14)), always("Title", W::Flex(14)), on("Trashed on", W::Fixed(16))]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         let v = cx.db.read(async |c| records::trashed(c).await)?;

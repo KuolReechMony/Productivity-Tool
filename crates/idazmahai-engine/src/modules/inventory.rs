@@ -48,9 +48,7 @@ fn asset_item(a: &Asset, n: &Names, docs: usize) -> Item {
         Detail::Text(a.description.as_str().into()),
         Detail::Gap,
     ];
-    if a.location.is_some() {
-        d.push(kv("Location", n.opt(&a.location)));
-    }
+    d.push(n.attached("Locations", a.location.as_slice()));
     d.push(kv("Documents", docs.to_string()));
     d.extend(ref_details(n, &a.tags, &a.resources));
     Item {
@@ -186,22 +184,22 @@ impl View for Items {
     fn columns(&self) -> Vec<Col> {
         match self.0 {
             Which::Assets => vec![
-                col("TITLE", W::Flex(16), 0),
-                col("LOCATION", W::Fixed(16), 60),
-                col("DOCS", W::Fixed(5), 70),
-                col("TAGS", W::Fixed(16), 100),
+                always("Title", W::Flex(16)),
+                on("Location", W::Fixed(16)),
+                on("Documents", W::Fixed(5)),
+                on("Tags", W::Fixed(16)),
             ],
             Which::Documents => vec![
-                col("TITLE", W::Flex(16), 0),
-                col("EXPIRES", W::Fixed(10), 0),
-                col("ASSET", W::Fixed(16), 70),
-                col("RECEIVED", W::Fixed(10), 100),
+                always("Title", W::Flex(16)),
+                always("Expires", W::Fixed(10)),
+                on("Asset", W::Fixed(16)),
+                on("Received", W::Fixed(10)),
             ],
             Which::Lent => vec![
-                col("ITEM", W::Flex(14), 0),
-                col("WHO", W::Fixed(14), 0),
-                col("DUE BACK", W::Fixed(16), 70),
-                col("SINCE", W::Fixed(16), 100),
+                always("Item", W::Flex(14)),
+                always("Who", W::Fixed(14)),
+                on("Due back", W::Fixed(16)),
+                on("Since", W::Fixed(16)),
             ],
         }
     }
@@ -347,7 +345,7 @@ fn asset_form(cx: &Ctx<'_>, a: Option<Asset>) -> StoreResult<Form> {
     )
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|a| keys(&a.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|a| keys(&a.resources))),
@@ -413,7 +411,7 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
     .field(Field::new("Asset", Kind::Choice).opts(asset_opts(cx)?).saved(g(|x| key(&x.asset_id))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|x| keys(&x.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|x| keys(&x.resources))),
@@ -509,7 +507,7 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
     .field(Field::new("Asset", Kind::Choice).opts(asset_opts(cx)?).saved(g(|d| key(&d.asset_id))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|d| keys(&d.resources))),

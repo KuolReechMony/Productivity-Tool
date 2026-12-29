@@ -410,7 +410,7 @@ impl View for Stats {
         "Stats"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("STAT", W::Flex(16), 0), col("VALUE", W::Fixed(16), 0)]
+        vec![always("Statistic", W::Flex(16)), always("Value", W::Fixed(16))]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         let now = cx.clock.now_civil();

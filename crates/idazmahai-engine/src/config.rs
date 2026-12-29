@@ -18,6 +18,8 @@ pub struct Config {
     pub security: Security,
     /// `[data]`.
     pub data: Data,
+    /// Columns switched on or off, per table (see [`crate::columns`]).
+    pub columns: crate::columns::Tables,
 }
 
 /// `[security]` settings.
@@ -83,6 +85,28 @@ impl Config {
             (secs > 0.0).then(|| std::time::Duration::from_secs_f64(secs))
         })
     }
+}
+
+/// Changes the config file at `path`, keeping its comments and everything `change` leaves alone.
+/// The file is replaced in one step, so a crash can't leave half of it.
+pub fn edit(path: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<()> {
+    let old = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = old.parse().with_context(|| format!("reading {}", path.display()))?;
+    change(&mut doc);
+    let new = doc.to_string();
+    if new == old {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let tmp = path.with_extension("toml.new");
+    std::fs::write(&tmp, new).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]

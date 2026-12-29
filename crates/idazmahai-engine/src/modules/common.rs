@@ -12,7 +12,7 @@ use idazmahai_store::{Repo, StoreResult};
 
 use crate::form::Opt;
 use crate::input::fmt_dt;
-use crate::screen::{Ctx, Detail, Key, Tone, kv};
+use crate::screen::{Cell, Ctx, Detail, Key, Linked, Tone};
 
 /// Live records of `T` as picker options.
 pub fn opts<T: Repo>(cx: &Ctx<'_>, label: impl Fn(&T) -> String) -> StoreResult<Vec<Opt>> {
@@ -39,7 +39,7 @@ pub fn get<T: Repo>(cx: &Ctx<'_>, id: Id) -> StoreResult<Option<T>> {
 /// Names of tags, locations, contacts and resources, for showing references.
 #[derive(Debug, Default)]
 pub struct Names {
-    map: HashMap<Id, String>,
+    map: HashMap<Id, (String, String)>,
 }
 
 impl Names {
@@ -48,16 +48,16 @@ impl Names {
         let mut map = HashMap::new();
         cx.db.read(async |c| {
             for t in live::<Tag>(c, true).await? {
-                map.insert(t.meta.id, format!("#{}", t.name.as_str()));
+                map.insert(t.meta.id, (format!("#{}", t.name.as_str()), String::new()));
             }
             for l in live::<Location>(c, true).await? {
-                map.insert(l.meta.id, l.name.as_str().to_string());
+                map.insert(l.meta.id, (l.name.as_str().to_string(), l.address.as_str().to_string()));
             }
             for p in live::<Contact>(c, true).await? {
-                map.insert(p.meta.id, p.name.as_str().to_string());
+                map.insert(p.meta.id, (p.name.as_str().to_string(), String::new()));
             }
             for r in live::<Resource>(c, true).await? {
-                map.insert(r.meta.id, format!("{} <{}>", r.title.as_str(), r.link));
+                map.insert(r.meta.id, (r.title.as_str().to_string(), r.link.to_string()));
             }
             Ok(())
         })?;
@@ -65,15 +65,23 @@ impl Names {
     }
     /// Adds names for other records (accounts, courses, …).
     pub fn add(&mut self, id: Id, name: impl Into<String>) {
-        self.map.insert(id, name.into());
+        self.map.insert(id, (name.into(), String::new()));
     }
     /// The name of one id.
     pub fn of(&self, id: Id) -> String {
-        self.map.get(&id).cloned().unwrap_or_else(|| "(removed)".into())
+        self.map.get(&id).map(|x| x.0.clone()).unwrap_or_else(|| "(removed)".into())
     }
     /// Names of references, joined.
     pub fn list<T>(&self, refs: &[Ref<T>]) -> String {
         refs.iter().map(|r| self.of(r.id)).collect::<Vec<_>>().join(", ")
+    }
+    /// The records behind `refs` as attachments called `kind`.
+    pub fn attached<T>(&self, kind: &'static str, refs: &[Ref<T>]) -> Detail {
+        let one = |id| {
+            let (title, detail) = self.map.get(&id).cloned().unwrap_or_else(|| ("(removed)".into(), String::new()));
+            Linked { id, title, detail }
+        };
+        Detail::Attached(kind, refs.iter().map(|r| one(r.id)).collect())
     }
     /// Name of an optional reference.
     pub fn opt<T>(&self, r: &Option<Ref<T>>) -> String {
@@ -150,16 +158,9 @@ pub fn money_tone(m: &Money) -> Tone {
     if m.amount().is_sign_negative() { Tone::Error } else { Tone::Ok }
 }
 
-/// Details lines for the usual reference lists, skipping empty ones.
+/// The tags and links attached to a record.
 pub fn ref_details(n: &Names, tags: &[Ref<Tag>], resources: &[Ref<Resource>]) -> Vec<Detail> {
-    let mut d = vec![];
-    if !tags.is_empty() {
-        d.push(kv("Tags", n.list(tags)));
-    }
-    if !resources.is_empty() {
-        d.push(kv("Resources", n.list(resources)));
-    }
-    d
+    vec![n.attached("Tags", tags), n.attached("Links", resources)]
 }
 
 /// Days from `today` to `d` as `in 3d` / `2d ago` / `today`.
@@ -172,4 +173,9 @@ pub fn rel_days(today: Date, d: Date) -> String {
         n if n > 0 => format!("in {n}d"),
         n => format!("{}d ago", -n),
     }
+}
+
+/// A dimmed cell with a moment in local time, empty if there is none.
+pub fn when(c: &dyn Clock, t: Option<Timestamp>) -> Cell {
+    Cell::keyed(t.map(|t| ts(c, t)).unwrap_or_default(), t.map_or(Key::None, |t| Key::Num(t.as_second() as f64))).dim()
 }

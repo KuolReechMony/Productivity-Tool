@@ -126,7 +126,7 @@ fn template_item(t: &Checklist, n: &Names, runs: usize) -> Item {
     let mut d = vec![Detail::Heading(t.title.as_str().into()), Detail::Gap];
     d.push(kv("Steps", t.steps.len().to_string()));
     d.push(kv("Runs", runs.to_string()));
-    d.extend(ref_details(n, &t.tags, &[]));
+    d.push(n.attached("Tags", &t.tags));
     d.push(Detail::Gap);
     d.push(Detail::Text(
         t.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, step_line(s))).collect::<Vec<_>>().join("\n"),
@@ -155,17 +155,17 @@ impl View for Lists {
     fn columns(&self) -> Vec<Col> {
         if self.0 {
             vec![
-                col("LIST", W::Flex(14), 0),
-                col("PROGRESS", W::Fixed(18), 0),
-                col("NEXT STEP", W::Fixed(20), 70),
-                col("NEXT DUE", W::Fixed(16), 100),
+                always("List", W::Flex(14)),
+                always("Progress", W::Fixed(18)),
+                on("Next step", W::Fixed(20)),
+                on("Next due", W::Fixed(16)),
             ]
         } else {
             vec![
-                col("TITLE", W::Flex(16), 0),
-                col("STEPS", W::Fixed(6), 0),
-                col("RUNS", W::Fixed(5), 50),
-                col("TAGS", W::Fixed(16), 80),
+                always("Title", W::Flex(16)),
+                always("Steps", W::Fixed(6)),
+                on("Runs", W::Fixed(5)),
+                on("Tags", W::Fixed(16)),
             ]
         }
     }

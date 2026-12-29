@@ -296,10 +296,10 @@ impl View for Weather {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("DAY", W::Fixed(11), 0),
-            col("HIGH", W::Fixed(7), 0),
-            col("LOW", W::Fixed(7), 0),
-            col("RAIN", W::Flex(8), 0),
+            always("Day", W::Fixed(11)),
+            always("High", W::Fixed(7)),
+            always("Low", W::Fixed(7)),
+            always("Rain", W::Flex(8)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
