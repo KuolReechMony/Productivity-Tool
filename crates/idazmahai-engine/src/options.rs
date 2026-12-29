@@ -123,6 +123,8 @@ pub fn of(m: &ModuleDef) -> Vec<Choice> {
         Module::Finance => modules::finance::options(),
         Module::Notifications => modules::notifications::options(),
         Module::Events => modules::events::options(),
+        Module::Nutrition => modules::nutrition::options(),
+        Module::Wikis => modules::wikis::options(),
         Module::College => modules::college::options(),
         Module::Feeds => modules::weather::options(),
         _ => vec![],

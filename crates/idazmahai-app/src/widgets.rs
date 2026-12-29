@@ -135,7 +135,10 @@ pub fn empty(text: impl Into<SharedString>) -> AnyElement {
 /// True for text that reads better in the number font: dates, amounts, durations.
 pub fn is_figure(s: &str) -> bool {
     let mut c = s.trim_start_matches(['+', '-', '•', ' ']).chars();
-    c.next().is_some_and(|c| c.is_ascii_digit()) || s == "—"
+    // A name can start with a number too (`2019 Subaru`); a month is at most three letters.
+    let name =
+        s.split(' ').any(|w| w.starts_with(char::is_uppercase) && w.chars().filter(|c| c.is_lowercase()).count() > 2);
+    (c.next().is_some_and(|c| c.is_ascii_digit()) && !name) || s == "—"
 }
 
 /// `s` with its first letter in upper case.
@@ -157,4 +160,42 @@ pub fn stat(name: impl Into<SharedString>, value: impl Into<SharedString>, t: To
         .border_color(line())
         .child(div().text_size(px(12.)).text_color(dim()).child(name.into()))
         .child(div().font_family(MONO).text_size(px(12.)).text_color(tone(t)).child(value.into()))
+}
+
+/// A figure with its name above it, for a line of them across the right panel.
+pub fn figure(name: impl Into<SharedString>, value: impl Into<SharedString>, t: Tone) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(px(12.))
+        .child(div().text_color(dim()).child(name.into()))
+        .child(div().font_family(MONO).text_color(tone(t)).child(dates(&value.into())))
+}
+
+/// Line `i` of a numbered list in the right panel, counted from 0.
+pub fn numbered(i: usize, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .text_size(px(12.))
+        .child(div().w(px(22.)).flex_none().font_family(MONO).text_color(accent()).child(format!("{}.", i + 1)))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_figure;
+
+    #[test]
+    fn names_are_not_figures() {
+        for s in ["2026-12-14 10:00", "14 Dec 2026", "+12.50 EUR", "3 / 8", "12 days", "—"] {
+            assert!(is_figure(s), "{s}");
+        }
+        for s in ["2019 Subaru Outback", "Drill", ""] {
+            assert!(!is_figure(s), "{s}");
+        }
+    }
 }

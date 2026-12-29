@@ -82,6 +82,19 @@ impl Shell {
         if actions.len() < BUTTONS && self.ws.view().editable() && !actions.iter().any(|(a, _)| *a == Action::Edit) {
             actions.push((Action::Edit, "edit"));
         }
+        self.head(item, state, &actions, main, cx)
+    }
+
+    /// The top of the right panel with a state and buttons of a module's own choice, `main` being
+    /// the one to press next.
+    pub fn head(
+        &self,
+        item: &Item,
+        state: Option<Div>,
+        actions: &[(Action, &'static str)],
+        main: Option<Action>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         div()
             .flex()
             .flex_none()
@@ -95,8 +108,8 @@ impl Shell {
             .border_b_1()
             .border_color(line())
             .child(div().flex().gap_2().children(state).when(item.archived, |d| d.child(badge("Archived", Tone::Dim))))
-            .child(div().flex().flex_wrap().justify_end().gap_1().children(actions.into_iter().enumerate().map(
-                |(i, (a, label))| {
+            .child(div().flex().flex_wrap().justify_end().gap_1().children(actions.iter().enumerate().map(
+                |(i, &(a, label))| {
                     let look = match a {
                         Action::Cancel | Action::Abandon | Action::DeleteForever | Action::RevokeKey => Btn::Danger,
                         a if Some(a) == main => Btn::Main,
@@ -253,6 +266,9 @@ fn change(action: &str) -> String {
     match action {
         "wait" => "Waiting".into(),
         "mark_reviewed" => "Reviewed".into(),
+        "log_cooked" => "Cooked".into(),
+        "check_next" => "Step checked".into(),
+        "uncheck_last" => "Step unchecked".into(),
         "trash" => "Moved to the trash".into(),
         "mark_ready" => "Marked ready".into(),
         "advance" => "Moved to the next stage".into(),

@@ -163,7 +163,7 @@ pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
         Module::Career => Rc::new(career::Ui),
         Module::College => Rc::new(school::Ui),
         Module::Nutrition => Rc::new(food::Ui),
-        Module::Wikis => Rc::new(wikis::Ui),
+        Module::Wikis => Rc::new(wikis::Ui::default()),
         Module::Checklists => Rc::new(lists::Ui),
         Module::Inventory => Rc::new(items::Ui),
         Module::Feeds => Rc::new(feeds::Ui::default()),

@@ -73,6 +73,9 @@ method has a default that means "as usual":
 | `status` | what the left of the status bar says |
 | `settings`, `press_setting` | rows of the Settings tab that aren't columns or options (a saved place) |
 
+`src/inputs.rs` has inputs to give to `input`: `Rows` (ingredients, steps) and `Stepper` (a number with
+− and +).
+
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.
 A module that needs more room becomes a folder (`src/modules/events/mod.rs`, …).
 

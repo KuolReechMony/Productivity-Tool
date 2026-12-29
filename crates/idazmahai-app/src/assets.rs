@@ -32,6 +32,7 @@ icons!(
     "close",
     "cloud",
     "content_copy",
+    "drag_indicator",
     "event",
     "expand_more",
     "foggy",
@@ -86,6 +87,8 @@ pub fn load_fonts(cx: &App) -> Result<()> {
         "HankenGrotesk-Regular",
         "HankenGrotesk-Medium",
         "HankenGrotesk-SemiBold",
+        "HankenGrotesk-Italic",
+        "HankenGrotesk-SemiBoldItalic",
         "JetBrainsMono-Regular",
         "JetBrainsMono-Medium",
         "JetBrainsMono-SemiBold"

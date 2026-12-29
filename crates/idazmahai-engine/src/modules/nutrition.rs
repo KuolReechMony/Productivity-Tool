@@ -2,11 +2,14 @@
 //! instructions; the servings can be scaled (view only), and cooking a recipe is logged.
 
 use std::cell::Cell as Scale;
+use std::collections::HashMap;
 use std::str::FromStr;
 
-use idazmahai_core::DomainResult;
 use idazmahai_core::nutrition::{CookedLog, Ingredient, Recipe};
+use idazmahai_core::settings::Module;
+use idazmahai_core::time::DateTime;
 use idazmahai_core::types::NonEmptyString;
+use idazmahai_core::{DomainResult, Id};
 use idazmahai_store::StoreResult;
 use rust_decimal::Decimal;
 
@@ -14,18 +17,34 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, Field, Form, Kind, Out, Vals, save};
 use crate::limits::{At, Limits};
+use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
 /// The recipes list.
 pub struct Recipes {
-    /// Servings shown in Details (0 = the recipe's own).
-    scale: Scale<u8>,
+    /// The recipe shown for another number of servings than its own, and that number.
+    scale: Scale<Option<(Id, u8)>>,
+}
+
+impl Recipes {
+    fn servings(&self, r: &Recipe) -> u8 {
+        self.scale.get().filter(|(id, _)| *id == r.meta.id).map_or(r.servings, |x| x.1)
+    }
 }
 
 /// The Food sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
-    vec![Box::new(Recipes { scale: Scale::new(0) })]
+    vec![Box::new(Recipes { scale: Scale::new(None) })]
+}
+
+/// Key of the option for the servings of a new recipe.
+const DEFAULT_SERVINGS: &str = "servings";
+
+/// The options of Food.
+pub fn options() -> Vec<Choice> {
+    let allowed = Allowed::Number { default: 2, min: 1, max: 99, unit: "servings" };
+    vec![Choice::new(DEFAULT_SERVINGS, "Default servings", "How many servings a new recipe starts with.", allowed)]
 }
 
 /// Units recognised when reading an ingredient line.
@@ -34,26 +53,46 @@ const UNITS: &[&str] = &[
     "cloves", "can", "cans", "slice", "slices", "pc", "pcs", "bunch", "handful", "sprig", "sprigs", "stick", "sticks",
 ];
 
-/// One ingredient as a line: `200 g flour`, `2 eggs`, `salt (optional)`.
-pub fn ingredient_line(i: &Ingredient) -> String {
-    let mut s = String::new();
-    if let Some(q) = i.quantity {
-        s.push_str(&q.normalize().to_string());
-        s.push(' ');
-    }
-    if let Some(u) = &i.unit {
-        s.push_str(u.as_str());
-        s.push(' ');
-    }
-    s.push_str(i.name.as_str());
-    if i.is_optional {
-        s.push_str(" (optional)");
-    }
-    s
+/// An amount as a cook reads it: at most two decimals.
+fn amount(q: &Decimal) -> String {
+    q.round_dp(2).normalize().to_string()
 }
 
-/// Reads an ingredient line (see [`ingredient_line`]).
+/// How much of an ingredient: `200 g`, `2`, or nothing.
+pub fn quantity(i: &Ingredient) -> String {
+    let unit = i.unit.as_ref().map(|u| u.as_str()).unwrap_or_default();
+    format!("{} {unit}", i.quantity.as_ref().map(amount).unwrap_or_default()).trim().to_string()
+}
+
+/// One ingredient as a line: `200 g flour`, `2 eggs`, `salt (optional)`.
+pub fn ingredient_line(i: &Ingredient) -> String {
+    let optional = if i.is_optional { " (optional)" } else { "" };
+    format!("{} {}{optional}", quantity(i), i.name.as_str()).trim().to_string()
+}
+
+/// One ingredient as a form keeps it: quantity, unit, name and `optional`, with tabs between.
+pub fn ingredient_row(i: &Ingredient) -> String {
+    let q = i.quantity.map(|q| q.normalize().to_string()).unwrap_or_default();
+    let unit = i.unit.as_ref().map(|u| u.as_str()).unwrap_or_default();
+    format!("{q}\t{unit}\t{}\t{}", i.name.as_str(), if i.is_optional { "optional" } else { "" })
+}
+
+/// Reads an ingredient, either in columns (see [`ingredient_row`]) or as it is written in a
+/// recipe (see [`ingredient_line`]).
 pub fn parse_ingredient(line: &str) -> Result<Ingredient, String> {
+    if line.contains('\t') {
+        let mut cols = line.split('\t').map(str::trim);
+        let mut next = || cols.next().unwrap_or_default();
+        let (qty, unit, name, optional) = (next(), next(), next(), next());
+        let qty = match qty.replace(',', ".") {
+            q if q.is_empty() => None,
+            q => Some(Decimal::from_str(&q).map_err(|_| format!("\"{qty}\" isn't a quantity"))?),
+        };
+        let unit = (!unit.is_empty()).then(|| NonEmptyString::parse(unit)).transpose();
+        let unit = unit.map_err(|e| crate::form::plain(&e))?;
+        let name = NonEmptyString::parse(name).map_err(|_| "name the ingredient".to_string())?;
+        return Ingredient::new(name, qty, unit, !optional.is_empty()).map_err(|e| crate::form::plain(&e));
+    }
     let mut rest = line.trim();
     let optional = rest.to_lowercase().ends_with("(optional)");
     if optional {
@@ -75,25 +114,28 @@ pub fn parse_ingredient(line: &str) -> Result<Ingredient, String> {
     Ingredient::new(name, qty, unit, optional).map_err(|e| format!("\"{line}\": {}", crate::form::plain(&e)))
 }
 
-fn mins(m: u32) -> String {
+/// Minutes as `45m` or `1h05`.
+pub fn mins(m: u32) -> String {
     if m >= 60 { format!("{}h{:02}", m / 60, m % 60) } else { format!("{m}m") }
 }
 
-fn item(r: &Recipe, n: &Names, scale: u8, last_cooked: Option<String>) -> Item {
-    let shown = if scale == 0 { r.clone() } else { r.scaled(scale) };
+fn item(r: &Recipe, n: &Names, serves: u8, cooked: Option<&Cooked>, c: &dyn idazmahai_core::time::Clock) -> Item {
+    let shown = if serves == r.servings { r.clone() } else { r.scaled(serves) };
+    let times = cooked.map_or(0, |c| c.times);
+    let last = cooked.map(|c| c.last);
     let mut d =
         vec![Detail::Heading(r.title.as_str().into()), Detail::Gap, Detail::Text(r.description.as_str().into())];
-    d.push(Detail::Gap);
-    d.push(kv("Prep / cook", format!("{} + {}", mins(r.prep_time_mins), mins(r.cook_time_mins))));
-    let serves = if scale == 0 || scale == r.servings {
-        r.servings.to_string()
+    let total = r.prep_time_mins + r.cook_time_mins;
+    d.push(kv("Prep", mins(r.prep_time_mins)));
+    d.push(kv("Cook", mins(r.cook_time_mins)));
+    d.push(kv("Total", mins(total)));
+    d.push(if serves == r.servings {
+        kv("Serves", serves.to_string())
     } else {
-        format!("{scale} (recipe: {})", r.servings)
-    };
-    d.push(Detail::Kv("Serves".into(), serves, if scale == 0 { Tone::Fg } else { Tone::Accent }));
-    if let Some(l) = &last_cooked {
-        d.push(kv("Last cooked", l.clone()));
-    }
+        Detail::Kv("Serves".into(), format!("{serves} (recipe: {})", r.servings), Tone::Accent)
+    });
+    d.push(kv("Times cooked", times.to_string()));
+    d.extend(last.map(|l| kv("Last cooked", dt(l))));
     d.extend(ref_details(n, &r.tags, &r.resources));
     d.push(Detail::Gap);
     d.push(Detail::Heading("Ingredients".into()));
@@ -102,24 +144,30 @@ fn item(r: &Recipe, n: &Names, scale: u8, last_cooked: Option<String>) -> Item {
     ));
     if !r.instructions.is_empty() {
         d.push(Detail::Gap);
-        d.push(Detail::Heading("Instructions".into()));
+        d.push(Detail::Heading("Steps".into()));
         let steps: Vec<String> =
             r.instructions.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, s.as_str())).collect();
         d.push(Detail::Text(steps.join("\n")));
     }
-    let total = r.prep_time_mins + r.cook_time_mins;
+    let number = |n: u32, text: String| Cell::keyed(text, Key::Num(f64::from(n))).dim();
+    let count = |n: usize| number(n as u32, n.to_string());
     Item {
         id: r.meta.id,
         record: "Recipe",
         glyph: ("◉", Tone::Fg),
         cells: vec![
             Cell::text(r.title.as_str()),
-            Cell::keyed(mins(total), Key::Num(total as f64)).dim(),
-            Cell::keyed(r.servings.to_string(), Key::Num(r.servings as f64)).dim(),
+            number(total, mins(total)),
+            number(r.servings.into(), r.servings.to_string()),
             Cell::text(n.list(&r.tags)).dim(),
-            Cell::text(last_cooked.unwrap_or_default()).dim(),
+            Cell::keyed(last.map(|d| d.date().to_string()).unwrap_or_default(), last.map_or(Key::None, dt_key)).dim(),
+            number(r.prep_time_mins, mins(r.prep_time_mins)),
+            number(r.cook_time_mins, mins(r.cook_time_mins)),
+            count(r.ingredients.len()),
+            count(times),
+            when(c, Some(r.meta.created_at)),
         ],
-        status: "Recipe".into(),
+        status: String::new(),
         title: r.title.as_str().into(),
         details: d,
         archived: r.meta.archived_at.is_some(),
@@ -132,26 +180,34 @@ impl View for Recipes {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            always("Title", W::Flex(16)),
-            always("Time", W::Fixed(7)),
-            on("Serves", W::Fixed(6)).number(),
-            on("Tags", W::Fixed(16)),
-            on("Last cooked", W::Fixed(16)),
+            always("Title", W::Flex(16)).about("The recipe's title. No two recipes have the same one."),
+            always("Time", W::Fixed(7)).number().about("Preparation and cooking time together."),
+            on("Serves", W::Fixed(6)).number().about("How many servings the recipe makes as written."),
+            on("Tags", W::Fixed(16)).about("The tags on the recipe."),
+            on("Last cooked", W::Fixed(11))
+                .number()
+                .about("The last day you marked it as cooked. The latest comes first."),
+            off("Prep time", W::Fixed(9)).number().about("How long the preparation takes."),
+            off("Cook time", W::Fixed(9)).number().about("How long it cooks."),
+            off("Ingredients", W::Fixed(11)).number().about("How many ingredients it needs, with the optional ones."),
+            off("Times cooked", W::Fixed(12)).number().about("How often you marked it as cooked."),
+            off("Created", W::Fixed(16)).number().about("When the recipe was added."),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let n = Names::load(cx)?;
         let mut v: Vec<Recipe> = all(cx, archived)?;
-        v.sort_by_key(|r| r.title.as_str().to_lowercase());
-        let cooked = last_cooked(cx)?;
-        Ok(v.iter().map(|r| item(r, &n, self.scale.get(), cooked.get(&r.meta.id).map(|t| ts(cx.clock, *t)))).collect())
+        let cooked = cooked(cx)?;
+        // The one cooked last first; those never cooked at the end.
+        v.sort_by_key(|r| (std::cmp::Reverse(cooked.get(&r.meta.id).map(|c| c.last)), r.title.as_str().to_lowercase()));
+        Ok(v.iter().map(|r| item(r, &n, self.servings(r), cooked.get(&r.meta.id), cx.clock)).collect())
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         vec![
-            (Action::MoreServings, "more servings"),
-            (Action::FewerServings, "fewer"),
-            (Action::ResetServings, "as written"),
             (Action::LogCooked, "cooked it"),
+            (Action::MoreServings, "more servings"),
+            (Action::FewerServings, "fewer servings"),
+            (Action::ResetServings, "servings as written"),
         ]
     }
     fn empty(&self) -> &'static str {
@@ -166,20 +222,15 @@ impl View for Recipes {
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         let Some(it) = it else { return Act::Unhandled };
         let Ok(Some(r)) = get::<Recipe>(cx, it.id) else { return Act::Unhandled };
-        let cur = if self.scale.get() == 0 { r.servings } else { self.scale.get() };
+        let cur = self.servings(&r);
+        let show = |n: u8| {
+            self.scale.set(Some((it.id, n)));
+            Act::Ok(format!("quantities for {n}"))
+        };
         match action {
-            Action::MoreServings => {
-                self.scale.set(cur.saturating_add(1).min(99));
-                Act::Ok(format!("serves {}", self.scale.get()))
-            }
-            Action::FewerServings => {
-                self.scale.set(cur.saturating_sub(1).max(1));
-                Act::Ok(format!("serves {}", self.scale.get()))
-            }
-            Action::ResetServings => {
-                self.scale.set(0);
-                Act::Ok(format!("serves {} (as written)", r.servings))
-            }
+            Action::MoreServings => show(cur.saturating_add(1).min(99)),
+            Action::FewerServings => show(cur.saturating_sub(1).max(1)),
+            Action::ResetServings => show(r.servings),
             Action::LogCooked => Act::Ask(
                 Ask::new("cooked when", Kind::DateTime, "cooked")
                     .prefill(dt(cx.clock.now_civil()))
@@ -200,7 +251,7 @@ impl View for Recipes {
             Err(e) => return Act::Err(e.to_string()),
         };
         let Ok(Some(r)) = get::<Recipe>(cx, it.id) else { return Act::Unhandled };
-        let servings = if self.scale.get() == 0 { r.servings } else { self.scale.get() };
+        let servings = self.servings(&r);
         let entry = match CookedLog::new(c, on, servings) {
             Ok(e) => e,
             Err(e) => return Act::Err(crate::form::plain(&e)),
@@ -210,22 +261,25 @@ impl View for Recipes {
     }
 }
 
-/// When each recipe was last cooked (from the change log).
-fn last_cooked(
-    cx: &Ctx<'_>,
-) -> StoreResult<std::collections::HashMap<idazmahai_core::Id, idazmahai_core::time::Timestamp>> {
-    let rows: Vec<(uuid::Uuid, i64)> = cx.db.read(async |c| {
+/// How often a recipe was cooked.
+struct Cooked {
+    last: DateTime,
+    times: usize,
+}
+
+/// How often each recipe was cooked, and when last (from the change log).
+fn cooked(cx: &Ctx<'_>) -> StoreResult<HashMap<Id, Cooked>> {
+    let rows: Vec<(uuid::Uuid, String, i64)> = cx.db.read(async |c| {
         Ok(sqlx::query_as(
-            "SELECT record_id, max(at) FROM change_log WHERE record_type = 'Recipe' AND action = 'log_cooked' GROUP BY record_id",
+            "SELECT record_id, max(json_extract(after, '$.on')), count(*) FROM change_log \
+             WHERE record_type = 'Recipe' AND action = 'log_cooked' AND after IS NOT NULL GROUP BY record_id",
         )
         .fetch_all(c)
         .await?)
     })?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, at)| {
-            idazmahai_core::time::Timestamp::from_microsecond(at).ok().map(|t| (idazmahai_core::Id(id), t))
-        })
+        .filter_map(|(id, on, n)| Some((Id(id), Cooked { last: on.parse().ok()?, times: n as usize })))
         .collect())
 }
 
@@ -234,16 +288,20 @@ const DESC: usize = 1;
 const PREP: usize = 2;
 const COOK: usize = 3;
 const SERVES: usize = 4;
-const INGR: usize = 5;
-const STEPS: usize = 6;
-const TAGS: usize = 7;
-const RES: usize = 8;
+const TAGS: usize = 5;
+const RES: usize = 6;
+/// The field with the ingredients, one per line as [`ingredient_row`]s.
+pub const INGR: usize = 7;
+/// The field with the steps, one per line.
+pub const STEPS: usize = 8;
 
+/// The lines with something on them. Spaces at the ends stay: a line can start with empty columns.
 fn lines(s: Option<&str>) -> Vec<&str> {
-    s.unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+    s.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect()
 }
 
 fn form(cx: &Ctx<'_>, r: Option<Recipe>) -> StoreResult<Form> {
+    let taken = Taken::load(cx, "SELECT id, title, trashed_at IS NOT NULL FROM recipes")?;
     let g = |f: fn(&Recipe) -> Option<String>| r.as_ref().and_then(f);
     let f = Form::new(
         r.as_ref().map_or("New recipe".into(), |r| format!("Edit recipe — {}", r.title.as_str())),
@@ -255,52 +313,71 @@ fn form(cx: &Ctx<'_>, r: Option<Recipe>) -> StoreResult<Form> {
     .field(Field::new("Prep (min)", Kind::Int).req().saved(g(|r| Some(r.prep_time_mins.to_string()))))
     .field(Field::new("Cook (min)", Kind::Int).req().saved(g(|r| Some(r.cook_time_mins.to_string()))))
     .field(Field::new("Servings", Kind::Int).req().saved(g(|r| Some(r.servings.to_string()))))
-    .field(
-        Field::new("Ingredients", Kind::Long)
-            .req()
-            .saved(g(|r| Some(r.ingredients.iter().map(ingredient_line).collect::<Vec<_>>().join("\n")))),
-    )
-    .field(Field::new("Instructions", Kind::Long).saved(g(|r| {
-        Some(r.instructions.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")).filter(|s| !s.is_empty())
-    })))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|r| keys(&r.tags))))
     .field(
         Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|r| keys(&r.resources))),
+    )
+    .field(
+        Field::new("Ingredients", Kind::Long)
+            .saved(g(|r| Some(r.ingredients.iter().map(ingredient_row).collect::<Vec<_>>().join("\n")))),
+    )
+    .field(
+        Field::new("Steps", Kind::Long)
+            .saved(g(|r| Some(r.instructions.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")))),
     );
     let f = if r.is_none() {
         let mut f = f;
         f.fields[PREP] = f.fields[PREP].clone().prefill("10");
         f.fields[COOK] = f.fields[COOK].clone().prefill("20");
-        f.fields[SERVES] = f.fields[SERVES].clone().prefill("2");
+        let own = options()
+            .iter()
+            .find(|c| c.key == DEFAULT_SERVINGS)
+            .map(|c| cx.options.value(Module::Nutrition, c, cx.clock));
+        f.fields[SERVES] = f.fields[SERVES].clone().prefill(own.unwrap_or_default());
         f
     } else {
         f
     };
-    Ok(f.rules(&[("RE1", SERVES), ("RE3", INGR), ("IN1", INGR)]).plan(cx.clock, move |v| plan(v, r.as_ref())))
+    Ok(f.rules(&[("RE1", SERVES), ("RE3", INGR), ("IN1", INGR)]).plan(cx.clock, move |v| plan(v, r.as_ref(), &taken)))
 }
 
-fn plan(v: &mut Vals<'_>, r: Option<&Recipe>) -> Option<Out> {
+fn plan(v: &mut Vals<'_>, r: Option<&Recipe>, taken: &Taken) -> Option<Out> {
     let c = v.clock;
     let title = v.text(TITLE);
+    if let Some(m) = title.as_ref().and_then(|t| taken.problem(t.as_str(), r.map(|r| r.meta.id), "a recipe")) {
+        v.problem(Some(TITLE), m);
+    }
     let desc = v.text(DESC);
     let prep = v.int(PREP, 0, 24 * 60);
     let cook = v.int(COOK, 0, 7 * 24 * 60);
     let serves = v.int(SERVES, 1, 99);
+    // As typed: an ingredient without a quantity starts with an empty column.
+    let text = v.markdown(INGR);
     let mut ingredients = vec![];
-    for l in lines(v.raw(INGR)) {
+    for l in lines(text.as_ref().map(|t| t.as_str())) {
         match parse_ingredient(l) {
             Ok(i) => ingredients.push(i),
             Err(e) => v.problem(Some(INGR), e),
         }
+    }
+    if lines(text.as_ref().map(|t| t.as_str())).is_empty() {
+        v.problem(Some(INGR), "add at least one ingredient");
+    }
+    let mut names = std::collections::HashSet::new();
+    if let Some(i) = ingredients.iter().find(|i| !names.insert(i.name.as_str().to_lowercase())) {
+        v.problem(Some(INGR), format!("{} is listed twice", i.name.as_str()));
     }
     let mut steps = vec![];
     for l in lines(v.raw(STEPS)) {
         if let Ok(s) = NonEmptyString::parse(l) {
             steps.push(s);
         }
+    }
+    if steps.is_empty() {
+        v.problem(Some(STEPS), "add at least one step");
     }
     let (tags, res) = (refs(v.ids(TAGS)), refs(v.ids(RES)));
     v.stop()?;
