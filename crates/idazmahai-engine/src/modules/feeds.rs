@@ -350,7 +350,7 @@ fn result_lines(r: &SessionResults, race: bool) -> Vec<Detail> {
 }
 
 /// `83.456` seconds as `1:23.456`.
-fn lap(s: rust_decimal::Decimal) -> String {
+pub fn lap(s: rust_decimal::Decimal) -> String {
     let total = s.round_dp(3);
     let mins = (total / rust_decimal::Decimal::from(60)).trunc();
     let rest = total - mins * rust_decimal::Decimal::from(60);

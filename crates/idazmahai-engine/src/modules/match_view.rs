@@ -52,7 +52,7 @@ fn side_tone(s: Option<Side>) -> Tone {
 }
 
 /// What an event is called on its line, and its colour.
-fn event_word(k: EventKind) -> (&'static str, Tone) {
+pub fn event_word(k: EventKind) -> (&'static str, Tone) {
     match k {
         EventKind::Goal => ("Goal", Tone::Ok),
         EventKind::PenaltyGoal => ("Penalty goal", Tone::Ok),
