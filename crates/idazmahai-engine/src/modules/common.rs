@@ -71,6 +71,10 @@ impl Names {
     pub fn of(&self, id: Id) -> String {
         self.map.get(&id).map(|x| x.0.clone()).unwrap_or_else(|| "(removed)".into())
     }
+    /// The name of one id, if it is a known one.
+    pub fn known(&self, id: Id) -> Option<String> {
+        self.map.get(&id).map(|x| x.0.clone())
+    }
     /// Names of references, joined.
     pub fn list<T>(&self, refs: &[Ref<T>]) -> String {
         refs.iter().map(|r| self.of(r.id)).collect::<Vec<_>>().join(", ")

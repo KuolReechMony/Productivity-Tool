@@ -16,6 +16,8 @@ pub mod notifications;
 pub mod nutrition;
 pub mod stat_defs;
 pub mod tasks;
+pub mod trash;
+pub mod usage;
 pub mod weather;
 pub mod wikis;
 

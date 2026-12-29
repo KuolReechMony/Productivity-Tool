@@ -14,6 +14,7 @@
 //! - [`account`] and [`secret`]: setup, unlock, recovery, and handing out recovery secrets.
 //! - [`feeds`]: soccer, F1, films and weather, and the background sync.
 //! - [`data`]: a synchronous facade over the async store.
+//! - [`hours`]: opening hours as a plain week.
 //! - [`input`]: parsing typed dates, durations and periods.
 //! - [`paths`], [`config`], [`clock`]: where data lives, `config.toml`, the system clock.
 //! - [`maintenance`]: the database check (`doctor`) and backups.
@@ -29,6 +30,7 @@ pub mod config;
 pub mod data;
 pub mod feeds;
 pub mod form;
+pub mod hours;
 pub mod icon;
 pub mod input;
 pub mod limits;

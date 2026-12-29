@@ -30,6 +30,8 @@ pub struct Trashed {
     pub title: String,
     /// When it was trashed (µs).
     pub at: i64,
+    /// The record as saved, by field name.
+    pub saved: serde_json::Value,
 }
 
 /// A lifecycle operation.
@@ -82,7 +84,8 @@ macro_rules! registry {
             $(
                 for (id, at) in trashed_ids::<$ty>(conn).await? {
                     if let Some($v) = <$ty as Repo>::get(conn, id).await? {
-                        out.push(Trashed { record: <$ty as Record>::RECORD_TYPE, id, title: $title, at });
+                        let saved = serde_json::to_value(&$v).unwrap_or_default();
+                        out.push(Trashed { record: <$ty as Record>::RECORD_TYPE, id, title: $title, at, saved });
                     }
                 }
             )*

@@ -10,7 +10,7 @@ mod feeds;
 mod food;
 mod items;
 mod lists;
-mod me;
+pub mod me;
 mod money;
 mod notifications;
 mod school;
@@ -108,6 +108,6 @@ pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
         Module::Checklists => Rc::new(lists::Ui),
         Module::Inventory => Rc::new(items::Ui),
         Module::Feeds => Rc::new(feeds::Ui),
-        Module::Account => Rc::new(me::Ui),
+        Module::Account => Rc::new(me::Ui::default()),
     }
 }

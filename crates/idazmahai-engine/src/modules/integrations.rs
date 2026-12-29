@@ -1,88 +1,129 @@
 //! Me → Integrations: the data providers. A provider's API key can be set or
-//! replaced (stored encrypted, shown only as `…abcd`), tested and revoked, and the provider
-//! turned on or off and synced.
+//! replaced (stored encrypted), tested and revoked, and the provider turned on or off and
+//! synced. Rows only say whether there is a key; its last four characters come from
+//! [`key_ending`], when the user asks. Nothing shows more of it than that.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use idazmahai_core::Id;
 use idazmahai_core::integrations::{
     AnyCredential, AuthScheme, Credential, CredentialData, CredentialKind, FetchJob, Integration,
 };
-use idazmahai_core::time::Timestamp;
+use idazmahai_core::time::{Clock, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_store::StoreResult;
 use idazmahai_store::integrations::{calls_since, default_credential};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 
 use super::common::*;
 use crate::action::Action;
-use crate::feeds::call::{Source, get_json};
+use crate::data::Db;
+use crate::feeds::call::{Net, Source, get_json};
 use crate::form::{Kind, plain};
 use crate::screen::*;
 
 /// The Integrations sub-view.
 pub struct Integrations;
 
+/// A provider's sync job: when it runs, and how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// Its name.
+    pub name: String,
+    /// The next run, if one is planned.
+    pub next: Option<String>,
+    /// The last run and its result.
+    pub last: Option<(String, String)>,
+    /// The last run failed.
+    pub failing: bool,
+}
+
+/// The sync jobs of integration `id`.
+pub fn sync_jobs(cx: &Ctx<'_>, id: Id) -> Vec<Job> {
+    let when = |t: Option<Timestamp>| t.map(|t| ts(cx.clock, t));
+    crate::feeds::jobs::jobs(cx.db)
+        .into_iter()
+        .filter(|j| j.integration_id.id == id)
+        .map(|j| Job {
+            name: j.name.as_str().into(),
+            next: when(j.next_run_at),
+            last: j.last_outcome.as_ref().map(|o| (when(j.last_run_at).unwrap_or_default(), o.as_str().into())),
+            failing: j.consecutive_failures > 0,
+        })
+        .collect()
+}
+
+/// The end of the saved key of integration `id` (`****a1b2`), for a moment after the user asks for
+/// it. `None` without a key.
+pub fn key_ending(cx: &Ctx<'_>, id: Id) -> Option<String> {
+    let now = cx.clock.now();
+    let cred = cx.db.read(async |c| default_credential(c, id, now).await).ok()??;
+    Some(format!("****{}", cred.fingerprint.as_str().trim_start_matches('…')))
+}
+
+/// The provider turned the key down at the last call.
+fn refused(cx: &Ctx<'_>, id: Id) -> StoreResult<bool> {
+    let last: Option<Option<i64>> = cx.db.read(async |c| {
+        Ok(sqlx::query_scalar(
+            "SELECT status FROM api_calls WHERE integration_id = ? ORDER BY at DESC, id DESC LIMIT 1",
+        )
+        .bind(id.0)
+        .fetch_optional(c)
+        .await?)
+    })?;
+    Ok(matches!(last.flatten(), Some(401 | 403)))
+}
+
 fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
     let (id, now) = (i.meta.id, cx.clock.now());
     let cred: Option<CredentialData> = cx.db.read(async |c| default_credential(c, id, now).await)?;
     let day = cx.clock.today().to_zoned(cx.clock.tz()).map(|z| z.timestamp()).unwrap_or(Timestamp::UNIX_EPOCH);
     let calls = cx.db.read(async |c| calls_since(c, id, day).await)?;
-    let needs_key = i.auth != AuthScheme::None;
-    let key = match (&cred, needs_key) {
-        (_, false) => "not needed".to_string(),
-        (Some(c), true) => format!("set {}", c.fingerprint.as_str()),
-        (None, true) => "missing".into(),
+    let missing = i.auth != AuthScheme::None && cred.is_none();
+    let key = match i.auth {
+        AuthScheme::None => "Not needed",
+        _ if missing => "Missing",
+        _ => "Saved",
     };
-    let mine: Vec<&FetchJob> = jobs.iter().filter(|j| j.integration_id.id == id).collect();
-    let last_err = mine
-        .iter()
-        .filter(|j| j.consecutive_failures > 0)
-        .find_map(|j| j.last_outcome.as_ref().map(|o| o.as_str().to_string()));
-    let (glyph, status) = if !i.enabled {
-        (("○", Tone::Dim), if needs_key && cred.is_none() { "needs a key" } else { "off" })
-    } else if last_err.is_some() {
-        (("!", Tone::Error), "failing")
+    let mine = || jobs.iter().filter(|j| j.integration_id.id == id);
+    let (glyph, status) = if missing {
+        (("○", Tone::Warn), "Needs a key")
+    } else if !i.enabled {
+        (("○", Tone::Dim), "Off")
+    } else if refused(cx, id)? || mine().any(|j| j.consecutive_failures > 0) {
+        (("!", Tone::Error), "Failing")
     } else {
-        (("●", Tone::Ok), "on")
+        (("●", Tone::Ok), "Working")
     };
+    let source = Source::of(i);
+    let purpose = source.map_or(String::new(), |s| format!("Feeds · {}", s.purpose()));
+    let synced = mine().filter_map(|j| j.last_run_at).max();
+    let key_tone = if missing { Tone::Warn } else { Tone::Dim };
     let mut d = vec![
-        Detail::Heading(format!("{} — {}", i.name.as_str(), Source::of(i).map_or("", Source::purpose))),
-        Detail::Gap,
+        Detail::Kv("Status".into(), status.into(), glyph.1),
+        kv("Used for", purpose.clone()),
+        kv("Address", i.base_url.as_str()),
+        Detail::Kv("Key".into(), key.into(), if missing { Tone::Warn } else { Tone::Fg }),
     ];
-    d.push(Detail::Kv("Status".into(), status.into(), glyph.1));
-    d.push(kv("Address", i.base_url.as_str()));
-    d.push(Detail::Kv("API key".into(), key.clone(), if needs_key && cred.is_none() { Tone::Warn } else { Tone::Fg }));
-    if needs_key {
-        d.push(Detail::Kv("".into(), Source::of(i).map_or("", Source::key_help).into(), Tone::Dim));
+    if missing {
+        d.push(kv("Where to get one", source.map_or("", Source::key_help)));
     }
-    if let Some(c) = &cred
-        && let Some(t) = c.last_used_at
-    {
+    if let Some(t) = cred.as_ref().and_then(|c| c.last_used_at) {
         d.push(kv("Key last used", ts(cx.clock, t)));
     }
     d.push(kv("Calls today", calls.to_string()));
-    if !mine.is_empty() {
-        d.push(Detail::Gap);
-        d.push(Detail::Heading("Sync jobs".into()));
-        for j in mine {
-            let next = j.next_run_at.map(|t| ts(cx.clock, t)).unwrap_or_else(|| "—".into());
-            let tone = if j.consecutive_failures > 0 { Tone::Error } else { Tone::Fg };
-            d.push(Detail::Kv(j.name.as_str().into(), format!("next {next}"), Tone::Fg));
-            if let Some(o) = &j.last_outcome {
-                let when = j.last_run_at.map(|t| ts(cx.clock, t)).unwrap_or_default();
-                d.push(Detail::Kv("".into(), format!("{when}: {}", o.as_str()), tone));
-            }
-        }
-    }
     Ok(Item {
         id,
         record: "",
         glyph,
         cells: vec![
             Cell::text(i.name.as_str()),
-            Cell::text(Source::of(i).map_or("", Source::purpose)).dim(),
+            Cell::text(purpose).dim(),
             Cell::text(status).tone(glyph.1),
-            Cell::text(key).tone(if needs_key && cred.is_none() { Tone::Warn } else { Tone::Dim }),
+            Cell::text(key).tone(key_tone),
             Cell::keyed(calls.to_string(), Key::Num(calls as f64)).dim(),
+            when(cx.clock, synced),
         ],
         status: status.into(),
         title: i.name.as_str().into(),
@@ -101,11 +142,12 @@ impl View for Integrations {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            always("Provider", W::Fixed(14)),
-            on("Used for", W::Flex(10)),
-            always("Status", W::Fixed(12)).badge(),
-            always("Key", W::Fixed(18)),
-            off("Calls", W::Fixed(6)).number(),
+            always("Provider", W::Flex(10)).about("The service the data comes from"),
+            on("Used for", W::Flex(10)).about("What it feeds"),
+            always("Status", W::Fixed(13)).badge().about("Working, failing, off, or waiting for a key"),
+            always("Key", W::Fixed(11)).about("Whether a key is saved. The key itself is never shown"),
+            off("Calls", W::Fixed(6)).number().about("Calls to the provider today"),
+            off("Last sync", W::Fixed(17)).number().about("When its data was last fetched"),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
@@ -149,7 +191,7 @@ impl View for Integrations {
                 cx.db.write(async |tx| tx.enable_integration(id).await.map(|_| ())),
                 format!("{} on", i.name.as_str()),
             ),
-            Action::TestKey => test(cx, &i),
+            Action::TestKey => tested(Check::new(cx, id).and_then(|c| c.run_on(cx))),
             Action::RevokeKey => {
                 let now = cx.clock.now();
                 let cred = cx.db.read(async |c| default_credential(c, id, now).await);
@@ -171,15 +213,23 @@ impl View for Integrations {
     }
     fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
         let (Some(it), "key") = (it, tag) else { return Act::Unhandled };
-        let Some(i) = integration(cx, it.id) else { return Act::Unhandled };
-        let Some(net) = cx.net else { return Act::Err("unlock first".into()) };
-        let secret = SecretString::from(text.trim().to_string());
-        let sealed = match idazmahai_vault::seal_secret(&net.key, &secret) {
-            Ok(s) => s,
-            Err(e) => return Act::Err(plain(&e)),
-        };
-        let (id, now, c) = (i.meta.id, cx.clock.now(), cx.clock);
-        let r = cx.db.write(async |tx| {
+        let key = SecretString::from(text.trim().to_string());
+        tested(save_key(cx, it.id, &key).and_then(|()| Check::new(cx, it.id)).and_then(|c| c.run_on(cx)))
+    }
+}
+
+/// Saves `key` for integration `id` in place of any it had, and turns the integration on. Test it
+/// next, with [`Check`].
+pub fn save_key(cx: &Ctx<'_>, id: Id, key: &SecretString) -> Result<(), String> {
+    let i = integration(cx, id).ok_or("this provider is gone")?;
+    let net = cx.net.ok_or("unlock first")?;
+    if key.expose_secret().trim().is_empty() {
+        return Err("API key is required".into());
+    }
+    let sealed = idazmahai_vault::seal_secret(&net.key, key).map_err(|e| plain(&e))?;
+    let (now, c) = (cx.clock.now(), cx.clock);
+    cx.db
+        .write(async |tx| {
             match default_credential(tx.conn(), id, now).await? {
                 Some(old) => {
                     let AnyCredential::Active(cred) = tx.load_credential(old.meta.id).await? else {
@@ -198,27 +248,55 @@ impl View for Integrations {
                 tx.enable_integration(id).await?;
             }
             Ok(())
-        });
-        match r {
-            Ok(()) => test(cx, &i),
-            Err(e) => Act::Err(store_msg(&e)),
-        }
-    }
+        })
+        .map_err(|e| store_msg(&e))
 }
 
-/// One cheap call to check the key and connection.
-fn test(cx: &Ctx<'_>, i: &Integration) -> Act {
-    let Some(net) = cx.net else { return Act::Err("unlock first".into()) };
-    let Some(src) = Source::of(i) else { return Act::Err("nothing to test".into()) };
-    let (path, query) = src.probe();
-    let started = std::time::Instant::now();
-    match get_json(cx.db, net, src, "test", path, path, &query) {
-        Ok(f) => {
-            if let Some(e) = crate::feeds::omdb::error(&f.json) {
-                return Act::Err(format!("{}: {e}", i.name.as_str()));
-            }
-            Act::Ok(format!("{} works ({} ms)", i.name.as_str(), started.elapsed().as_millis()))
+fn tested(r: Result<String, String>) -> Act {
+    r.map_or_else(Act::Err, Act::Ok)
+}
+
+/// One cheap call to check a provider's key and connection. It waits for the provider, so an
+/// interface runs it on another thread: [`Check::run`] opens a database connection of its own.
+pub struct Check {
+    source: Source,
+    name: String,
+    net: Net,
+    path: PathBuf,
+    clock: Arc<dyn Clock>,
+}
+
+impl Check {
+    /// A check of integration `id`.
+    pub fn new(cx: &Ctx<'_>, id: Id) -> Result<Self, String> {
+        let i = integration(cx, id).ok_or("this provider is gone")?;
+        let net = cx.net.ok_or("unlock first")?;
+        Ok(Self {
+            source: Source::of(&i).ok_or("nothing to test")?,
+            name: i.name.as_str().into(),
+            net: Net::new(net.http.clone(), net.key.clone()),
+            path: cx.db.path().to_path_buf(),
+            clock: cx.db.store().clock_arc(),
+        })
+    }
+
+    /// Calls the provider and says how it went. For another thread than the interface's.
+    pub fn run(self) -> Result<String, String> {
+        let db = Db::open(&self.path, self.clock.clone()).map_err(|e| format!("{e:#}"))?;
+        self.call(&db)
+    }
+
+    fn run_on(self, cx: &Ctx<'_>) -> Result<String, String> {
+        self.call(cx.db)
+    }
+
+    fn call(&self, db: &Db) -> Result<String, String> {
+        let (path, query) = self.source.probe();
+        let started = std::time::Instant::now();
+        let f = get_json(db, &self.net, self.source, "test", path, path, &query)?;
+        match crate::feeds::omdb::error(&f.json) {
+            Some(e) => Err(format!("{}: {e}", self.name)),
+            None => Ok(format!("{} works ({} ms)", self.name, started.elapsed().as_millis())),
         }
-        Err(e) => Act::Err(e),
     }
 }
