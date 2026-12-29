@@ -1180,27 +1180,18 @@ dependencies = [
  "arboard",
  "directories",
  "idazmahai-core",
+ "idazmahai-engine",
  "idazmahai-store",
  "idazmahai-vault",
  "jiff",
- "qrcode",
  "ratatui",
  "rfd",
- "rust_decimal",
- "rustls",
  "secrecy",
- "serde",
- "serde_json",
  "sqlx",
  "tempfile",
  "time",
- "tokio",
- "toml",
  "totp-rs",
  "unicode-width",
- "ureq",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -1215,6 +1206,32 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "idazmahai-engine"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "idazmahai-core",
+ "idazmahai-store",
+ "idazmahai-vault",
+ "jiff",
+ "qrcode",
+ "rust_decimal",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "toml",
+ "totp-rs",
+ "ureq",
  "url",
  "uuid",
 ]

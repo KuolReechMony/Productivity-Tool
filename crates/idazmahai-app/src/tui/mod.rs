@@ -1,21 +1,15 @@
 //! The terminal UI.
 //!
 //! - [`app`]: the state machine (keys in, state and [`app::Effect`]s out).
-//! - [`screen`]: what a module screen provides; [`modules`]: the screens themselves.
-//! - [`form`] and [`picker`]: edit forms with per-field checks, calendar and list pickers.
-//! - [`records`]: trash, restore, purge, archive and history for every record type.
-//! - [`view`] and [`style`]: rendering.
+//! - [`keymap`]: which key runs which of the engine's actions.
+//! - [`view`], [`weather_chart`], [`comparison`], [`icons`] and [`style`]: rendering.
 //! - [`run`]: owns the terminal (raw mode, `$EDITOR` suspension, clipboard, Save dialog,
 //!   auto-lock on idle).
 
 pub mod app;
-pub mod form;
+pub mod comparison;
 pub mod icons;
-pub mod modules;
-pub mod picker;
-pub mod records;
-pub mod screen;
-pub mod stats;
+pub mod keymap;
 pub mod style;
 pub mod view;
 pub mod weather_chart;

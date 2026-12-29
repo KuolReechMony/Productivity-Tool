@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use idazmahai_app::clock::SystemClock;
-use idazmahai_app::config::Config;
-use idazmahai_app::data::Db;
-use idazmahai_app::paths::Paths;
+use idazmahai_app::tui;
 use idazmahai_app::tui::app::{App, LineNumbers};
-use idazmahai_app::{cli, tui};
 use idazmahai_core::Clock;
+use idazmahai_engine::clock::SystemClock;
+use idazmahai_engine::config::Config;
+use idazmahai_engine::data::Db;
+use idazmahai_engine::maintenance;
+use idazmahai_engine::paths::Paths;
 use idazmahai_vault::Vault;
 
 const HELP: &str = "\
@@ -74,11 +75,11 @@ fn real_main() -> Result<()> {
 
     match cmd {
         Cmd::Doctor => {
-            print!("{}", cli::doctor(&paths, &config, clock)?);
+            print!("{}", maintenance::doctor(&paths, &config, clock)?);
             Ok(())
         }
         Cmd::Backup => {
-            let p = cli::backup(&paths, &config, clock)?;
+            let p = maintenance::backup(&paths, &config, clock)?;
             println!("backup written: {}", p.display());
             Ok(())
         }

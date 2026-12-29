@@ -162,6 +162,8 @@ Conventions the checks rely on:
   line there (`PRINT_CHECKSUMS=1 cargo test -p idazmahai-store --test migrations -- --nocapture`).
   `sqlx::query!` won't compile until queries match the schema.
 - `idazmahai-core` does no I/O and never reads the system clock (use `Clock`).
+- Checks, lists, forms and messages belong in `idazmahai-engine`, which never mentions a key or a
+  screen; an interface crate only draws and passes on input.
 - All writes go through `Store::write`, which writes the change log in the same transaction.
 - Secrets never reach logs, the change log or the API call log.
 - Every public item has a `///` comment (missing docs fail the build).

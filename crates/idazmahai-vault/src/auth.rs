@@ -91,6 +91,18 @@ impl Default for Vault {
     }
 }
 
+/// The shortest password that can be chosen, in characters.
+pub const MIN_PASSWORD_CHARS: usize = 8;
+
+/// Checks a password being chosen (at setup, a change or a reset). Every method that sets a
+/// password runs it; call it earlier to tell the user while they type.
+pub fn check_new_password(new: &SecretString) -> DomainResult<()> {
+    if new.expose_secret().chars().count() < MIN_PASSWORD_CHARS {
+        return Err(DomainError::invalid("password", format!("use at least {MIN_PASSWORD_CHARS} characters")));
+    }
+    Ok(())
+}
+
 impl Vault {
     /// A vault with the production Argon2id cost ([`KdfParams::RECOMMENDED`]).
     pub fn new() -> Self {
@@ -109,10 +121,8 @@ impl Vault {
         username: NonEmptyString,
         password: &SecretString,
     ) -> DomainResult<(AuthConfig, DataKey, SecretString)> {
+        check_new_password(password)?;
         let pw = password.expose_secret().as_bytes();
-        if pw.is_empty() {
-            return Err(DomainError::invalid("password", "must not be empty"));
-        }
         let phc = hash_secret(self.params, pw);
         let salt: [u8; 16] = random();
         let key = DataKey::generate(1);
@@ -158,6 +168,8 @@ impl Vault {
         new: &SecretString,
         code: Option<&str>,
     ) -> DomainResult<()> {
+        // First, so a refused new password doesn't use up a code or count as a failed login.
+        check_new_password(new)?;
         // A recovery code may stand in for the authenticator code here.
         let key = self.attempt(auth, clock, |v, a| v.check_login(a, clock, old, code, true))?;
         self.set_password(auth, clock, new, &key)
@@ -172,6 +184,8 @@ impl Vault {
         code: &str,
         new: &SecretString,
     ) -> DomainResult<DataKey> {
+        // First, so a refused new password doesn't use up the code.
+        check_new_password(new)?;
         let key = self.attempt(auth, clock, |_, a| {
             let normalized = Zeroizing::new(code.trim().to_lowercase());
             let t = a
@@ -203,6 +217,7 @@ impl Vault {
         phrase: &SecretString,
         new: &SecretString,
     ) -> DomainResult<DataKey> {
+        check_new_password(new)?;
         let key = self.attempt(auth, clock, |_, a| {
             let entropy = recovery_key_entropy(phrase)?;
             open_escrow(&a.recovery_key, &entropy)
@@ -238,10 +253,8 @@ impl Vault {
         new: &SecretString,
         key: &DataKey,
     ) -> DomainResult<()> {
+        check_new_password(new)?;
         let pw = new.expose_secret().as_bytes();
-        if pw.is_empty() {
-            return Err(DomainError::invalid("password", "must not be empty"));
-        }
         let phc = hash_secret(self.params, pw);
         let salt: [u8; 16] = random();
         auth.wrapped_data_key = Redacted(wrap_data_key(&phc, pw, &salt, key)?);

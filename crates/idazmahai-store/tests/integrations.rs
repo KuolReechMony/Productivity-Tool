@@ -17,7 +17,7 @@ const API_KEY: &str = "bbd_live_9f8e7d6c5b4a3210";
 
 fn key(c: &dyn Clock) -> DataKey {
     Vault::with_params(KdfParams::INSECURE_FOR_TESTS)
-        .setup(c, s("me"), &SecretString::from("pw".to_string()))
+        .setup(c, s("me"), &SecretString::from("correct horse".to_string()))
         .unwrap()
         .1
 }

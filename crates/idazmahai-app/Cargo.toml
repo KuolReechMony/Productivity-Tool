@@ -1,6 +1,6 @@
 [package]
 name = "idazmahai-app"
-description = "The `idazmahai` binary: configuration, data directory, account service and the terminal UI."
+description = "The `idazmahai` binary: the terminal UI (drawing and keys) on top of idazmahai-engine."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -12,29 +12,20 @@ path = "src/main.rs"
 
 [dependencies]
 idazmahai-core.workspace = true
-idazmahai-store.workspace = true
 idazmahai-vault.workspace = true
-tokio.workspace = true
-jiff.workspace = true
-uuid.workspace = true
-url.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+idazmahai-engine.workspace = true
 secrecy = "0.10"
 ratatui = { version = "0.30", features = ["widget-calendar"] }
 time = "0.3"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-qrcode = { version = "0.14", default-features = false }
-rust_decimal.workspace = true
 directories = "6"
-toml = "1"
 anyhow = "1"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-sqlx.workspace = true
 
 [dev-dependencies]
+idazmahai-store.workspace = true
+jiff.workspace = true
+sqlx.workspace = true
 unicode-width = "0.2"
 tempfile = "3"
 totp-rs = "5"

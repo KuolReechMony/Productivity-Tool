@@ -4,7 +4,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::screen::Tone;
+use idazmahai_engine::screen::Tone;
 
 /// Background.
 pub const BG: Color = Color::Rgb(0x0E, 0x14, 0x16);

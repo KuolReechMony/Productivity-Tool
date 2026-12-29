@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use idazmahai_app::data::Db;
 use idazmahai_app::tui::app::{App, Effect, LineNumbers, Screen};
 use idazmahai_app::tui::view;
 use idazmahai_core::Clock;
 use idazmahai_core::nutrition::Recipe;
 use idazmahai_core::time::{FakeClock, Span};
+use idazmahai_engine::data::Db;
 use idazmahai_vault::{KdfParams, Vault};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;

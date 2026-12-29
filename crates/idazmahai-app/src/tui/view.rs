@@ -10,10 +10,13 @@ use ratatui::widgets::{Block, Borders, Cell as TCell, Clear, Paragraph, Row as T
 use secrecy::ExposeSecret;
 
 use super::app::{App, LineNumbers, LoginMethod, Purpose, Screen, SecretKind};
-use super::picker::{Calendar, List, Picker, Row};
-use super::screen::{Detail, W};
+use super::keymap::window;
 use super::style::*;
-use crate::input::fmt_dt;
+use super::{comparison, icons, weather_chart};
+use idazmahai_engine::charts::Chart;
+use idazmahai_engine::input::fmt_dt;
+use idazmahai_engine::picker::{Calendar, List, Picker, Row};
+use idazmahai_engine::screen::{Col, Detail, W};
 
 fn block(title: impl Into<Line<'static>>) -> Block<'static> {
     Block::new().borders(Borders::ALL).border_style(fg(BORDER)).title(title)
@@ -266,7 +269,7 @@ fn draw_messages(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_top(f: &mut Frame, app: &App, r: Rect) {
     let m = app.module();
-    let mut right = format!("{}:{}", m.key, m.name.to_uppercase());
+    let mut right = format!("{}:{}", window(m.module), m.name.to_uppercase());
     if m.views.len() > 1 {
         right.push_str(&format!(" · {}", app.view().name().to_uppercase()));
     }
@@ -315,7 +318,7 @@ fn draw_rail(f: &mut Frame, app: &App, r: Rect) {
         };
         lines.push(Line::from(vec![
             bar.clone(),
-            Span::styled(m.key.to_string(), num),
+            Span::styled(window(m.module).to_string(), num),
             Span::styled(pad(icon), icon_style),
         ]));
         lines.push(Line::from(vec![bar, Span::styled(pad(m.name.to_string()), style)]));
@@ -372,7 +375,7 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
         extra.push("+archived".into());
     }
     let title = Line::from(vec![
-        Span::styled(format!(" {} ", m.key), fg(KEY).add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {} ", window(m.module)), fg(KEY).add_modifier(Modifier::BOLD)),
         Span::styled(format!("{}{sub} ", m.name), fg(FG).add_modifier(Modifier::BOLD)),
         Span::styled(format!("({}) {}", app.rows.len(), extra.join("  ")), fg(DIM)),
     ]);
@@ -382,7 +385,8 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
     f.render_widget(b, r);
     if app.rows.is_empty() {
         let txt = if app.search.is_empty() && app.status_filter.is_none() {
-            view.empty().to_string()
+            let new = if view.lifecycle() || app.own_keys().iter().any(|(k, _)| *k == "n") { ": [n] new" } else { "" };
+            format!("{}{new}", view.empty())
         } else {
             "nothing matches · [Esc] clear".to_string()
         };
@@ -392,11 +396,14 @@ fn draw_list(f: &mut Frame, app: &App, r: Rect) {
     }
     // A side-list view on a terminal too narrow for the right pane shows its rows here instead.
     let side_list_here = view.side_list() && f.area().width < 90;
-    if !side_list_here && let Some(canvas) = app.selected().and_then(|it| view.canvas(it)) {
-        canvas.draw(inner, f.buffer_mut());
+    if !side_list_here && let Some(chart) = app.selected().and_then(|it| view.chart(it)) {
+        match chart {
+            Chart::Weather(d) => weather_chart::draw(&d, app.nerd_font, inner, f.buffer_mut()),
+            Chart::Comparison(c) => comparison::draw(&c, inner, f.buffer_mut()),
+        }
         return;
     }
-    let cols: Vec<(usize, super::screen::Col)> =
+    let cols: Vec<(usize, Col)> =
         view.columns().into_iter().enumerate().filter(|(_, c)| inner.width >= c.min_list_width).collect();
     let mut widths =
         vec![Constraint::Length(if app.line_numbers == LineNumbers::Off { 0 } else { 3 }), Constraint::Length(1)];
@@ -526,6 +533,14 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
                 Span::styled(if k.chars().count() >= 15 { format!("{k} ") } else { format!("{k:<15}") }, fg(DIM)),
                 Span::styled(v.clone(), fg(tone(*t))),
             ])),
+            Detail::IconKv(i, k, v, t) => {
+                let g = icons::glyph(*i, app.nerd_font);
+                let k = if g.is_empty() { k.clone() } else { format!("{g} {k}") };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{k:<15}"), fg(DIM)),
+                    Span::styled(v.clone(), fg(tone(*t))),
+                ]));
+            }
             Detail::Text(t) => lines.extend(t.lines().map(|l| Line::from(l.to_string()))),
             Detail::Markdown(m) => lines.extend(markdown(m)),
             Detail::Gap => lines.push(Line::from("")),
@@ -538,14 +553,16 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
                     })
                     .collect::<Vec<_>>(),
             )),
-            Detail::Big(big, side, t) => {
+            Detail::Big { value: big, unit, icon, side, tone: t } => {
+                let first = format!("{unit}  {}", icon.map_or("", |i| icons::glyph(i, app.nerd_font)));
+                let side: Vec<&str> = std::iter::once(first.as_str()).chain(side.iter().map(String::as_str)).collect();
                 let style = fg(tone(*t)).add_modifier(Modifier::BOLD);
                 match big_digits(big) {
                     Some(rows) => {
                         for (i, row) in rows.into_iter().enumerate() {
                             let mut spans = vec![Span::styled(row, style), Span::raw("  ")];
                             if let Some(s) = side.get(i) {
-                                spans.push(Span::styled(s.clone(), if i == 0 { style } else { fg(FG) }));
+                                spans.push(Span::styled(s.to_string(), if i == 0 { style } else { fg(FG) }));
                             }
                             lines.push(Line::from(spans));
                         }
@@ -573,7 +590,7 @@ fn draw_right(f: &mut Frame, app: &App, r: Rect) {
     if !app.view().paged() {
         lines.push(Line::from(""));
         // `e` is "edit" unless this view uses it for something else (Integrations: on/off).
-        let own_e = app.view().keys_for(Some(it)).iter().any(|(k, _)| *k == "e");
+        let own_e = app.own_keys().iter().any(|(k, _)| *k == "e");
         let footer: &[(&str, &str)] = if own_e { &[("Esc", "close")] } else { &[("e", "edit"), ("Esc", "close")] };
         lines.push(Line::from(keys(footer, DIM)));
     }

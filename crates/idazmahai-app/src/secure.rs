@@ -1,8 +1,8 @@
-//! Getting a recovery secret out of the app safely: copy to the clipboard, or save to a file
-//! the user picks in the system's Save dialog. Nothing here logs the secret.
+//! The clipboard and the system's Save dialog, for getting a recovery secret out of the app.
+//! Nothing here logs the secret.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Copies `text` to the system clipboard. Also sends it through the terminal (OSC 52), which
 /// reaches the local clipboard over SSH in terminals that support it. Returns how it was copied.
@@ -60,30 +60,6 @@ pub fn save_dialog(suggested: &str) -> Result<Option<PathBuf>, String> {
     Ok(d.save_file())
 }
 
-/// Writes a secret to `path`, readable only by the user on Unix (mode 0600). Refuses to
-/// overwrite an existing file.
-pub fn write_secret(path: &Path, contents: &str) -> std::io::Result<()> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(path)?;
-    f.write_all(contents.as_bytes())?;
-    f.write_all(b"\n")?;
-    f.sync_all()
-}
-
-/// Expands a leading `~` in a typed path.
-pub fn expand_home(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/").or(p.strip_prefix("~\\")), directories::UserDirs::new()) {
-        (Some(rest), Some(u)) => u.home_dir().join(rest),
-        _ => PathBuf::from(p),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,19 +72,5 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(osc52("hi"), "\x1b]52;c;aGk=\x07");
-    }
-
-    #[test]
-    fn secret_files_are_private_and_never_overwritten() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("key.txt");
-        write_secret(&p, "one two").unwrap();
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one two\n");
-        assert!(write_secret(&p, "x").is_err());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-        }
     }
 }

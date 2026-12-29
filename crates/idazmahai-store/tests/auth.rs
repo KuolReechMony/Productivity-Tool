@@ -137,9 +137,9 @@ async fn rule_au7_au8_recovery_escrows_round_trip() {
     let loaded = load_auth(&mut r).await.unwrap().unwrap();
     assert_eq!(loaded, a);
     let mut x = loaded.clone();
-    v().reset_password_with_recovery_key(&mut x, st.clock(), &phrase, &pw("one")).unwrap();
+    v().reset_password_with_recovery_key(&mut x, st.clock(), &phrase, &pw("first new one")).unwrap();
     let mut y = loaded.clone();
-    v().reset_password_with_recovery_code(&mut y, st.clock(), codes[2].expose_secret(), &pw("two")).unwrap();
+    v().reset_password_with_recovery_code(&mut y, st.clock(), codes[2].expose_secret(), &pw("second new one")).unwrap();
     // AU8: an account row without a recovery key is rejected
     let e = idazmahai_store::StoreError::from(
         sqlx::query("UPDATE auth_config SET recovery_key_hash = NULL").execute(st.raw_writer()).await.unwrap_err(),

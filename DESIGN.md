@@ -298,12 +298,16 @@ idazmahai-core    records, verified values (Money, Email, Percent, …), status 
 idazmahai-store   SQLite: migrations, repositories, rules that need other records, the change
                   log, archive/trash/purge, series generation, list queries.
 idazmahai-vault   password and two-factor login, recovery, the key hierarchy, secret encryption.
-idazmahai-app     the `idazmahai` binary: paths, config, account service, doctor/backup, feed
-                  clients and the sync worker (`feeds/`), and the terminal UI (`tui/`).
+idazmahai-engine  everything an interface needs and no interface: the workspace (login, lists,
+                  search, actions, forms), every module's views, statistics and notifications,
+                  paths, config, doctor/backup, feed clients and the sync worker (`feeds/`).
+idazmahai-app     the `idazmahai` binary: the terminal UI, only keys and drawing (`tui/`).
 xtask             `cargo xtask rule-coverage`.
 ```
-`core` depends on nothing in the workspace; `store` and `vault` depend only on `core`; `app`
-puts them together.
+`core` depends on nothing in the workspace; `store` and `vault` depend only on `core`;
+`engine` puts them together and knows no key, colour, terminal or window; `app` depends on
+`engine`. Another interface is another crate beside `app`; removing the terminal UI is
+removing `app`.
 
 ### Where a rule is enforced
 In the lowest layer that can see everything it needs: in `core` if one record is enough
@@ -318,7 +322,7 @@ record, calls the domain method (pure; returns the new value or the rules it bro
 passes before and after to a `create_*` / `save_*` method. That runs the cross-record rules,
 writes the row and one change-log row, and the caller commits. Dropping the transaction
 without committing rolls everything back. Reads use a separate pool of read-only connections.
-The UI calls the store through a small synchronous wrapper (`data::Db`).
+The engine calls the store through a small synchronous wrapper (`data::Db`).
 
 ### Database
 One SQLite file in WAL mode, with foreign keys, `secure_delete` and STRICT tables. Migrations
@@ -328,17 +332,37 @@ every `sqlx::query!` is checked against the schema at compile time. Lifecycle (t
 purge) works for any table from its foreign keys: `RESTRICT` is a required link, `SET NULL`
 an optional one, `CASCADE` a list entry.
 
-### The UI
-`tui/app.rs` holds the state and handles keys; `tui/view.rs` draws a frame from it and
-nothing else. Each sub-view is a `View` (`tui/modules/*.rs`): its columns, how it loads
-rows, its keys and actions, and its forms. A form (`tui/form.rs`) is a list of fields plus a
-plan that replays the edit as domain calls; the same plan is run as a dry run for the ✓/✗
-checks and for real on save. Fields can be made a from/to pair (`Form::range`), which is what
-lets the end count from the start and a whole range be typed into the start. A paged view
-(weather) draws its own picture through `View::canvas`; a side-list view (Stats, `tui/stats.rs`)
-lists its rows in the right pane and draws the comparison in the main one. Notifications
-(`modules/notifications.rs`) borrows each module's own rows and passes keys to that module's
-view (`View::keys_for`). Each module's statistics are in `modules/stat_defs.rs`.
+### The engine
+`workspace.rs` is the state behind the screens, and the only thing an interface talks to. It
+opens locked (`Workspace::access`): `setup`, `unlock`, `recover`, `lock` and the two-factor and
+password methods check what was typed and answer in plain words. Unlocked, it holds the current
+list (`rows`, `cursor`, `search`, `sort`) and the open `form`. `Workspace::actions` says what the
+selected row offers as `Action`s with labels, never keys; `Workspace::run` does one and returns
+what it still needs: nothing, an answer to a question (`Next::Ask`, passed to `answer`), or a
+guided flow (`Next::Flow`: a password change, two-factor, a confirmed purge). Results and
+refusals are in `toast` and `messages`.
+
+Each sub-view is a `View` (`modules/*.rs`): its columns, how it loads rows, its actions and its
+forms. A form (`form.rs`) is a list of fields plus a plan that replays the edit as domain calls;
+the same plan is run as a dry run for the ✓/✗ checks and for real on save.
+`Form::preview(field, text)` runs those checks on text that is still being typed and returns
+every broken rule, with its field, without staging anything; `Ask::check` does the same for a
+single question. Fields can be made a from/to pair (`Form::range`), which is what
+lets the end count from the start and a whole range be typed into the start. A
+picture is data (`charts.rs`, from `View::chart`): the weather's day chart (a paged view) and the
+Stats comparison (`stats.rs`, a side-list view). Icons are names (`icon.rs`) with a plain
+character each. Notifications (`modules/notifications.rs`) borrows each module's own rows and
+passes actions to that module's view (`View::actions_for`). Each module's statistics are in
+`modules/stat_defs.rs`.
+
+Workspace calls run to the end before they return. The slow ones (logging in and anything else
+with a password; a film search, a key test, `sync_now` without the worker, `check_feeds`) should
+not run on a window's drawing thread.
+
+### The terminal UI
+`tui/keymap.rs` is the one place that gives actions keys. `tui/app.rs` wraps a `Workspace`, turns
+keys into its calls and collects typed answers; `tui/view.rs` draws a frame from it and nothing
+else.
 
 ### Feeds
 `feeds/http.rs` is the HTTP client (rustls, no C toolchain needed on Windows) behind a trait
@@ -349,6 +373,7 @@ integrations, tracking lists and jobs and runs them; `worker.rs` is the backgrou
 ### Tests
 Core tests run the rules with a fake clock; store tests open a fresh database per test and
 also insert bad rows with raw SQL to prove the database refuses them; vault tests cover
-login, two-factor, recovery and lockout; app tests drive the whole TUI with key presses
-against recorded provider replies. Every rule in `RULES` has a test named `rule_<id>_…`, and
+login, two-factor, recovery and lockout; engine tests drive every module through the workspace,
+with actions and values, against recorded provider replies; app tests drive the terminal UI with
+key presses. Every rule in `RULES` has a test named `rule_<id>_…`, and
 `cargo xtask rule-coverage --strict` fails if one is missing or a test names an unknown id.

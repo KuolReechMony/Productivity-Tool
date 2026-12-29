@@ -1,0 +1,124 @@
+//! Accounts: setup, lock and unlock, recovery, two-factor, and the checks on what is typed.
+
+mod common;
+
+use common::{PASS, clock, fresh, locked, pw, vault};
+use idazmahai_core::Clock;
+use idazmahai_core::settings::Module;
+use idazmahai_core::time::Span;
+use idazmahai_engine::action::Action;
+use idazmahai_engine::data::Db;
+use idazmahai_engine::screen::Flow;
+use idazmahai_engine::secret::{SecretKind, qr_squares};
+use idazmahai_engine::workspace::{Access, RecoverWith, Workspace, check_password_pair, check_username};
+use secrecy::ExposeSecret;
+
+#[test]
+fn setup_checks_what_is_typed() {
+    assert!(check_username("  ").is_err() && check_username("kuol").is_ok());
+    assert!(check_password_pair(&pw("short"), None).unwrap_err().contains("8 characters"));
+    assert!(check_password_pair(&pw(PASS), Some(&pw("correct horsf"))).unwrap_err().contains("don't match"));
+    let mut t = locked(clock("2026-12-14T10:00:00", "UTC"), |_| ());
+    assert_eq!(t.ws.access(), Access::Setup);
+    assert!(t.ws.setup(" ", &pw(PASS), &pw(PASS)).is_err());
+    assert!(t.ws.setup("kuol", &pw("short"), &pw("short")).is_err());
+    assert!(t.ws.setup("kuol", &pw(PASS), &pw("correct horsf")).is_err());
+    assert_eq!(t.ws.access(), Access::Setup, "a refused setup creates nothing");
+    let phrase = t.ws.setup(" kuol ", &pw(PASS), &pw(PASS)).unwrap();
+    assert_eq!(phrase.expose_secret().split_whitespace().count(), 24);
+    assert_eq!((t.ws.access(), t.ws.username.as_str()), (Access::Open, "kuol"));
+    assert_eq!(t.ws.module().module, Module::Notifications, "opens on what needs handling");
+}
+
+#[test]
+fn lock_keeps_the_form_and_a_failed_unlock_survives_a_restart() {
+    let mut t = fresh();
+    t.go(Module::Tasks, "Open");
+    t.new_form(&[(0, "Half typed")]);
+    assert!(t.ws.lock());
+    assert!(!t.ws.lock(), "locked already");
+    assert_eq!(t.ws.access(), Access::Locked);
+    assert!(t.ws.unlock(&pw("wrong password"), None).is_err());
+    assert!(t.ws.unsaved(), "the open form is kept");
+    let path = t.dir.path().join("idazmahai.db");
+    drop(t.ws);
+    let db = Db::open(&path, t.clock.clone()).unwrap();
+    let auth = db.read(async |c| idazmahai_store::auth::load_auth(c).await).unwrap().unwrap();
+    assert_eq!(auth.failed_attempts, 1);
+    let mut ws = Workspace::new(db, vault()).unwrap();
+    assert_eq!((ws.access(), ws.username.as_str()), (Access::Locked, "kuol"));
+    ws.unlock(&pw(PASS), None).unwrap();
+    assert!(ws.unlocked());
+}
+
+#[test]
+fn recovery_key_and_password_change() {
+    let mut t = fresh();
+    let phrase = pw(&t.phrase);
+    t.ws.lock();
+    let new = pw("battery staple");
+    assert!(t.ws.recover(RecoverWith::Key, &phrase, &pw("short"), &pw("short")).is_err());
+    assert!(t.ws.recover(RecoverWith::Key, &pw("not the key"), &new, &new).is_err());
+    assert_eq!(t.ws.access(), Access::Locked);
+    t.ws.recover(RecoverWith::Key, &phrase, &new, &new).unwrap();
+    let third = pw("third password");
+    assert!(t.ws.change_password(&pw(PASS), &third, &third, None).is_err(), "the old password is gone");
+    assert!(t.ws.change_password(&new, &third, &pw("third passwort"), None).is_err());
+    t.ws.change_password(&new, &third, &third, None).unwrap();
+    t.ws.lock();
+    t.ws.unlock(&third, None).unwrap();
+}
+
+#[test]
+fn two_factor_from_start_to_end() {
+    let mut t = fresh();
+    t.go(Module::Account, "Security");
+    assert!(t.act(Action::DisableTwoFactor).is_none(), "off already");
+    assert!(t.refused().contains("already off"));
+    assert!(matches!(t.act(Action::EnableTwoFactor), Some(Flow::EnableTwoFactor)));
+    // Giving up leaves nothing behind.
+    t.ws.begin_two_factor().unwrap();
+    t.ws.cancel_two_factor();
+    assert!(t.ws.confirm_two_factor("000000").is_err());
+    assert!(!t.ws.needs_code);
+
+    let s = t.ws.begin_two_factor().unwrap();
+    let qr = qr_squares(s.uri.expose_secret()).expect("a QR code");
+    assert!(qr.len() > 20 && qr.iter().all(|r| r.len() == qr.len()));
+    let base32 = s.base32.expose_secret().to_string();
+    let clock = t.clock.clone();
+    let code = move || {
+        let secret = totp_rs::Secret::Encoded(base32.clone()).to_bytes().unwrap();
+        let totp = totp_rs::TOTP::new_unchecked(totp_rs::Algorithm::SHA1, 6, 0, 30, secret, None, String::new());
+        totp.generate(clock.now().as_second() as u64)
+    };
+    let codes = t.ws.confirm_two_factor(&code()).unwrap();
+    let codes: Vec<&str> = codes.expose_secret().lines().collect();
+    assert_eq!(codes.len(), 10);
+    assert!(t.act(Action::EnableTwoFactor).is_none(), "on already");
+
+    t.ws.lock();
+    t.clock.advance(Span::new().minutes(1));
+    assert!(t.ws.unlock(&pw(PASS), None).is_err(), "needs a code now");
+    t.ws.unlock(&pw(PASS), Some(&code())).unwrap();
+    // A forgotten password, reset with a recovery code.
+    t.ws.lock();
+    let new = pw("battery staple");
+    t.ws.recover(RecoverWith::Code, &pw(codes[0]), &new, &new).unwrap();
+    t.clock.advance(Span::new().minutes(1));
+    assert_eq!(t.ws.new_recovery_codes(&code()).unwrap().expose_secret().lines().count(), 10);
+    t.clock.advance(Span::new().minutes(1));
+    t.ws.disable_two_factor(&new, &code()).unwrap();
+    t.ws.lock();
+    t.ws.unlock(&new, None).unwrap();
+}
+
+#[test]
+fn secrets_are_saved_to_new_files_only() {
+    let t = fresh();
+    let file = t.dir.path().join(SecretKind::RecoveryKey.file_name());
+    t.ws.save_secret(SecretKind::RecoveryKey, &pw(&t.phrase), &file).unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(&t.phrase) && saved.contains("kuol"));
+    assert!(t.ws.save_secret(SecretKind::RecoveryKey, &pw(&t.phrase), &file).is_err(), "never overwrites");
+}

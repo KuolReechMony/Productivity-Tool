@@ -8,7 +8,7 @@
 
 mod auth;
 
-pub use auth::{TotpEnrollment, Vault};
+pub use auth::{MIN_PASSWORD_CHARS, TotpEnrollment, Vault, check_new_password};
 pub use secrecy::{ExposeSecret, SecretBox, SecretString};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};

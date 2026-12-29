@@ -87,17 +87,17 @@ fn rule_au3_lockout_doubles_up_to_fifteen_minutes() {
     let c = c();
     let (mut a, _) = setup(&c);
     for _ in 0..4 {
-        assert!(v().unlock(&mut a, &c, &pw("x"), None).unwrap_err().has_rule("AU2"));
+        assert!(v().unlock(&mut a, &c, &pw("another one"), None).unwrap_err().has_rule("AU2"));
     }
     assert!(a.locked_until.is_none());
-    v().unlock(&mut a, &c, &pw("x"), None).unwrap_err();
+    v().unlock(&mut a, &c, &pw("another one"), None).unwrap_err();
     assert_eq!(a.locked_until, Some(c.now() + 30.seconds()));
     // even the right password is refused while locked
     assert!(v().unlock(&mut a, &c, &pw(PW), None).unwrap_err().has_rule("AU3"));
     let mut last = 30;
     for _ in 0..8 {
         c.advance(16.minutes());
-        v().unlock(&mut a, &c, &pw("x"), None).unwrap_err();
+        v().unlock(&mut a, &c, &pw("another one"), None).unwrap_err();
         let secs = (a.locked_until.unwrap() - c.now()).get_seconds();
         assert_eq!(secs, (last * 2).min(900));
         last = secs;
@@ -114,12 +114,12 @@ fn rule_au4_change_password_rewraps_data_key() {
     let stored = encrypt(&k, b"api-key-123");
     let salt_before = a.kek_salt.clone();
     c.advance(1.hour());
-    assert!(v().change_password(&mut a, &c, &pw("wrong"), &pw("new pw"), None).is_err());
-    v().change_password(&mut a, &c, &pw(PW), &pw("new pw"), None).unwrap();
+    assert!(v().change_password(&mut a, &c, &pw("wrong"), &pw("new password"), None).is_err());
+    v().change_password(&mut a, &c, &pw(PW), &pw("new password"), None).unwrap();
     assert_ne!(a.kek_salt, salt_before);
     assert_eq!(a.password_changed_at, c.now());
     assert!(v().unlock(&mut a, &c, &pw(PW), None).is_err());
-    let k2 = v().unlock(&mut a, &c, &pw("new pw"), None).unwrap();
+    let k2 = v().unlock(&mut a, &c, &pw("new password"), None).unwrap();
     // secrets were not re-encrypted and still open with the same data key
     assert_eq!(decrypt(&k2, &stored).unwrap().as_slice(), b"api-key-123");
 }
@@ -189,8 +189,11 @@ fn secrets_never_appear_in_debug_or_serialized_record() {
 fn change_password_accepts_a_recovery_code() {
     let c = c();
     let (mut a, _, _, codes) = with_totp(&c);
-    v().change_password(&mut a, &c, &pw(PW), &pw("new pw"), Some(codes[0].expose_secret())).unwrap();
-    assert!(v().change_password(&mut a, &c, &pw("new pw"), &pw("x"), Some(codes[0].expose_secret())).is_err());
+    v().change_password(&mut a, &c, &pw(PW), &pw("new password"), Some(codes[0].expose_secret())).unwrap();
+    assert!(
+        v().change_password(&mut a, &c, &pw("new password"), &pw("another one"), Some(codes[0].expose_secret()))
+            .is_err()
+    );
     assert_eq!(a.totp.as_ref().unwrap().remaining_recovery_codes(), 9);
 }
 
@@ -200,20 +203,22 @@ fn rule_au7_forgotten_password_reset_with_recovery_code_keeps_secrets() {
     let (mut a, k, _, codes) = with_totp(&c);
     let stored = encrypt(&k, b"github-pat");
     assert!(
-        v().reset_password_with_recovery_code(&mut a, &c, "aaaaa-aaaaa", &pw("new pw")).unwrap_err().has_rule("AU7")
+        v().reset_password_with_recovery_code(&mut a, &c, "aaaaa-aaaaa", &pw("new password"))
+            .unwrap_err()
+            .has_rule("AU7")
     );
     let k2 = v()
-        .reset_password_with_recovery_code(&mut a, &c, &codes[3].expose_secret().to_uppercase(), &pw("new pw"))
+        .reset_password_with_recovery_code(&mut a, &c, &codes[3].expose_secret().to_uppercase(), &pw("new password"))
         .unwrap();
     assert_eq!(decrypt(&k2, &stored).unwrap().as_slice(), b"github-pat");
     // the code is used up, the old password is gone, the new one works (with 2FA still on)
-    assert!(v().reset_password_with_recovery_code(&mut a, &c, codes[3].expose_secret(), &pw("again")).is_err());
+    assert!(v().reset_password_with_recovery_code(&mut a, &c, codes[3].expose_secret(), &pw("once again")).is_err());
     assert!(v().unlock(&mut a, &c, &pw(PW), Some(codes[4].expose_secret())).is_err());
-    v().unlock(&mut a, &c, &pw("new pw"), Some(codes[4].expose_secret())).unwrap();
+    v().unlock(&mut a, &c, &pw("new password"), Some(codes[4].expose_secret())).unwrap();
     // without 2FA there are no recovery codes
     let (mut plain, _) = setup(&c);
     assert!(
-        v().reset_password_with_recovery_code(&mut plain, &c, codes[5].expose_secret(), &pw("n"))
+        v().reset_password_with_recovery_code(&mut plain, &c, codes[5].expose_secret(), &pw("new password"))
             .unwrap_err()
             .has_rule("AU7")
     );
@@ -227,16 +232,16 @@ fn rule_au7_forgotten_password_reset_with_recovery_key_keeps_secrets() {
     assert_eq!(phrase.expose_secret().split_whitespace().count(), 24);
     // a valid 24-word key (all-zero entropy) that belongs to no one
     let wrong = pw(&format!("{}art", "abandon ".repeat(23)));
-    assert!(v().reset_password_with_recovery_key(&mut a, &c, &wrong, &pw("new pw")).unwrap_err().has_rule("AU7"));
+    assert!(v().reset_password_with_recovery_key(&mut a, &c, &wrong, &pw("new password")).unwrap_err().has_rule("AU7"));
     assert_eq!(a.failed_attempts, 1);
     // case and extra spaces don't matter
     let typed = pw(&format!("  {}  ", phrase.expose_secret().to_uppercase().replace(' ', "   ")));
-    let k2 = v().reset_password_with_recovery_key(&mut a, &c, &typed, &pw("new pw")).unwrap();
+    let k2 = v().reset_password_with_recovery_key(&mut a, &c, &typed, &pw("new password")).unwrap();
     assert_eq!(decrypt(&k2, &stored).unwrap().as_slice(), b"api-key");
     assert_eq!(a.failed_attempts, 0);
-    v().unlock(&mut a, &c, &pw("new pw"), None).unwrap();
+    v().unlock(&mut a, &c, &pw("new password"), None).unwrap();
     // the key still works after a reset (it isn't single-use)
-    v().reset_password_with_recovery_key(&mut a, &c, &phrase, &pw("third")).unwrap();
+    v().reset_password_with_recovery_key(&mut a, &c, &phrase, &pw("third password")).unwrap();
 }
 
 #[test]
@@ -246,6 +251,20 @@ fn rule_au8_recovery_key_replaced_only_when_logged_in() {
     assert!(v().regenerate_recovery_key(&mut a, &c, &pw("wrong"), None).is_err());
     let new = v().regenerate_recovery_key(&mut a, &c, &pw(PW), None).unwrap();
     assert_ne!(new.expose_secret(), old.expose_secret());
-    assert!(v().reset_password_with_recovery_key(&mut a, &c, &old, &pw("x")).is_err());
-    v().reset_password_with_recovery_key(&mut a, &c, &new, &pw("x")).unwrap();
+    assert!(v().reset_password_with_recovery_key(&mut a, &c, &old, &pw("another one")).is_err());
+    v().reset_password_with_recovery_key(&mut a, &c, &new, &pw("another one")).unwrap();
+}
+
+#[test]
+fn short_new_passwords_are_refused_without_using_anything_up() {
+    let c = c();
+    assert!(v().setup(&c, NonEmptyString::parse("kuol").unwrap(), &pw("1234567")).is_err());
+    let (mut a, _, _, codes) = with_totp(&c);
+    let code = codes[0].expose_secret();
+    assert!(v().change_password(&mut a, &c, &pw(PW), &pw("1234567"), Some(code)).is_err());
+    assert!(v().reset_password_with_recovery_code(&mut a, &c, code, &pw("1234567")).is_err());
+    assert_eq!((a.failed_attempts, a.totp.as_ref().unwrap().remaining_recovery_codes()), (0, 10));
+    // characters are counted, not bytes
+    assert!(v().change_password(&mut a, &c, &pw(PW), &pw("ééééééé"), Some(code)).is_err());
+    v().change_password(&mut a, &c, &pw(PW), &pw("éééééééé"), Some(code)).unwrap();
 }

@@ -1,0 +1,357 @@
+//! Feeds → Weather: one day per page. Each day has a graph
+//! ([`DayChart`]: temperature line, rain bars, night and day shading); the details show the
+//! current conditions on today's page and a summary on later days, with when the data was last
+//! updated. The unit switches between °C and °F for display only.
+
+use std::cell::{Cell as Slot, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use idazmahai_core::Id;
+use idazmahai_core::feeds::{HourlyWeather, PrecipKind, PrecipitationSpell, Sky, SunTimes};
+use idazmahai_core::time::{Clock, Date, Timestamp, from_micros, to_micros};
+use idazmahai_core::{DomainError, DomainResult};
+use idazmahai_store::StoreResult;
+use idazmahai_store::feeds::{get_hourly, spells, sun_times};
+use idazmahai_store::queries::{primary_weather_location, weather_hours};
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+
+use crate::action::Action;
+use crate::charts::{Chart, DayChart, Hour};
+use crate::icon::Icon;
+use crate::screen::*;
+
+/// Forecast data older than this is shown as stale.
+const STALE_SECS: i64 = 3 * 3600;
+/// Days shown, starting today.
+const DAYS: i64 = 7;
+
+/// The Weather sub-view.
+#[derive(Default)]
+pub struct Weather {
+    /// Show °F instead of °C (this session only; stored values stay °C).
+    fahrenheit: Slot<bool>,
+    /// The graph of each day page, by row id.
+    charts: RefCell<HashMap<Id, Rc<DayChart>>>,
+}
+
+fn f(d: Decimal) -> f64 {
+    d.to_f64().unwrap_or(0.0)
+}
+
+fn bad(e: impl std::fmt::Display) -> DomainError {
+    DomainError::invalid("date", e.to_string())
+}
+
+fn day_start(d: Date, tz: &jiff::tz::TimeZone) -> DomainResult<Timestamp> {
+    Ok(d.to_zoned(tz.clone()).map_err(bad)?.timestamp())
+}
+
+/// Display units.
+#[derive(Clone, Copy)]
+struct Units {
+    fahrenheit: bool,
+}
+
+impl Units {
+    fn temp(self, c: f64) -> f64 {
+        if self.fahrenheit { c * 9.0 / 5.0 + 32.0 } else { c }
+    }
+    fn unit(self) -> &'static str {
+        if self.fahrenheit { "°F" } else { "°C" }
+    }
+    fn deg(self, c: f64) -> String {
+        format!("{:.1}°", self.temp(c))
+    }
+}
+
+/// What the day was like overall: the most severe precipitation, else the most common sky.
+fn day_sky(hours: &[&HourlyWeather]) -> Option<Sky> {
+    let kinds: Vec<PrecipKind> = hours.iter().filter_map(|h| h.precipitation()).collect();
+    if kinds.contains(&PrecipKind::Thunder) {
+        return Some(Sky::Thunderstorm);
+    }
+    if kinds.contains(&PrecipKind::Snow) {
+        return Some(Sky::Snow);
+    }
+    let mm: f64 = hours.iter().map(|h| f(h.precipitation_mm)).sum();
+    if mm >= 1.0 {
+        return Some(Sky::Rain);
+    }
+    let mut count: HashMap<Sky, usize> = HashMap::new();
+    for s in hours.iter().filter_map(|h| h.sky) {
+        *count.entry(s).or_default() += 1;
+    }
+    count.into_iter().max_by_key(|(s, n)| (*n, *s as u8)).map(|(s, _)| s)
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|x| x.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn hm(clock: &dyn Clock, t: Timestamp) -> String {
+    let z = t.to_zoned(clock.tz());
+    format!("{:02}:{:02}", z.hour(), z.minute())
+}
+
+fn ago(clock: &dyn Clock, t: Timestamp) -> String {
+    let mins = (clock.now().as_second() - t.as_second()).max(0) / 60;
+    match mins {
+        0 => "just now".into(),
+        1..=59 => format!("{mins} min ago"),
+        _ if mins < 48 * 60 => format!("{} h {} min ago", mins / 60, mins % 60),
+        _ => format!("{} days ago", mins / (24 * 60)),
+    }
+}
+
+/// The next spell that hasn't ended, in words.
+fn next_spell(clock: &dyn Clock, spells: &[PrecipitationSpell]) -> Option<String> {
+    let now = clock.now();
+    let s = spells.iter().find(|s| s.ends_at.is_none_or(|e| e > now))?;
+    let kind = format!("{:?}", s.peak_intensity).to_lowercase();
+    let end = s.ends_at.map_or_else(|| "later".into(), |e| hm(clock, e));
+    Some(if s.starts_at <= now {
+        format!("{kind}, now until {end}")
+    } else {
+        format!("{kind}, {}–{end}", hm(clock, s.starts_at))
+    })
+}
+
+struct Loaded {
+    place: String,
+    hours: Vec<HourlyWeather>,
+    sun: Vec<SunTimes>,
+    spells: Vec<PrecipitationSpell>,
+}
+
+impl Weather {
+    fn units(&self) -> Units {
+        Units { fahrenheit: self.fahrenheit.get() }
+    }
+
+    fn read(&self, cx: &Ctx<'_>, from: Timestamp, to: Timestamp, days: (Date, Date)) -> StoreResult<Option<Loaded>> {
+        cx.db.read(async |conn| {
+            let Some((loc, place)) = primary_weather_location(conn).await? else { return Ok(None) };
+            let mut hours = vec![];
+            for h in weather_hours(conn, loc, to_micros(from), to_micros(to)).await? {
+                hours.extend(get_hourly(conn, loc, from_micros(h)).await?);
+            }
+            let sun = sun_times(conn, loc, days.0, days.1).await?;
+            let spells = spells(conn, loc).await?;
+            Ok(Some(Loaded { place, hours, sun, spells }))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn day(
+        &self,
+        cx: &Ctx<'_>,
+        d: &Loaded,
+        date: Date,
+        hours: &[&HourlyWeather],
+        start: Timestamp,
+        end: Timestamp,
+        updated: Option<Timestamp>,
+    ) -> (Item, DayChart) {
+        let (c, u) = (cx.clock, self.units());
+        let now = c.now();
+        let first = hours[0].hour;
+        let pos = |t: Timestamp| (t.as_second() - first.as_second()) as f64 / 3600.0;
+        let sun = d.sun.iter().find(|s| s.sunrise >= start && s.sunrise < end);
+        let today = date == c.today();
+        let night_at = |t: Timestamp| sun.is_some_and(|s| t < s.sunrise || t >= s.sunset);
+
+        let chart = DayChart {
+            hours: hours
+                .iter()
+                .map(|h| Hour {
+                    label: h.hour.to_zoned(c.tz()).hour() as u8,
+                    temp: u.temp(f(h.temperature_c)),
+                    mm: f(h.precipitation_mm),
+                    prob: f(h.precipitation_probability.value()).round() as u8,
+                    kind: h.precipitation(),
+                })
+                .collect(),
+            sunrise: sun.map(|s| pos(s.sunrise)),
+            sunset: sun.map(|s| pos(s.sunset)),
+            now: (today && now >= first && now < end).then(|| pos(now)),
+            unit: u.unit(),
+        };
+
+        let high = hours.iter().map(|h| h.temperature_c).max().unwrap_or_default();
+        let low = hours.iter().map(|h| h.temperature_c).min().unwrap_or_default();
+        let total: Decimal = hours.iter().map(|h| h.precipitation_mm).sum();
+        let max_prob = hours.iter().map(|h| h.precipitation_probability.value()).max().unwrap_or_default();
+        let sky = day_sky(hours);
+        let title = date.strftime("%a %-d %b").to_string();
+        let icon_kv = |i: Icon, k: &str, v: String| Detail::IconKv(i, k.into(), v, Tone::Fg);
+
+        let mut det = vec![];
+        if today {
+            let cur = hours
+                .iter()
+                .find(|h| h.hour <= now && now.as_second() < h.hour.as_second() + 3600)
+                .unwrap_or(&hours[0]);
+            det.push(Detail::Heading(format!("Now · {}", d.place)));
+            det.push(Detail::Gap);
+            let mut side = vec![cur.sky.map_or_else(|| "—".into(), |s| capital(s.words()))];
+            if let Some(feels) = cur.apparent_c {
+                side.push(format!("feels like {}", u.deg(f(feels))));
+            }
+            det.push(Detail::Big {
+                value: format!("{:.1}", u.temp(f(cur.temperature_c))),
+                unit: u.unit(),
+                icon: cur.sky.map(|sky| Icon::Sky { sky, night: night_at(now) }),
+                side,
+                tone: Tone::Accent,
+            });
+            det.push(Detail::Gap);
+            det.push(icon_kv(
+                Icon::Rain,
+                "Rain",
+                format!("{}% · {} mm this hour", cur.precipitation_probability, cur.precipitation_mm.round_dp(1)),
+            ));
+            if let Some(w) = cur.wind_kmh {
+                det.push(icon_kv(Icon::Wind, "Wind", format!("{} km/h", w.round())));
+            }
+            if let Some(hu) = cur.humidity {
+                det.push(icon_kv(Icon::Humidity, "Humidity", format!("{hu}%")));
+            }
+            det.push(Detail::Gap);
+            det.push(Detail::Heading("Today".into()));
+        } else {
+            det.push(Detail::Heading(format!("{title} · {}", d.place)));
+            det.push(Detail::Gap);
+            let side = vec![sky.map_or_else(|| "—".into(), |s| capital(s.words())), format!("low {}", u.deg(f(low)))];
+            det.push(Detail::Big {
+                value: format!("{:.0}", u.temp(f(high))),
+                unit: u.unit(),
+                icon: sky.map(|sky| Icon::Sky { sky, night: false }),
+                side,
+                tone: Tone::Accent,
+            });
+            det.push(Detail::Gap);
+        }
+        det.push(Detail::Kv("High · low".into(), format!("{} · {}", u.deg(f(high)), u.deg(f(low))), Tone::Fg));
+        det.push(icon_kv(Icon::Rain, "Rain", format!("{} mm · up to {max_prob}%", total.round_dp(1))));
+        if !today && let Some(w) = hours.iter().filter_map(|h| h.wind_kmh).max() {
+            det.push(icon_kv(Icon::Wind, "Wind", format!("up to {} km/h", w.round())));
+        }
+        if let Some(s) = sun {
+            det.push(icon_kv(Icon::Sunrise, "Sunrise", hm(c, s.sunrise)));
+            det.push(icon_kv(Icon::Sunset, "Sunset", hm(c, s.sunset)));
+        }
+        if today {
+            match next_spell(c, &d.spells) {
+                Some(s) => det.push(Detail::Kv("Next rain".into(), s, Tone::Accent)),
+                None if total.is_zero() => det.push(Detail::Kv("Next rain".into(), "none expected".into(), Tone::Dim)),
+                None => {}
+            }
+        }
+        if let Some(at) = updated {
+            det.push(Detail::Gap);
+            let stale = c.now().as_second() - at.as_second() > STALE_SECS;
+            det.push(Detail::IconKv(
+                Icon::Updated,
+                "Updated".into(),
+                format!("{} · {}{}", hm(c, at), ago(c, at), if stale { " (stale: sync to refresh)" } else { "" }),
+                if stale { Tone::Warn } else { Tone::Dim },
+            ));
+        }
+
+        let status = match sky.and_then(Sky::precipitation) {
+            Some(PrecipKind::Thunder) => "Thunder",
+            Some(PrecipKind::Snow) => "Snow",
+            _ if !total.is_zero() => "Rain",
+            _ => "Dry",
+        };
+        let n = date.year() as u64 * 10_000 + date.month() as u64 * 100 + date.day() as u64;
+        let item = Item {
+            id: Id(uuid::Uuid::from_u64_pair(0x7765_6174_6865_7200, n)),
+            record: "",
+            glyph: (
+                sky.map_or("·", |sky| Icon::Sky { sky, night: false }.plain()),
+                if total.is_zero() { Tone::Dim } else { Tone::Accent },
+            ),
+            cells: vec![
+                Cell::keyed(title.clone(), Key::Num(n as f64)),
+                Cell::text(u.deg(f(high))),
+                Cell::text(u.deg(f(low))).dim(),
+                Cell::text(format!("{} mm", total.round_dp(1))).dim(),
+            ],
+            status: status.into(),
+            title,
+            details: det,
+            archived: false,
+        };
+        (item, chart)
+    }
+}
+
+impl View for Weather {
+    fn name(&self) -> &'static str {
+        "Weather"
+    }
+    fn columns(&self) -> Vec<Col> {
+        vec![
+            col("DAY", W::Fixed(11), 0),
+            col("HIGH", W::Fixed(7), 0),
+            col("LOW", W::Fixed(7), 0),
+            col("RAIN", W::Flex(8), 0),
+        ]
+    }
+    fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
+        let (c, tz) = (cx.clock, cx.clock.tz());
+        let today = c.today();
+        let date = |d: i64| today.checked_add(jiff::Span::new().days(d)).map_err(bad);
+        let from = day_start(today, &tz)?;
+        let to = day_start(date(DAYS)?, &tz)?;
+        let Some(d) = self.read(cx, from, to, (date(-1)?, date(DAYS + 1)?))? else {
+            self.charts.borrow_mut().clear();
+            return Ok(vec![]);
+        };
+        let updated = d.hours.iter().map(|h| h.issued_at).max();
+        let mut items = vec![];
+        let mut charts = HashMap::new();
+        for i in 0..DAYS {
+            let (day, next) = (date(i)?, date(i + 1)?);
+            let (start, end) = (day_start(day, &tz)?, day_start(next, &tz)?);
+            let hours: Vec<&HourlyWeather> = d.hours.iter().filter(|h| h.hour >= start && h.hour < end).collect();
+            if hours.is_empty() {
+                continue;
+            }
+            let (item, chart) = self.day(cx, &d, day, &hours, start, end, updated);
+            charts.insert(item.id, Rc::new(chart));
+            items.push(item);
+        }
+        *self.charts.borrow_mut() = charts;
+        Ok(items)
+    }
+    fn actions(&self) -> Vec<(Action, &'static str)> {
+        vec![(Action::ToggleUnits, "°C/°F"), (Action::Sync, "sync")]
+    }
+    fn empty(&self) -> &'static str {
+        "no forecast: in Me → Places give a place coordinates and use it for weather, then sync"
+    }
+    fn lifecycle(&self) -> bool {
+        false
+    }
+    fn paged(&self) -> bool {
+        true
+    }
+    fn chart(&self, it: &Item) -> Option<Chart> {
+        self.charts.borrow().get(&it.id).map(|c| Chart::Weather(c.clone()))
+    }
+    fn act(&self, _cx: &Ctx<'_>, action: Action, _it: Option<&Item>) -> Act {
+        match action {
+            Action::Sync => Act::Sync(Some(crate::feeds::call::Source::Weather)),
+            Action::ToggleUnits => {
+                self.fahrenheit.set(!self.fahrenheit.get());
+                Act::Ok(format!("temperatures in {}", self.units().unit()))
+            }
+            _ => Act::Unhandled,
+        }
+    }
+}

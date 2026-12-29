@@ -1,28 +1,30 @@
-//! The UI state machine. [`App::key`] turns one key press into state changes and, at most,
-//! one [`Effect`] for the run loop (quit, `$EDITOR`, clipboard, Save dialog). Nothing here
+//! The terminal's state machine: turns one key press into calls on the [`Workspace`] and, at
+//! most, one [`Effect`] for the run loop (quit, `$EDITOR`, clipboard, Save dialog). It adds only
+//! what a terminal needs: the command line, prompts, confirmations and overlays. Nothing here
 //! touches the terminal, so every flow is testable with a fake clock and a temp database.
 
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use idazmahai_core::Id;
 use idazmahai_core::settings::Module;
 use idazmahai_core::time::Clock;
-use idazmahai_vault::{DataKey, TotpEnrollment, Vault};
+use idazmahai_engine::action::Action;
+use idazmahai_engine::data::Db;
+use idazmahai_engine::form::{Field, Form, Kind, Opt, date_mode};
+use idazmahai_engine::picker::{Picker, Row};
+use idazmahai_engine::screen::{Ask, Flow};
+use idazmahai_engine::secret::{expand_home, qr_squares};
+use idazmahai_engine::workspace::{Access, Next, RecoverWith, Workspace, check_password_pair, check_username};
+use idazmahai_vault::Vault;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use secrecy::{ExposeSecret, SecretString};
 
-use super::form::{Field, Form, Kind, Opt, Out, plain};
-use super::modules;
-use super::picker::{Picker, Row};
-use super::records::{self, Op};
-use super::screen::{Act, AppCmd, Ask, Ctx, Item, Key, ModuleDef, View, store_msg};
-use crate::account::Account;
-use crate::data::Db;
+use super::keymap;
 
-/// How long `u` can undo a trash.
-pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
+pub use idazmahai_engine::secret::SecretKind;
+
 /// How long a toast stays on the status line.
 pub const TOAST_FOR: Duration = Duration::from_secs(4);
 
@@ -44,15 +46,6 @@ pub enum Effect {
     Copy(String),
     /// Show the Save dialog with this file name, then call [`App::dialog_done`].
     SaveDialog(String),
-}
-
-/// What a secret screen shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SecretKind {
-    /// The 24-word recovery key.
-    RecoveryKey,
-    /// One-time recovery codes.
-    RecoveryCodes,
 }
 
 /// Which full screen is showing.
@@ -192,75 +185,21 @@ pub enum LineNumbers {
     Off,
 }
 
-#[derive(Debug, Clone)]
-struct Undo {
-    record: &'static str,
-    id: Id,
-    title: String,
-    at: Instant,
-}
-
-/// The whole UI state.
+/// The whole terminal UI state: a [`Workspace`] (which it derefs to) and what is on the screen.
 pub struct App {
-    db: Db,
-    clock: Arc<dyn Clock>,
-    vault: Vault,
-    key: Option<DataKey>,
-    /// Network access (provider searches), set while unlocked.
-    net: Option<crate::feeds::call::Net>,
-    /// The HTTP transport (replaced by recorded responses in tests).
-    http: std::sync::Arc<dyn crate::feeds::http::Http>,
-    /// The background sync worker, while unlocked (only when enabled).
-    worker: Option<crate::feeds::worker::Worker>,
-    /// Start the background worker on unlock (the binary turns this on; tests don't).
-    /// How many items Notifications lists (shown in the rail), as of the last reload.
-    pub left: usize,
-    background_sync: bool,
+    ws: Workspace,
     /// Draw Nerd Font glyphs (weather icons); plain Unicode when off.
-    nerd_font: bool,
-    enrollment: Option<TotpEnrollment>,
+    pub nerd_font: bool,
     /// Current screen.
     pub screen: Screen,
     /// Login method on the Login screen.
     pub login_method: LoginMethod,
     /// Message under the auth prompt (errors, hints).
     pub auth_message: Option<String>,
-    /// Two-factor is enabled for the account.
-    pub needs_code: bool,
-    /// Username, once known.
-    pub username: String,
     /// The command line, when collecting input.
     pub prompt: Option<Prompt>,
     /// An action waiting for its key to be pressed a second time.
     pub confirm: Option<Confirm>,
-    /// Every module in rail order.
-    pub modules: Vec<ModuleDef>,
-    /// Index of the current module.
-    pub cur: usize,
-    subs: Vec<usize>,
-    all_rows: Vec<Item>,
-    /// Rows after search, status filter and sort.
-    pub rows: Vec<Item>,
-    /// Selected row.
-    pub cursor: usize,
-    /// Right pane shows Details.
-    pub details: bool,
-    /// Recent change-log actions of the selected record: `(action, µs)`.
-    pub history: Vec<(String, i64)>,
-    /// The open edit form.
-    pub form: Option<Form>,
-    /// Live search text.
-    pub search: String,
-    /// Status filter (`f`).
-    pub status_filter: Option<String>,
-    /// Sort column and direction (`o`); `None` = the view's own order.
-    pub sort: Option<(usize, bool)>,
-    /// Show archived records (`zA`).
-    pub show_archived: bool,
-    /// The current toast and whether it is an error.
-    pub toast: Option<(String, bool, Instant)>,
-    /// All toasts this session (`:messages`).
-    pub messages: Vec<String>,
     /// Help overlay visible.
     pub help: bool,
     /// `:messages` overlay open (the message history, newest last).
@@ -269,113 +208,47 @@ pub struct App {
     pub line_numbers: LineNumbers,
     pending: Option<char>,
     count: Option<usize>,
-    undo: Option<Undo>,
     secret_to_save: Option<(SecretKind, SecretString)>,
+}
+
+impl Deref for App {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace {
+        &self.ws
+    }
+}
+
+impl DerefMut for App {
+    fn deref_mut(&mut self) -> &mut Workspace {
+        &mut self.ws
+    }
 }
 
 impl App {
     /// Opens the app on `db`: Setup on first run, otherwise Login.
     pub fn new(db: Db, vault: Vault, line_numbers: LineNumbers) -> anyhow::Result<Self> {
-        let clock = db.store().clock_arc();
-        let modules = modules::all();
-        let subs = vec![0; modules.len()];
         let mut app = Self {
-            db,
-            clock,
-            vault,
-            key: None,
-            net: None,
-            http: std::sync::Arc::new(crate::feeds::http::Ureq::new()),
-            worker: None,
-            left: 0,
-            background_sync: false,
+            ws: Workspace::new(db, vault)?,
             nerd_font: false,
-            enrollment: None,
             screen: Screen::Login,
             login_method: LoginMethod::Password,
             auth_message: None,
-            needs_code: false,
-            username: String::new(),
             prompt: None,
             confirm: None,
-            modules,
-            cur: 0,
-            subs,
-            all_rows: vec![],
-            rows: vec![],
-            cursor: 0,
-            details: false,
-            history: vec![],
-            form: None,
-            search: String::new(),
-            status_filter: None,
-            sort: None,
-            show_archived: false,
-            toast: None,
-            messages: vec![],
             help: false,
             show_messages: false,
             line_numbers,
             pending: None,
             count: None,
-            undo: None,
             secret_to_save: None,
         };
-        match app.db.block_on(app.account().load())? {
-            None => {
-                app.screen = Screen::Setup;
-                app.ask("username", false, Purpose::SetupUser);
-            }
-            Some(a) => {
-                app.username = a.username.as_str().to_string();
-                app.needs_code = a.totp.is_some();
-                app.show_login();
-            }
+        if app.access() == Access::Setup {
+            app.screen = Screen::Setup;
+            app.ask("username", false, Purpose::SetupUser);
+        } else {
+            app.show_login();
         }
         Ok(app)
-    }
-
-    fn account(&self) -> Account<'_> {
-        Account::new(self.db.store(), self.vault)
-    }
-
-    fn cx(&self) -> Ctx<'_> {
-        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref(), nerd_font: self.nerd_font }
-    }
-
-    /// The database.
-    pub fn db(&self) -> &Db {
-        &self.db
-    }
-
-    /// The clock.
-    pub fn clock(&self) -> &dyn Clock {
-        &*self.clock
-    }
-
-    /// True once unlocked.
-    pub fn unlocked(&self) -> bool {
-        self.key.is_some()
-    }
-
-    /// The current module.
-    pub fn module(&self) -> &ModuleDef {
-        &self.modules[self.cur]
-    }
-
-    /// The current sub-view index.
-    pub fn sub(&self) -> usize {
-        self.subs[self.cur]
-    }
-
-    /// The current sub-view.
-    pub fn view(&self) -> &dyn View {
-        &*self.modules[self.cur].views[self.subs[self.cur]]
-    }
-
-    /// The selected row.
-    pub fn selected(&self) -> Option<&Item> {
-        self.rows.get(self.cursor)
     }
 
     fn ask(&mut self, label: &str, masked: bool, purpose: Purpose) {
@@ -387,29 +260,17 @@ impl App {
         if !prefill.is_empty() {
             f = f.saved(Some(prefill.clone()));
         }
-        let picker = Picker::for_field(&f, self.clock.now_civil());
+        let picker = Picker::for_field(&f, self.clock().now_civil());
         let buf = if matches!(picker, Some(Picker::List(_))) { String::new() } else { prefill };
-        self.prompt = Some(Prompt { label: label.into(), buf, masked: false, purpose, picker, hint: kind.hint() });
+        self.prompt = Some(Prompt { label: label.into(), buf, masked: false, purpose, picker, hint: hint(kind) });
     }
 
-    /// Shows a toast (and records it in `:messages`).
-    pub fn toast(&mut self, msg: impl Into<String>, error: bool) {
-        let m = msg.into();
-        self.messages.push(if error { format!("✗ {m}") } else { m.clone() });
-        self.toast = Some((m, error, Instant::now()));
-    }
-
-    /// Locks the app: forgets the data key and shows the login screen. An open form is kept.
+    /// Locks the app and shows the login screen. An open form is kept.
     pub fn lock(&mut self) {
-        if self.key.is_none() {
-            return;
+        if self.ws.lock() {
+            self.help = false;
+            self.show_login();
         }
-        self.key = None;
-        self.net = None;
-        self.worker = None;
-        self.enrollment = None;
-        self.help = false;
-        self.show_login();
     }
 
     fn show_login(&mut self) {
@@ -418,163 +279,23 @@ impl App {
         self.ask("password", true, Purpose::LoginPass);
     }
 
-    fn unlocked_with(&mut self, key: DataKey) {
-        self.key = Some(key);
-        self.start_feeds();
+    /// After a login or a password reset.
+    fn show_main(&mut self) {
         self.screen = Screen::Main;
         self.auth_message = None;
         self.prompt = None;
-        // Series instances due by now (G2); errors are shown but don't block the UI.
-        if let Err(e) = self.db.write(async |tx| tx.generate_all().await) {
-            self.toast(store_msg(&e), true);
-        }
-        self.reload();
     }
 
-    /// Reloads the current list, keeping the selection on the same record when possible.
-    pub fn reload(&mut self) {
-        self.left = super::modules::notifications::pending(&self.cx()).map_or(0, |v| v.len());
-        let keep = self.selected().map(|i| i.id);
-        let r = self.view().load(&self.cx(), self.show_archived);
-        self.all_rows = match r {
-            Ok(v) => v,
-            Err(e) => {
-                self.toast(store_msg(&e), true);
-                vec![]
-            }
-        };
-        self.refilter();
-        if let Some(id) = keep {
-            self.select(id);
-        }
-    }
-
-    /// Re-applies search, status filter and sort to the loaded rows.
-    fn refilter(&mut self) {
-        let q = self.search.to_lowercase();
-        let mut rows: Vec<Item> = self
-            .all_rows
-            .iter()
-            .filter(|i| {
-                q.is_empty()
-                    || i.title.to_lowercase().contains(&q)
-                    || i.cells.iter().any(|c| c.text.to_lowercase().contains(&q))
-            })
-            .filter(|i| self.status_filter.as_ref().is_none_or(|s| &i.status == s))
-            .cloned()
-            .collect();
-        if let Some((col, asc)) = self.sort {
-            rows.sort_by(|a, b| {
-                let none = Key::None;
-                let x = a.cells.get(col).map_or(&none, |c| &c.key);
-                let y = b.cells.get(col).map_or(&none, |c| &c.key);
-                match (x, y) {
-                    (Key::None, Key::None) => std::cmp::Ordering::Equal,
-                    (Key::None, _) => std::cmp::Ordering::Greater,
-                    (_, Key::None) => std::cmp::Ordering::Less,
-                    _ => {
-                        let o = x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal);
-                        if asc { o } else { o.reverse() }
-                    }
-                }
-            });
-        }
-        self.rows = rows;
-        if self.cursor >= self.rows.len() {
-            self.cursor = self.rows.len().saturating_sub(1);
-        }
-        self.load_history();
-    }
-
-    fn select(&mut self, id: Id) {
-        if let Some(i) = self.rows.iter().position(|r| r.id == id) {
-            self.cursor = i;
-            self.load_history();
-        }
-    }
-
-    fn load_history(&mut self) {
-        self.history = match self.selected() {
-            Some(it) if !it.record.is_empty() => {
-                let (rec, id) = (it.record, it.id);
-                self.db.read(async |c| records::history(c, rec, id, 6).await).unwrap_or_default()
-            }
-            _ => vec![],
-        };
-    }
-
-    /// Switches module.
-    pub fn goto(&mut self, idx: usize) {
-        if self.form.is_some() {
-            self.toast("finish the form first: [w] save, [q] discard", true);
-            return;
-        }
-        self.cur = idx;
-        self.reset_list();
-    }
-
-    /// Opens record `id` in sub-view `view` of `module`, selected, with its details showing.
-    pub fn open_record(&mut self, module: Module, view: &str, id: Id) {
-        let Some(m) = self.modules.iter().position(|d| d.module == module) else { return };
-        self.goto(m);
-        if self.cur != m {
-            return;
-        }
-        if let Some(v) = self.modules[m].views.iter().position(|v| v.name() == view) {
-            self.subs[m] = v;
-            self.reset_list();
-        }
-        self.select(id);
-        self.details = self.selected().is_some_and(|i| i.id == id);
+    /// Back to the login screen, saying why.
+    fn refuse_login(&mut self, why: String) {
+        self.auth_message = Some(why);
+        self.show_login();
     }
 
     /// Goes to the module with window key `k` (`1`…`9`, `0`, `a`).
     pub fn goto_key(&mut self, k: char) {
-        if let Some(i) = self.modules.iter().position(|m| m.key == k) {
+        if let Some(i) = self.modules.iter().position(|m| keymap::window(m.module) == k) {
             self.goto(i);
-        }
-    }
-
-    fn reset_list(&mut self) {
-        self.cursor = 0;
-        self.details = false;
-        self.search.clear();
-        self.status_filter = None;
-        self.sort = None;
-        self.reload();
-    }
-
-    /// Shows sub-view `s` of the current module.
-    pub fn set_sub(&mut self, s: usize) {
-        let n = self.modules[self.cur].views.len();
-        self.subs[self.cur] = s.min(n - 1);
-        self.reset_list();
-    }
-
-    fn move_cursor(&mut self, delta: isize) {
-        let n = self.rows.len();
-        if n == 0 {
-            return;
-        }
-        self.cursor = (self.cursor as isize).saturating_add(delta).clamp(0, n as isize - 1) as usize;
-        self.load_history();
-    }
-
-    /// Sets up the integrations, lists and jobs (first run), network access and, when
-    /// enabled, the background sync worker. Called once the data key is known.
-    fn start_feeds(&mut self) {
-        let Some(key) = self.key.clone() else { return };
-        if let Err(e) = crate::feeds::jobs::seed(&self.db) {
-            self.toast(format!("feeds setup: {e}"), true);
-        }
-        self.net = Some(crate::feeds::call::Net::new(self.http.clone(), key.clone()));
-        if self.background_sync {
-            self.worker = Some(crate::feeds::worker::Worker::start(
-                self.db.path().to_path_buf(),
-                self.clock.clone(),
-                self.http.clone(),
-                key.clone(),
-            ));
         }
     }
 
@@ -583,68 +304,9 @@ impl App {
         self.nerd_font = on;
     }
 
-    /// Runs syncs in a background thread while unlocked (the binary turns this on).
-    pub fn set_background_sync(&mut self, on: bool) {
-        self.background_sync = on;
-    }
-
-    /// Replaces the HTTP transport (tests use recorded responses). Takes effect at unlock.
-    pub fn set_http(&mut self, http: std::sync::Arc<dyn crate::feeds::http::Http>) {
-        self.http = http.clone();
-        if let Some(key) = &self.key {
-            self.net = Some(crate::feeds::call::Net::new(http, key.clone()));
-        }
-    }
-
-    /// Syncs one feed (`Some`) or every feed that is set up (`None`): in the background if the
-    /// worker runs, else right away.
-    pub fn sync_now(&mut self, only: Option<crate::feeds::call::Source>) {
-        if let Some(w) = &self.worker {
-            w.run(only);
-            self.toast("syncing in the background…", false);
-            return;
-        }
-        let Some(net) = &self.net else { return };
-        let runs = crate::feeds::jobs::run_all(&self.db, net, only);
-        self.report_runs(&runs, true);
-        self.reload();
-    }
-
-    fn report_runs(&mut self, runs: &[(String, crate::feeds::jobs::Outcome)], manual: bool) {
-        let errors: Vec<String> =
-            runs.iter().filter_map(|(j, o)| o.as_ref().err().map(|e| format!("{j}: {e}"))).collect();
-        for (j, o) in runs {
-            self.messages.push(match o {
-                Ok(m) => format!("{j}: {m}"),
-                Err(e) => format!("✗ {j}: {e}"),
-            });
-        }
-        // Background runs only write to :messages (and each integration shows its jobs' last
-        // outcome), so one feed's trouble doesn't interrupt whatever you are doing.
-        if !manual {
-            return;
-        }
-        if let Some(first) = errors.first() {
-            let more =
-                if errors.len() > 1 { format!(" (+{} more, :messages)", errors.len() - 1) } else { String::new() };
-            self.toast(format!("{first}{more}"), true);
-        } else {
-            let summary: Vec<String> = runs.iter().filter_map(|(_, o)| o.as_ref().ok().cloned()).collect();
-            self.toast(if summary.is_empty() { "nothing to sync".into() } else { summary.join(" · ") }, false);
-        }
-    }
-
     /// Expires the toast and picks up background sync results (called on idle ticks).
     pub fn tick(&mut self) {
-        let reports = self.worker.as_ref().map(|w| w.poll()).unwrap_or_default();
-        if !reports.is_empty() {
-            for r in &reports {
-                self.report_runs(&r.runs, r.manual);
-            }
-            if self.form.is_none() && matches!(self.screen, Screen::Main) {
-                self.reload();
-            }
-        }
+        self.poll_sync();
         if self.toast.as_ref().is_some_and(|t| t.2.elapsed() > TOAST_FOR) {
             self.toast = None;
         }
@@ -676,11 +338,7 @@ impl App {
                     KeyCode::Char('y') => return Effect::Copy(text),
                     KeyCode::Char('s') => {
                         self.secret_to_save = Some((kind, SecretString::from(text)));
-                        let name = match kind {
-                            SecretKind::RecoveryKey => "idazmahai-recovery-key.txt",
-                            SecretKind::RecoveryCodes => "idazmahai-recovery-codes.txt",
-                        };
-                        return Effect::SaveDialog(name.into());
+                        return Effect::SaveDialog(kind.file_name().into());
                     }
                     KeyCode::Enter => {
                         self.secret_to_save = None;
@@ -693,7 +351,7 @@ impl App {
             }
             Screen::Totp { .. } => {
                 if k.code == KeyCode::Esc {
-                    self.enrollment = None;
+                    self.cancel_two_factor();
                     self.screen = Screen::Main;
                 } else {
                     self.ask("6-digit code from the app", false, Purpose::TotpConfirm);
@@ -724,18 +382,11 @@ impl App {
         if let Some(p) = self.pending.take() {
             if let KeyCode::Char(c) = k.code {
                 match (p, c) {
-                    ('g', 'g') => {
-                        self.cursor = 0;
-                        self.load_history();
-                    }
+                    ('g', 'g') => self.select_row(0),
                     ('g', c) => self.goto_key(c),
                     ('z', 'A') => {
-                        self.show_archived = !self.show_archived;
-                        self.toast(
-                            if self.show_archived { "showing archived records" } else { "hiding archived records" },
-                            false,
-                        );
-                        self.reload();
+                        let on = !self.show_archived;
+                        self.set_show_archived(on);
                     }
                     _ => {}
                 }
@@ -762,10 +413,14 @@ impl App {
             KeyCode::Char('z') => self.pending = Some('z'),
             KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Home => self.move_cursor(isize::MIN),
-            KeyCode::Char(']') => self.set_sub((self.sub() + 1) % self.module().views.len()),
+            KeyCode::Char(']') => {
+                let next = (self.sub() + 1) % self.module().views.len();
+                self.set_sub(next);
+            }
             KeyCode::Char('[') => {
                 let n = self.module().views.len();
-                self.set_sub((self.sub() + n - 1) % n)
+                let prev = (self.sub() + n - 1) % n;
+                self.set_sub(prev);
             }
             KeyCode::Char(':') => self.ask(":", false, Purpose::Command),
             KeyCode::Char('/') => {
@@ -783,8 +438,7 @@ impl App {
             KeyCode::Char('L') => self.lock(),
             KeyCode::Char('o') => {
                 if let Some((col, asc)) = self.sort {
-                    self.sort = Some((col, !asc));
-                    self.refilter();
+                    self.set_sort(Some((col, !asc)));
                     return Effect::None;
                 }
                 let opts: Vec<Opt> = self
@@ -797,72 +451,57 @@ impl App {
                     .collect();
                 self.ask_typed("sort by", String::new(), Purpose::Sort, Kind::Choice, opts);
             }
-            KeyCode::Char('O') if self.sort.is_some() => {
-                self.sort = None;
-                self.reload();
-            }
+            KeyCode::Char('O') if self.sort.is_some() => self.set_sort(None),
             KeyCode::Char('f') => {
-                let mut st: Vec<String> =
-                    self.all_rows.iter().map(|i| i.status.clone()).filter(|s| !s.is_empty()).collect();
-                st.sort();
-                st.dedup();
                 let mut opts = vec![Opt::new("", "(everything)")];
-                opts.extend(st.into_iter().map(|s| Opt::new(s.clone(), s)));
+                opts.extend(self.statuses().into_iter().map(|s| Opt::new(s.clone(), s)));
                 self.ask_typed("show", String::new(), Purpose::Filter, Kind::Choice, opts);
             }
-            KeyCode::Enter => {
-                if let Some(it) = self.selected().cloned() {
-                    match self.view().enter(&self.cx(), &it) {
-                        Act::Unhandled => self.details = true,
-                        a => return self.apply(a, Some(it.id)),
-                    }
-                }
-            }
+            KeyCode::Enter => self.act(Action::Open),
             KeyCode::Esc => {
                 self.details = false;
-                if !self.search.is_empty() || self.status_filter.is_some() {
-                    self.search.clear();
-                    self.status_filter = None;
-                    self.refilter();
-                }
+                self.clear_filters();
             }
-            KeyCode::Char('e') => self.open_edit(),
-            KeyCode::Char('n') => self.open_new(),
-            KeyCode::Char('d') if self.view().lifecycle() => self.lifecycle(Op::Trash),
-            KeyCode::Char('u') => self.undo_trash(),
+            // `e` is "edit" unless the view uses it for something else (Integrations: on/off).
+            KeyCode::Char('e') => {
+                let a = keymap::action(&self.actions(), 'e').unwrap_or(Action::Edit);
+                self.act(a)
+            }
+            KeyCode::Char('n') => self.act(Action::New),
+            KeyCode::Char('d') if self.view().lifecycle() => self.act(Action::Trash),
+            KeyCode::Char('u') => self.act(Action::UndoTrash),
             KeyCode::Char('y') => {
                 if let Some(t) = self.selected().map(|i| i.title.clone()) {
                     return Effect::Copy(t);
                 }
             }
             KeyCode::Char(c) => {
-                let it = self.selected().cloned();
-                let a = self.view().act(&self.cx(), c, it.as_ref());
-                return self.apply(a, it.map(|i| i.id));
+                if let Some(a) = keymap::action(&self.actions(), c) {
+                    self.act(a);
+                }
             }
             _ => {}
         }
         Effect::None
     }
 
-    /// Carries out what a view returned.
-    fn apply(&mut self, a: Act, item: Option<Id>) -> Effect {
-        match a {
-            Act::Unhandled => {}
-            Act::Ok(m) => {
-                self.toast(format!("✓ {m}"), false);
-                self.reload();
-            }
-            Act::Err(m) => self.toast(m, true),
-            Act::Form(f) => {
-                self.form = Some(*f);
-                self.details = false;
-            }
-            Act::Ask(q) => self.raise(q, item),
-            Act::Sub(s) => self.set_sub(s),
-            Act::App(cmd) => self.app_cmd(cmd),
+    /// Runs an action and asks whatever it needs answered.
+    fn act(&mut self, a: Action) {
+        let next = self.run(a);
+        self.follow(next);
+        if a == Action::Trash
+            && let Some((m, false, _)) = self.toast.as_mut()
+        {
+            m.push_str(" · [u] undo");
         }
-        Effect::None
+    }
+
+    fn follow(&mut self, next: Next) {
+        match next {
+            Next::Done => {}
+            Next::Ask(q, item) => self.raise(q, item),
+            Next::Flow(f) => self.flow(f),
+        }
     }
 
     fn raise(&mut self, q: Ask, item: Option<Id>) {
@@ -873,79 +512,10 @@ impl App {
         }
     }
 
-    fn open_edit(&mut self) {
-        let Some(it) = self.selected().cloned() else { return };
-        match self.view().edit_form(&self.cx(), &it) {
-            Ok(Some(f)) => {
-                self.form = Some(f);
-                self.details = false;
-            }
-            Ok(None) => {}
-            Err(e) => self.toast(store_msg(&e), true),
-        }
-    }
-
-    fn open_new(&mut self) {
-        match self.view().new_form(&self.cx()) {
-            Ok(Some(f)) => {
-                self.form = Some(f);
-                self.details = false;
-            }
-            Ok(None) => {
-                let it = self.selected().cloned();
-                let a = self.view().act(&self.cx(), 'n', it.as_ref());
-                if matches!(a, Act::Unhandled) {
-                    self.toast("nothing to create here", true);
-                } else {
-                    self.apply(a, it.map(|i| i.id));
-                }
-            }
-            Err(e) => self.toast(store_msg(&e), true),
-        }
-    }
-
-    fn lifecycle(&mut self, op: Op) {
-        let Some(it) = self.selected().cloned() else { return };
-        if it.record.is_empty() {
-            return;
-        }
-        let r = self.db.write(async |tx| records::apply(tx, op, it.record, it.id).await);
-        match (r, op) {
-            (Ok(()), Op::Trash) => {
-                self.toast(format!("trashed \"{}\" · [u] undo", it.title), false);
-                self.undo = Some(Undo { record: it.record, id: it.id, title: it.title, at: Instant::now() });
-                self.details = false;
-                self.reload();
-            }
-            (Ok(()), op) => {
-                self.toast(format!("✓ {} \"{}\"", format!("{op:?}d").to_lowercase(), it.title), false);
-                self.reload();
-            }
-            (Err(e), _) => self.toast(store_msg(&e), true),
-        }
-    }
-
-    fn undo_trash(&mut self) {
-        match self.undo.take() {
-            Some(u) if u.at.elapsed() <= UNDO_WINDOW => {
-                match self.db.write(async |tx| records::apply(tx, Op::Restore, u.record, u.id).await) {
-                    Ok(()) => {
-                        self.toast(format!("restored \"{}\"", u.title), false);
-                        self.reload();
-                        self.select(u.id);
-                    }
-                    Err(e) => self.toast(store_msg(&e), true),
-                }
-            }
-            Some(_) => self.toast("too late to undo: restore it from Me → Trash", true),
-            None => self.toast("nothing to undo", false),
-        }
-    }
-
     // ─────────────────────────── forms ───────────────────────────
 
     fn form_key(&mut self, k: KeyEvent) -> Effect {
-        let clock = self.clock.clone();
+        let now = self.clock().now_civil();
         let Some(f) = self.form.as_mut() else { return Effect::None };
         match k.code {
             KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => f.move_sel(1),
@@ -958,21 +528,15 @@ impl App {
                 if fl.kind.multiline() && fl.value().is_some_and(|v| v.contains('\n')) {
                     return self.editor_for_field();
                 }
-                let mode = super::form::date_mode(&f.fields, f.sel, clock.now_civil());
-                let picker = Picker::for_field_in(fl, clock.now_civil(), mode);
+                let mode = date_mode(&f.fields, f.sel, now);
+                let picker = Picker::for_field_in(fl, now, mode);
                 let buf = if matches!(picker, Some(Picker::List(_))) {
                     String::new()
                 } else {
                     fl.value().unwrap_or_default().to_string()
                 };
-                self.prompt = Some(Prompt {
-                    label: fl.label.to_lowercase(),
-                    buf,
-                    masked: false,
-                    purpose: Purpose::Field,
-                    picker,
-                    hint: fl.kind.hint(),
-                });
+                let (label, hint) = (fl.label.to_lowercase(), hint(fl.kind));
+                self.prompt = Some(Prompt { label, buf, masked: false, purpose: Purpose::Field, picker, hint });
             }
             KeyCode::Char('E') => {
                 if f.fields[f.sel].kind.multiline() {
@@ -984,22 +548,29 @@ impl App {
                 if f.fields[f.sel].required {
                     self.toast("this field is required", true);
                 } else {
-                    f.stage("", &*clock);
+                    self.stage("");
                 }
             }
-            KeyCode::Char('u') => f.undo_field(&*clock),
-            KeyCode::Char('U') => f.undo_all(&*clock),
+            KeyCode::Char('u') => self.edit_form(Form::undo_field),
+            KeyCode::Char('U') => self.edit_form(Form::undo_all),
             KeyCode::Char('w') => {
                 self.save();
             }
             KeyCode::Char('q') => self.quit_form(false),
-            KeyCode::Esc if !f.dirty() => self.form = None,
+            KeyCode::Esc if !f.dirty() => self.discard(),
             KeyCode::Char(':') => self.ask(":", false, Purpose::Command),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('L') => self.lock(),
             _ => {}
         }
         Effect::None
+    }
+
+    fn edit_form(&mut self, change: fn(&mut Form, &dyn Clock)) {
+        if let Some(mut f) = self.form.take() {
+            change(&mut f, self.clock());
+            self.form = Some(f);
+        }
     }
 
     fn editor_for_field(&mut self) -> Effect {
@@ -1013,11 +584,10 @@ impl App {
 
     /// Result of `$EDITOR`: `Some(text)` stages it if it changed; `None` (editor failed) does nothing.
     pub fn editor_done(&mut self, text: Option<String>) {
-        let clock = self.clock.clone();
-        match (text, self.form.as_mut()) {
+        match (text, self.form.as_ref()) {
             (Some(t), Some(f)) => {
                 if Some(t.trim_end()) != f.fields[f.sel].value().map(str::trim_end) {
-                    f.stage(t.trim_end(), &*clock);
+                    self.stage(t.trim_end());
                 }
             }
             (None, _) => self.toast("the editor exited with an error: nothing changed", true),
@@ -1028,27 +598,19 @@ impl App {
     fn run_confirm(&mut self, a: ConfirmAction) -> Effect {
         match a {
             ConfirmAction::Discard(then_quit) => {
-                self.form = None;
+                self.discard();
                 if then_quit {
                     return Effect::Quit;
                 }
                 self.toast("changes discarded", false);
             }
-            ConfirmAction::Purge(rec, id, title) => {
-                match self.db.write(async |tx| records::apply(tx, Op::Purge, rec, id).await) {
-                    Ok(()) => {
-                        self.toast(format!("deleted \"{title}\" forever"), false);
-                        self.reload();
-                    }
-                    Err(e) => self.toast(store_msg(&e), true),
-                }
-            }
+            ConfirmAction::Purge(rec, id, title) => self.purge(rec, id, &title),
         }
         Effect::None
     }
 
     fn quit_form(&mut self, then_quit: bool) {
-        if self.form.as_ref().is_some_and(Form::dirty) {
+        if self.unsaved() {
             self.confirm = Some(Confirm {
                 key: 'q',
                 question: "unsaved changes:".into(),
@@ -1057,44 +619,7 @@ impl App {
                 action: ConfirmAction::Discard(then_quit),
             });
         } else {
-            self.form = None;
-        }
-    }
-
-    /// `w`: runs the plan again with the current time and writes it in one transaction.
-    pub fn save(&mut self) -> bool {
-        let Some(f) = &self.form else { return false };
-        let (out, problems, _) = f.run(&*self.clock);
-        let save = match out {
-            Some(Out::Save(s)) => s,
-            Some(Out::NoChange) => {
-                self.form = None;
-                self.toast("no changes", false);
-                return true;
-            }
-            None => {
-                let first = problems.first().map(|p| match p.field {
-                    Some(i) => format!("{}: {}", f.fields[i].label, p.message),
-                    None => p.message.clone(),
-                });
-                self.toast(format!("not saved — {}", first.unwrap_or_default()), true);
-                return false;
-            }
-        };
-        match self.db.write(async |tx| save(tx).await) {
-            Ok(id) => {
-                self.form = None;
-                self.toast("✓ saved", false);
-                self.reload();
-                if let Some(id) = id {
-                    self.select(id);
-                }
-                true
-            }
-            Err(e) => {
-                self.toast(store_msg(&e), true);
-                false
-            }
+            self.discard();
         }
     }
 
@@ -1103,7 +628,7 @@ impl App {
     fn prompt_key(&mut self, k: KeyEvent) -> Effect {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-        let today = self.clock.now_civil().date();
+        let today = self.clock().now_civil().date();
         let p = self.prompt.as_mut().expect("prompt");
         if let Some(pk) = p.picker.as_mut() {
             let handled = match (pk, k.code) {
@@ -1169,10 +694,7 @@ impl App {
             KeyCode::Esc => {
                 let p = self.prompt.take().expect("prompt");
                 match p.purpose {
-                    Purpose::Search => {
-                        self.search.clear();
-                        self.refilter();
-                    }
+                    Purpose::Search => self.set_search(""),
                     Purpose::LoginPass
                     | Purpose::LoginCode(_)
                     | Purpose::RecoverSecret
@@ -1216,9 +738,8 @@ impl App {
                 self.prompt_changed();
             }
             KeyCode::Char('r') if ctrl && matches!(p.purpose, Purpose::Field) => {
-                if let Some(f) = &self.form {
-                    p.buf = f.fields[f.sel].saved.clone().unwrap_or_default();
-                }
+                let saved = self.ws.form.as_ref().and_then(|f| f.fields[f.sel].saved.clone());
+                p.buf = saved.unwrap_or_default();
                 self.prompt_changed();
             }
             KeyCode::Char('c') if ctrl => {
@@ -1237,15 +758,14 @@ impl App {
     }
 
     fn prompt_changed(&mut self) {
-        let now = self.clock.now_civil();
+        let now = self.clock().now_civil();
         let Some(p) = self.prompt.as_mut() else { return };
         if let Some(pk) = p.picker.as_mut() {
             pk.sync_from_text(&p.buf, now);
         }
         if matches!(p.purpose, Purpose::Search) {
-            self.search = p.buf.clone();
-            self.cursor = 0;
-            self.refilter();
+            let text = p.buf.clone();
+            self.set_search(&text);
         }
     }
 
@@ -1283,306 +803,201 @@ impl App {
         let secret = || SecretString::from(text.clone());
         match p.purpose {
             Purpose::Command => return self.command(text.trim()),
-            Purpose::Search => {
-                self.search = text;
-                self.refilter();
-            }
-            Purpose::SetupUser => {
-                if text.trim().is_empty() {
-                    self.auth_message = Some("the username can't be empty".into());
+            Purpose::Search => self.set_search(&text),
+            Purpose::SetupUser => match check_username(&text) {
+                Err(why) => {
+                    self.auth_message = Some(why);
                     self.ask("username", false, Purpose::SetupUser);
-                } else {
+                }
+                Ok(()) => {
                     self.auth_message = None;
                     self.ask("password", true, Purpose::SetupPass(text.trim().to_string()));
                 }
-            }
-            Purpose::SetupPass(user) => match password_problem(&text) {
-                Some(why) => {
-                    self.auth_message = Some(why.into());
+            },
+            Purpose::SetupPass(user) => match check_password_pair(&secret(), None) {
+                Err(why) => {
+                    self.auth_message = Some(why);
                     self.ask("password", true, Purpose::SetupPass(user));
                 }
-                None => {
+                Ok(()) => {
                     self.auth_message = None;
                     self.ask("password again", true, Purpose::SetupConfirm(user, secret()))
                 }
             },
-            Purpose::SetupConfirm(user, pass) => {
-                if pass.expose_secret() != text {
-                    self.auth_message = Some("the passwords don't match: try again".into());
+            Purpose::SetupConfirm(user, pass) => match check_password_pair(&pass, Some(&secret())) {
+                Err(why) => {
+                    self.auth_message = Some(why);
                     self.ask("password", true, Purpose::SetupPass(user));
-                } else {
-                    match self.db.block_on(self.account().setup(&user, &pass)) {
-                        Ok((phrase, key)) => {
-                            self.username = user;
-                            self.key = Some(key);
-                            self.start_feeds();
-                            self.auth_message = None;
-                            self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase);
-                        }
-                        Err(e) => {
-                            self.auth_message = Some(format!("{e:#}"));
-                            self.ask("username", false, Purpose::SetupUser);
-                        }
-                    }
                 }
-            }
+                Ok(()) => match self.setup(&user, &pass, &secret()) {
+                    Ok(phrase) => {
+                        self.auth_message = None;
+                        self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase);
+                    }
+                    Err(e) => {
+                        self.auth_message = Some(e);
+                        self.ask("username", false, Purpose::SetupUser);
+                    }
+                },
+            },
             Purpose::LoginPass => {
                 if self.needs_code {
                     self.ask("authenticator code", true, Purpose::LoginCode(secret()));
                 } else {
-                    self.try_unlock(secret(), None);
+                    self.try_unlock(&secret(), None);
                 }
             }
-            Purpose::LoginCode(pass) => self.try_unlock(pass, Some(text)),
+            Purpose::LoginCode(pass) => self.try_unlock(&pass, Some(&text)),
             Purpose::RecoverSecret => self.ask("new password", true, Purpose::RecoverNew(secret())),
-            Purpose::RecoverNew(s) => match password_problem(&text) {
-                Some(why) => {
-                    self.auth_message = Some(why.into());
+            Purpose::RecoverNew(s) => match check_password_pair(&secret(), None) {
+                Err(why) => {
+                    self.auth_message = Some(why);
                     self.ask("new password", true, Purpose::RecoverNew(s));
                 }
-                None => self.ask("new password again", true, Purpose::RecoverConfirm(s, secret())),
+                Ok(()) => self.ask("new password again", true, Purpose::RecoverConfirm(s, secret())),
             },
             Purpose::RecoverConfirm(s, new) => {
-                if new.expose_secret() != text {
-                    self.auth_message = Some("the passwords don't match: try again".into());
+                if let Err(why) = check_password_pair(&new, Some(&secret())) {
+                    self.auth_message = Some(why);
                     self.ask("new password", true, Purpose::RecoverNew(s));
-                } else {
-                    let acc = self.account();
-                    let r = match self.login_method {
-                        LoginMethod::RecoveryCode => {
-                            self.db.block_on(acc.reset_with_recovery_code(s.expose_secret().trim(), &new))
-                        }
-                        _ => self.db.block_on(acc.reset_with_recovery_key(&s, &new)),
-                    };
-                    match r {
-                        Ok(Ok(key)) => {
-                            self.unlocked_with(key);
-                            self.toast("password reset ✓", false);
-                        }
-                        Ok(Err(e)) => {
-                            self.auth_message = Some(plain(&e));
-                            self.show_login();
-                        }
-                        Err(e) => {
-                            self.auth_message = Some(format!("{e:#}"));
-                            self.show_login();
-                        }
+                    return Effect::None;
+                }
+                let with = match self.login_method {
+                    LoginMethod::RecoveryCode => RecoverWith::Code,
+                    _ => RecoverWith::Key,
+                };
+                match self.recover(with, &s, &new, &secret()) {
+                    Ok(()) => {
+                        self.show_main();
+                        self.toast("password reset ✓", false);
                     }
+                    Err(e) => self.refuse_login(e),
                 }
             }
             Purpose::PasswdOld => self.ask("new password", true, Purpose::PasswdNew(secret())),
-            Purpose::PasswdNew(old) => match password_problem(&text) {
-                Some(why) => self.toast(why, true),
-                None => self.ask("new password again", true, Purpose::PasswdConfirm(old, secret())),
+            Purpose::PasswdNew(old) => match check_password_pair(&secret(), None) {
+                Err(why) => self.toast(why, true),
+                Ok(()) => self.ask("new password again", true, Purpose::PasswdConfirm(old, secret())),
             },
-            Purpose::PasswdConfirm(old, new) => {
-                if new.expose_secret() != text {
-                    self.toast("the passwords don't match", true);
-                } else if self.needs_code {
+            Purpose::PasswdConfirm(old, new) => match check_password_pair(&new, Some(&secret())) {
+                Err(why) => self.toast(why, true),
+                Ok(()) if self.needs_code => {
                     self.ask("authenticator code", true, Purpose::PasswdCode(old, new));
-                } else {
-                    self.change_password(old, new, None);
                 }
-            }
-            Purpose::PasswdCode(old, new) => self.change_password(old, new, Some(text)),
-            Purpose::TotpConfirm => self.totp_confirm(&text),
+                Ok(()) => self.passwd(&old, &new, None),
+            },
+            Purpose::PasswdCode(old, new) => self.passwd(&old, &new, Some(&text)),
+            Purpose::TotpConfirm => match self.confirm_two_factor(&text) {
+                Ok(codes) => {
+                    self.screen = Screen::Secret(SecretKind::RecoveryCodes, codes);
+                    self.toast("two-factor is on ✓", false);
+                }
+                Err(e) => {
+                    self.toast(format!("{e}: start again with [t]"), true);
+                    self.screen = Screen::Main;
+                }
+            },
             Purpose::TotpOffPass => self.ask("authenticator code", true, Purpose::TotpOffCode(secret())),
-            Purpose::TotpOffCode(pass) => match self.db.block_on(self.account().disable_totp(&pass, text.trim())) {
-                Ok(Ok(())) => {
-                    self.needs_code = false;
-                    self.toast("two-factor is off", false);
-                    self.reload();
-                }
-                Ok(Err(e)) => self.toast(plain(&e), true),
-                Err(e) => self.toast(format!("{e:#}"), true),
+            Purpose::TotpOffCode(pass) => match self.disable_two_factor(&pass, &text) {
+                Ok(()) => self.toast("two-factor is off", false),
+                Err(e) => self.toast(e, true),
             },
             Purpose::CodesCode => {
-                let r = match &self.key {
-                    Some(key) => self.db.block_on(self.account().new_recovery_codes(key, text.trim())),
-                    None => return Effect::None,
-                };
-                match r {
-                    Ok(Ok(codes)) => self.show_codes(codes),
-                    Ok(Err(e)) => self.toast(plain(&e), true),
-                    Err(e) => self.toast(format!("{e:#}"), true),
-                }
+                let r = self.new_recovery_codes(&text);
+                self.show_secret(SecretKind::RecoveryCodes, r);
             }
             Purpose::KeyPass => {
                 if self.needs_code {
                     self.ask("authenticator code", true, Purpose::KeyCode(secret()));
                 } else {
-                    self.new_recovery_key(secret(), None);
+                    let r = self.new_recovery_key(&secret(), None);
+                    self.show_secret(SecretKind::RecoveryKey, r);
                 }
             }
-            Purpose::KeyCode(pass) => self.new_recovery_key(pass, Some(text)),
-            Purpose::SavePath => self.save_secret_to(crate::secure::expand_home(text.trim())),
-            Purpose::Field => {
-                let clock = self.clock.clone();
-                let problem = self.form.as_mut().and_then(|f| {
-                    f.stage(&text, &*clock);
-                    let m = f.field_problems(f.sel).next().map(String::from)?;
-                    Some(format!("{}: {m}", f.fields[f.sel].label))
-                });
-                if let Some(m) = problem {
-                    self.toast(m, true);
-                }
+            Purpose::KeyCode(pass) => {
+                let r = self.new_recovery_key(&pass, Some(&text));
+                self.show_secret(SecretKind::RecoveryKey, r);
             }
+            Purpose::SavePath => self.save_secret_to(expand_home(text.trim())),
+            Purpose::Field => self.stage(&text),
             Purpose::Ask(tag, id) => {
-                let it = id.and_then(|id| self.rows.iter().find(|r| r.id == id).cloned());
-                let a = self.view().answer(&self.cx(), tag, it.as_ref(), &text);
-                return self.apply(a, id);
+                let next = self.answer(tag, id, &text);
+                self.follow(next);
             }
             Purpose::Sort => {
                 if let Ok(i) = text.parse::<usize>() {
-                    self.sort = Some((i, true));
-                    self.refilter();
+                    self.set_sort(Some((i, true)));
                 }
             }
-            Purpose::Filter => {
-                self.status_filter = (!text.is_empty()).then_some(text);
-                self.cursor = 0;
-                self.refilter();
-            }
+            Purpose::Filter => self.set_status_filter((!text.is_empty()).then_some(text)),
         }
         Effect::None
     }
 
     /// The "+ create" row of a picker: makes the record, adds it to the options and selects it.
     fn create_from_picker(&mut self, mut p: Prompt, text: &str) {
-        let Some(kind) = self.form.as_ref().and_then(|f| f.fields[f.sel].creates) else {
-            self.prompt = Some(p);
-            return;
-        };
-        match modules::account::quick_create(&self.cx(), kind, text) {
-            Ok(opt) => {
-                let key = opt.key.clone();
-                if let Some(f) = self.form.as_mut() {
-                    f.fields[f.sel].opts.push(opt.clone());
-                }
-                if let Some(Picker::List(l)) = p.picker.as_mut() {
-                    l.opts.push(opt);
-                    if l.multi {
-                        l.selected.push(key);
-                        l.filter.clear();
-                        l.cursor = 0;
-                        p.buf.clear();
-                        self.prompt = Some(p);
-                        self.toast(format!("created \"{text}\": [Enter] to finish"), false);
-                        return;
-                    }
-                }
-                let clock = self.clock.clone();
-                if let Some(f) = self.form.as_mut() {
-                    f.stage(&key, &*clock);
-                }
-                self.toast(format!("created \"{text}\""), false);
-            }
+        let opt = match self.create_option(text) {
+            Ok(o) => o,
             Err(e) => {
                 self.toast(e, true);
                 self.prompt = Some(p);
+                return;
             }
-        }
-    }
-
-    fn try_unlock(&mut self, pass: SecretString, code: Option<String>) {
-        match self.db.block_on(self.account().unlock(&pass, code.as_deref())) {
-            Ok(Ok(key)) => self.unlocked_with(key),
-            Ok(Err(e)) => {
-                self.auth_message = Some(plain(&e));
-                self.show_login();
-            }
-            Err(e) => {
-                self.auth_message = Some(format!("{e:#}"));
-                self.show_login();
-            }
-        }
-    }
-
-    fn change_password(&mut self, old: SecretString, new: SecretString, code: Option<String>) {
-        match self.db.block_on(self.account().change_password(&old, &new, code.as_deref())) {
-            Ok(Ok(())) => {
-                self.toast("password changed ✓", false);
-                self.reload();
-            }
-            Ok(Err(e)) => self.toast(plain(&e), true),
-            Err(e) => self.toast(format!("{e:#}"), true),
-        }
-    }
-
-    fn new_recovery_key(&mut self, pass: SecretString, code: Option<String>) {
-        match self.db.block_on(self.account().new_recovery_key(&pass, code.as_deref())) {
-            Ok(Ok(phrase)) => self.screen = Screen::Secret(SecretKind::RecoveryKey, phrase),
-            Ok(Err(e)) => self.toast(plain(&e), true),
-            Err(e) => self.toast(format!("{e:#}"), true),
-        }
-    }
-
-    fn show_codes(&mut self, codes: Vec<SecretString>) {
-        let text = codes.iter().map(|c| c.expose_secret().to_string()).collect::<Vec<_>>().join("\n");
-        self.screen = Screen::Secret(SecretKind::RecoveryCodes, SecretString::from(text));
-    }
-
-    fn totp_confirm(&mut self, code: &str) {
-        let Some(en) = self.enrollment.take() else { return };
-        let r = match &self.key {
-            Some(key) => self.db.block_on(self.account().confirm_totp(key, en, code.trim())),
-            None => return,
         };
-        match r {
-            Ok(Ok(codes)) => {
-                self.needs_code = true;
-                self.show_codes(codes);
-                self.toast("two-factor is on ✓", false);
+        let key = opt.key.clone();
+        if let Some(Picker::List(l)) = p.picker.as_mut() {
+            l.opts.push(opt);
+            if l.multi {
+                l.selected.push(key);
+                l.filter.clear();
+                l.cursor = 0;
+                p.buf.clear();
+                self.prompt = Some(p);
+                self.toast(format!("created \"{text}\": [Enter] to finish"), false);
+                return;
             }
-            Ok(Err(e)) => {
-                self.toast(format!("{}: start again with [t]", plain(&e)), true);
-                self.screen = Screen::Main;
-            }
-            Err(e) => {
-                self.toast(format!("{e:#}"), true);
-                self.screen = Screen::Main;
-            }
+        }
+        self.stage(&key);
+        self.toast(format!("created \"{text}\""), false);
+    }
+
+    fn try_unlock(&mut self, pass: &SecretString, code: Option<&str>) {
+        match self.unlock(pass, code) {
+            Ok(()) => self.show_main(),
+            Err(e) => self.refuse_login(e),
         }
     }
 
-    fn app_cmd(&mut self, cmd: AppCmd) {
-        match cmd {
-            AppCmd::Passwd => self.ask("current password", true, Purpose::PasswdOld),
-            AppCmd::EnableTotp => {
-                let r = match &self.key {
-                    Some(key) => self.db.block_on(self.account().begin_totp(key)),
-                    None => return,
-                };
-                match r {
-                    Ok(Ok(en)) => {
-                        let qr = qr_rows(en.uri.expose_secret());
-                        let base32 = SecretString::from(en.base32.expose_secret().to_string());
-                        self.enrollment = Some(en);
-                        self.screen = Screen::Totp { qr, base32 };
-                        self.ask("6-digit code from the app", false, Purpose::TotpConfirm);
-                    }
-                    Ok(Err(_)) => self.toast("two-factor is already on", true),
-                    Err(e) => self.toast(format!("{e:#}"), true),
+    fn passwd(&mut self, old: &SecretString, new: &SecretString, code: Option<&str>) {
+        // The repetition was checked when it was typed.
+        match self.change_password(old, new, new, code) {
+            Ok(()) => self.toast("password changed ✓", false),
+            Err(e) => self.toast(e, true),
+        }
+    }
+
+    fn show_secret(&mut self, kind: SecretKind, r: Result<SecretString, String>) {
+        match r {
+            Ok(s) => self.screen = Screen::Secret(kind, s),
+            Err(e) => self.toast(e, true),
+        }
+    }
+
+    /// Starts collecting what a flow needs.
+    fn flow(&mut self, f: Flow) {
+        match f {
+            Flow::ChangePassword => self.ask("current password", true, Purpose::PasswdOld),
+            Flow::EnableTwoFactor => match self.begin_two_factor() {
+                Ok(t) => {
+                    self.screen = Screen::Totp { qr: qr_rows(t.uri.expose_secret()), base32: t.base32 };
+                    self.ask("6-digit code from the app", false, Purpose::TotpConfirm);
                 }
-            }
-            AppCmd::DisableTotp => {
-                if self.needs_code {
-                    self.ask("password", true, Purpose::TotpOffPass);
-                } else {
-                    self.toast("two-factor is already off", true);
-                }
-            }
-            AppCmd::RecoveryCodes => {
-                if self.needs_code {
-                    self.ask("authenticator code", true, Purpose::CodesCode);
-                } else {
-                    self.toast("recovery codes come with two-factor: turn it on with [t]", true);
-                }
-            }
-            AppCmd::RecoveryKey => self.ask("password", true, Purpose::KeyPass),
-            AppCmd::Sync(only) => self.sync_now(only),
-            AppCmd::Open { module, view, id } => self.open_record(module, view, id),
-            AppCmd::Purge(rec, id, title) => {
+                Err(e) => self.toast(e, true),
+            },
+            Flow::DisableTwoFactor => self.ask("password", true, Purpose::TotpOffPass),
+            Flow::NewRecoveryCodes => self.ask("authenticator code", true, Purpose::CodesCode),
+            Flow::NewRecoveryKey => self.ask("password", true, Purpose::KeyPass),
+            Flow::Purge(rec, id, title) => {
                 self.confirm = Some(Confirm {
                     key: 'D',
                     question: format!("delete \"{title}\" forever?"),
@@ -1615,10 +1030,8 @@ impl App {
                 self.toast(format!("{why}: type where to save it"), false);
                 let mut suggested =
                     directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()).unwrap_or_default();
-                suggested.push(match self.secret_to_save.as_ref().map(|s| s.0) {
-                    Some(SecretKind::RecoveryCodes) => "idazmahai-recovery-codes.txt",
-                    _ => "idazmahai-recovery-key.txt",
-                });
+                let kind = self.secret_to_save.as_ref().map_or(SecretKind::RecoveryKey, |s| s.0);
+                suggested.push(kind.file_name());
                 self.prompt = Some(Prompt {
                     label: "save to".into(),
                     buf: suggested.display().to_string(),
@@ -1633,16 +1046,9 @@ impl App {
 
     fn save_secret_to(&mut self, path: PathBuf) {
         let Some((kind, s)) = &self.secret_to_save else { return };
-        let header = match kind {
-            SecretKind::RecoveryKey => {
-                "Idazmahai recovery key. Keep it offline: anyone with these words can reset your password."
-            }
-            SecretKind::RecoveryCodes => "Idazmahai recovery codes. Each works once. Keep them offline.",
-        };
-        let body = format!("{header}\nAccount: {}\n\n{}", self.username, s.expose_secret());
-        match crate::secure::write_secret(&path, &body) {
+        match self.ws.save_secret(*kind, s, &path) {
             Ok(()) => self.toast(format!("saved to {}", path.display()), false),
-            Err(e) => self.toast(format!("could not save to {}: {e}", path.display()), true),
+            Err(e) => self.toast(e, true),
         }
     }
 
@@ -1653,7 +1059,7 @@ impl App {
         match name {
             "" => {}
             "q" | "quit" => {
-                if self.form.as_ref().is_some_and(Form::dirty) {
+                if self.unsaved() {
                     self.quit_form(true);
                 } else {
                     return Effect::Quit;
@@ -1674,29 +1080,7 @@ impl App {
             }
             "lock" => self.lock(),
             "sync" => self.sync_now(None),
-            "feeds" if arg == "check" => {
-                let Some(net) = &self.net else { return Effect::None };
-                let dir = self.db.path().parent().map(|p| p.join("feeds-check")).unwrap_or_default();
-                let results = crate::feeds::jobs::check(&self.db, net, &dir);
-                let mut bad = 0;
-                for (name, r) in &results {
-                    match r {
-                        Ok(m) => self.messages.push(format!("{name}: {m}")),
-                        Err(e) => {
-                            bad += 1;
-                            self.messages.push(format!("✗ {name}: {e}"));
-                        }
-                    }
-                }
-                self.toast(
-                    format!(
-                        "feeds check: {} ok, {bad} failed; replies in {} (:messages)",
-                        results.len() - bad,
-                        dir.display()
-                    ),
-                    bad > 0,
-                );
-            }
+            "feeds" if arg == "check" => self.check_feeds(),
             "help" | "h" => self.help = true,
             "messages" | "mes" => self.show_messages = true,
             "new" => {
@@ -1707,21 +1091,20 @@ impl App {
                 {
                     self.goto(i);
                 }
-                self.open_new();
+                self.act(Action::New);
             }
-            "trash" | "archive" | "unarchive" if !self.view().lifecycle() => self.toast("not available here", true),
-            "trash" => self.lifecycle(Op::Trash),
-            "archive" => self.lifecycle(Op::Archive),
-            "unarchive" => self.lifecycle(Op::Unarchive),
+            "trash" => self.act(Action::Trash),
+            "archive" => self.act(Action::Archive),
+            "unarchive" => self.act(Action::Unarchive),
             "restore" => {
-                if let Some(i) = self.modules.iter().position(|m| m.module == Module::Account) {
-                    self.goto(i);
-                    if let Some(v) = self.module().views.iter().position(|v| v.name() == "Trash") {
-                        self.set_sub(v);
-                    }
+                self.goto_module(Module::Account);
+                if self.module().module == Module::Account
+                    && let Some(v) = self.module().views.iter().position(|v| v.name() == "Trash")
+                {
+                    self.set_sub(v);
                 }
             }
-            "passwd" | "password" => self.app_cmd(AppCmd::Passwd),
+            "passwd" | "password" => self.flow(Flow::ChangePassword),
             "set" => match arg {
                 "nu" | "number" => self.line_numbers = LineNumbers::Absolute,
                 "rnu" | "relativenumber" => self.line_numbers = LineNumbers::Relative,
@@ -1731,6 +1114,11 @@ impl App {
             other => self.toast(format!("not a command: {other}"), true),
         }
         Effect::None
+    }
+
+    /// The current view's own keys for the selected row: `(key, action)`.
+    pub fn own_keys(&self) -> Vec<(&'static str, &'static str)> {
+        self.actions().into_iter().map(|(a, label)| (keymap::key(a), label)).collect()
     }
 
     /// Key hints for the status line: `(key, action)`.
@@ -1764,7 +1152,7 @@ impl App {
                 ("q", "discard"),
             ];
         }
-        let own = self.view().keys_for(self.selected());
+        let own = self.own_keys();
         let has = |k: &str| own.iter().any(|(x, _)| *x == k);
         let mut v = vec![];
         // The generic record keys, on views of records, unless the view uses the key itself.
@@ -1776,6 +1164,9 @@ impl App {
                 v.push(("e", "edit"));
             }
         }
+        if self.view().paged() {
+            v.extend([("h", "prev day"), ("l", "next day")]);
+        }
         v.extend(own);
         if self.view().lifecycle() && !self.rows.is_empty() {
             v.push(("d", "trash"));
@@ -1785,35 +1176,31 @@ impl App {
     }
 }
 
-/// The QR code of `data` as rows of half-block characters (two modules per row), with a
-/// quiet zone. Light modules are drawn as blocks so the code scans on dark terminals.
-pub fn qr_rows(data: &str) -> Vec<String> {
-    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else {
-        return vec!["(QR code unavailable: type the text secret instead)".into()];
-    };
-    let w = code.width() as isize;
-    let colors = code.to_colors();
-    let dark =
-        |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < w && colors[(y * w + x) as usize] == qrcode::Color::Dark;
-    let q = 2;
-    let mut rows = vec![];
-    let mut y = -q;
-    while y < w + q {
-        let s: String = (-q..w + q)
-            .map(|x| match (!dark(x, y), !dark(x, y + 1)) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            })
-            .collect();
-        rows.push(s);
-        y += 2;
-    }
-    rows
+/// What to type for a value, shown on the command line.
+fn hint(kind: Kind) -> &'static str {
+    if kind.multiline() { "text (E opens $EDITOR)" } else { kind.hint() }
 }
 
-/// Minimal rule for new passwords (the core only requires non-empty).
-pub fn password_problem(p: &str) -> Option<&'static str> {
-    (p.chars().count() < 8).then_some("use at least 8 characters")
+/// The QR code of `data` as rows of half-block characters (two squares per row), with a
+/// quiet zone. Light squares are drawn as blocks so the code scans on dark terminals.
+pub fn qr_rows(data: &str) -> Vec<String> {
+    let Some(squares) = qr_squares(data) else {
+        return vec!["(QR code unavailable: type the text secret instead)".into()];
+    };
+    let w = squares.len() as isize;
+    let dark = |x: isize, y: isize| x >= 0 && y >= 0 && x < w && y < w && squares[y as usize][x as usize];
+    let q = 2;
+    (-q..w + q)
+        .step_by(2)
+        .map(|y| {
+            (-q..w + q)
+                .map(|x| match (!dark(x, y), !dark(x, y + 1)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                })
+                .collect()
+        })
+        .collect()
 }
