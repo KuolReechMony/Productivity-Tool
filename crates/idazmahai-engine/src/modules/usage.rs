@@ -233,7 +233,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(found.into_iter().collect::<BTreeSet<_>>(), known, "{target}");
-            Usage::load(&Ctx { db: &db, clock: db.clock(), net: None }, of).unwrap();
+            Usage::load(&Ctx { db: &db, clock: db.clock(), net: None, options: &Default::default() }, of).unwrap();
         }
     }
 }

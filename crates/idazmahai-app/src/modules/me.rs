@@ -593,7 +593,7 @@ fn profile(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().font_family(MONO).text_size(px(12.)).child(value))
+                    .child(div().font_family(MONO).text_size(px(12.)).child(dates(&value)))
                     .children(week),
             )
             .on_click(cx.listener(move |s, _, _, cx| s.select(i, cx)))
@@ -853,7 +853,7 @@ fn line_of(label: &str, value: String, t: Tone) -> Div {
                 .min_w_0()
                 .text_color(tone(t))
                 .when(is_figure(&value) || value.starts_with("****"), |d| d.font_family(MONO))
-                .child(value),
+                .child(dates(&value)),
         )
 }
 
@@ -864,13 +864,5 @@ fn pair(label: &str, small: bool, value: &str, t: Tone) -> Div {
         .justify_between()
         .gap_3()
         .child(div().flex_none().when(small, |d| d.text_size(px(12.)).text_color(dim())).child(label.to_string()))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(MONO)
-                .text_size(px(12.))
-                .text_color(tone(t))
-                .child(value.to_string()),
-        )
+        .child(div().min_w_0().truncate().font_family(MONO).text_size(px(12.)).text_color(tone(t)).child(dates(value)))
 }
