@@ -250,10 +250,10 @@ impl View for Notifications {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("WHEN", W::Fixed(18), 0),
-            col("MODULE", W::Fixed(8), 70),
-            col("WHAT", W::Fixed(14), 0),
-            col("TITLE", W::Flex(20), 0),
+            always("When", W::Fixed(18)),
+            on("Module", W::Fixed(8)),
+            always("What", W::Fixed(14)),
+            always("Title", W::Flex(20)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {

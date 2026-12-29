@@ -21,7 +21,7 @@ impl View for Wikis {
         "Pages"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("TITLE", W::Flex(16), 0), col("UPDATED", W::Fixed(16), 50), col("TAGS", W::Fixed(18), 80)]
+        vec![always("Title", W::Flex(16)), on("Updated", W::Fixed(16)), on("Tags", W::Fixed(18))]
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let n = Names::load(cx)?;
@@ -73,7 +73,7 @@ fn form(cx: &Ctx<'_>, w: Option<Wiki>) -> StoreResult<Form> {
     .field(Field::new("Notes", Kind::Long).req().saved(g(|w| Some(w.notes.as_str().into()))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|w| keys(&w.tags))))
     .field(
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|w| keys(&w.resources))),

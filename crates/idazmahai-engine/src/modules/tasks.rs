@@ -83,18 +83,13 @@ fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> 
     if let Some(w) = &t.waiting_on {
         d.push(Detail::Kv("Waiting on".into(), w.as_str().into(), Tone::Warn));
     }
-    if !t.locations.is_empty() {
-        d.push(kv("Locations", n.list(&t.locations)));
-    }
-    for dep in &t.depends_on {
-        let s = all
-            .get(&dep.id)
-            .map_or_else(|| "(removed)".to_string(), |x| format!("{} [{}]", x.title.as_str(), x.status.as_str()));
-        d.push(kv("Depends on", s));
-    }
-    for b in all.values().filter(|x| x.depends_on.iter().any(|r| r.id == t.meta.id)) {
-        d.push(kv("Blocks", b.title.as_str()));
-    }
+    d.push(n.attached("Locations", &t.locations));
+    let task = |x: &TaskData| Linked { id: x.meta.id, title: x.title.as_str().into(), detail: status_name(x, c) };
+    d.push(Detail::Attached("Depends on", t.depends_on.iter().filter_map(|r| all.get(&r.id)).map(task).collect()));
+    d.push(Detail::Attached(
+        "Blocks",
+        all.values().filter(|x| x.depends_on.iter().any(|r| r.id == t.meta.id)).map(task).collect(),
+    ));
     d.extend(ref_details(n, &t.tags, &t.resources));
     if t.series.is_some() {
         d.push(kv("Series", "made by a recurring series"));
@@ -115,20 +110,33 @@ fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> 
         glyph: glyph(t, c),
         cells: vec![
             Cell::text(t.title.as_str()),
+            Cell::text(status_name(t, c)).tone(glyph(t, c).1),
             Cell::keyed(dt(t.due_date), dt_key(t.due_date)).tone(if overdue { Tone::Error } else { Tone::Fg }),
             Cell::text(n.list(&t.tags)).dim(),
             Cell::text(n.list(&t.locations)).dim(),
+            Cell::keyed(
+                t.estimate.as_ref().map(|e| fmt_span(&e.0)).unwrap_or_default(),
+                t.estimate.as_ref().map_or(Key::None, |e| Key::Num(e.0.total(jiff::Unit::Minute).unwrap_or(0.0))),
+            )
+            .dim(),
             Cell::keyed(t.available_from.map(dt).unwrap_or_default(), t.available_from.map_or(Key::None, dt_key)).dim(),
             Cell::keyed(
                 t.review_date.map(|d| d.to_string()).unwrap_or_default(),
                 t.review_date.map_or(Key::None, date_key),
             )
             .dim(),
-            Cell::keyed(
-                t.estimate.as_ref().map(|e| fmt_span(&e.0)).unwrap_or_default(),
-                t.estimate.as_ref().map_or(Key::None, |e| Key::Num(e.0.total(jiff::Unit::Minute).unwrap_or(0.0))),
+            Cell::text(t.waiting_on.as_ref().map(|w| w.as_str()).unwrap_or_default()).dim(),
+            Cell::text(
+                t.depends_on
+                    .iter()
+                    .filter_map(|r| all.get(&r.id))
+                    .map(|x| x.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
             )
             .dim(),
+            when(c, Some(t.meta.created_at)),
+            when(c, t.completed_at),
         ],
         status: status_name(t, c),
         title: t.title.as_str().into(),
@@ -153,14 +161,22 @@ impl View for Tasks {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("TITLE", W::Flex(16), 0),
-            col("DUE", W::Fixed(16), 0),
-            col("TAGS", W::Fixed(16), 60),
-            col("LOCATIONS", W::Fixed(14), 90),
-            col("AVAILABLE", W::Fixed(16), 120),
-            col("REVIEW", W::Fixed(10), 120),
-            col("EST", W::Fixed(6), 120),
+            always("Title", W::Flex(16)).about("What has to be done."),
+            always("Status", W::Fixed(18)).about("Where it stands: todo, in progress, waiting, done or cancelled."),
+            always("Due", W::Fixed(16)).about("When it has to be finished. Red once it is overdue."),
+            on("Tags", W::Fixed(16)).about("Short labels for grouping tasks."),
+            on("Locations", W::Fixed(14)).about("Where it can be done."),
+            on("Estimate", W::Fixed(8)).about("How long it should take."),
+            off("Available from", W::Fixed(16)).about("The earliest time it can be started."),
+            off("Review date", W::Fixed(11)).about("When to look at it again."),
+            off("Waiting on", W::Fixed(16)).about("Who or what is holding it up."),
+            off("Depends on", W::Fixed(18)).about("Tasks that must be finished first."),
+            off("Created", W::Fixed(16)).about("When it was added."),
+            off("Completed", W::Fixed(16)).about("When it was finished."),
         ]
+    }
+    fn rows_name(&self) -> &'static str {
+        "Tasks"
     }
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>> {
         let c = cx.clock;
@@ -362,7 +378,7 @@ fn form(cx: &Ctx<'_>, t: Option<AnyTask>) -> StoreResult<Form> {
             .creates(Creates::Location)
             .saved(g(|d| keys(&d.locations))),
         Field::new("Depends on", Kind::Multi).opts(dep_opts).saved(g(|d| keys(&d.depends_on))),
-        Field::new("Resources", Kind::Multi)
+        Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
             .creates(Creates::Resource)
             .saved(g(|d| keys(&d.resources))),

@@ -94,6 +94,17 @@ pub enum W {
     Flex(u16),
 }
 
+/// Whether a column can be switched off, and what it is until the user chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// Always in the table.
+    Always,
+    /// In the table unless switched off.
+    On,
+    /// Not in the table unless switched on.
+    Off,
+}
+
 /// A column of a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Col {
@@ -101,13 +112,44 @@ pub struct Col {
     pub name: &'static str,
     /// Width.
     pub width: W,
-    /// Hidden when the list is narrower than this.
-    pub min_list_width: u16,
+    /// Whether it can be switched off.
+    pub show: Show,
+    /// What it holds, in a sentence, for the module's settings.
+    pub about: &'static str,
 }
 
-/// Shorthand for a [`Col`].
-pub const fn col(name: &'static str, width: W, min_list_width: u16) -> Col {
-    Col { name, width, min_list_width }
+impl Col {
+    /// With a sentence on what it holds.
+    pub const fn about(mut self, about: &'static str) -> Self {
+        self.about = about;
+        self
+    }
+}
+
+/// A column that is always in the table.
+pub const fn always(name: &'static str, width: W) -> Col {
+    Col { name, width, show: Show::Always, about: "" }
+}
+
+/// A column that can be switched off.
+pub const fn on(name: &'static str, width: W) -> Col {
+    Col { name, width, show: Show::On, about: "" }
+}
+
+/// A column that can be switched on.
+pub const fn off(name: &'static str, width: W) -> Col {
+    Col { name, width, show: Show::Off, about: "" }
+}
+
+/// Something attached to a record: a tag, a link, a place, another record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linked {
+    /// Its id.
+    pub id: Id,
+    /// Its name.
+    pub title: String,
+    /// What tells it apart: an address, a status. Empty if there is nothing to add.
+    pub detail: String,
 }
 
 /// A line of a record's details.
@@ -123,6 +165,9 @@ pub enum Detail {
     Text(String),
     /// Markdown, rendered with light styling.
     Markdown(String),
+    /// Attached things of one kind (`Tags`, `Links`): show how many there are, and list them only
+    /// when the user asks. Empty when nothing is attached.
+    Attached(&'static str, Vec<Linked>),
     /// Blank line.
     Gap,
     /// One line in pieces of their own colour; `true` makes a piece bold.
@@ -283,8 +328,14 @@ pub fn store_msg(e: &idazmahai_store::StoreError) -> String {
 pub trait View {
     /// Sub-view name (`Open`).
     fn name(&self) -> &'static str;
-    /// Columns after the line number and glyph.
+    /// Every column the table can have, one per cell of an [`Item`]. The user's choice of which to
+    /// show is in [`crate::workspace::Workspace::shown_columns`].
     fn columns(&self) -> Vec<Col>;
+    /// What the rows are. Sub-views with the same rows (Open, Done, …) give the same name and
+    /// share one choice of columns.
+    fn rows_name(&self) -> &'static str {
+        self.name()
+    }
     /// Loads the rows (`archived`: include archived records).
     fn load(&self, cx: &Ctx<'_>, archived: bool) -> StoreResult<Vec<Item>>;
     /// The actions this view offers besides the usual ones for records, each with its label.

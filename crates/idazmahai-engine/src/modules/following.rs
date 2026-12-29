@@ -68,10 +68,10 @@ impl View for Following {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("LIST", W::Fixed(10), 0),
-            col("TEAM", W::Flex(16), 0),
-            col("CODE", W::Fixed(5), 60),
-            col("", W::Fixed(22), 0),
+            always("List", W::Fixed(10)),
+            always("Team", W::Flex(16)),
+            on("Code", W::Fixed(5)),
+            always("", W::Fixed(22)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {

@@ -23,6 +23,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::account::Account;
 use crate::action::Action;
+use crate::columns::Columns;
 use crate::data::Db;
 use crate::feeds::call::{Net, Source};
 use crate::feeds::http::{Http, Ureq};
@@ -137,6 +138,8 @@ pub struct Workspace {
     /// All messages of this session.
     pub messages: Vec<String>,
     undo: Option<Undo>,
+    /// Which columns each table shows.
+    pub columns: Columns,
 }
 
 /// A vault result in plain words: storage errors and refusals alike.
@@ -197,6 +200,7 @@ impl Workspace {
             toast: None,
             messages: vec![],
             undo: None,
+            columns: Columns::default(),
             db,
         })
     }
@@ -569,6 +573,27 @@ impl Workspace {
         self.status_filter = status;
         self.cursor = 0;
         self.refilter();
+    }
+
+    /// The name of the table of view `v` of the current module in [`Workspace::columns`].
+    pub fn table_name(&self, v: usize) -> String {
+        format!("{}/{}", self.module().name, self.module().views[v].rows_name())
+    }
+
+    /// The columns to show in the current table, as indexes into [`View::columns`].
+    pub fn shown_columns(&self) -> Vec<usize> {
+        let table = self.table_name(self.sub());
+        let cols = self.view().columns();
+        (0..cols.len()).filter(|&i| self.columns.shown(&table, &cols[i])).collect()
+    }
+
+    /// Shows or hides column `col` in the tables of view `v` of the current module.
+    pub fn show_column(&mut self, v: usize, col: usize, on: bool) {
+        let table = self.table_name(v);
+        let c = self.module().views[v].columns()[col];
+        if let Err(e) = self.columns.set(&table, &c, on) {
+            self.toast(format!("{e:#}"), true);
+        }
     }
 
     /// Clears search and status filter.

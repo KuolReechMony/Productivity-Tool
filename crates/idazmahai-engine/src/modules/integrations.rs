@@ -101,11 +101,11 @@ impl View for Integrations {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            col("PROVIDER", W::Fixed(14), 0),
-            col("FOR", W::Flex(10), 70),
-            col("STATUS", W::Fixed(12), 0),
-            col("KEY", W::Fixed(18), 0),
-            col("CALLS", W::Fixed(6), 90),
+            always("Provider", W::Fixed(14)),
+            on("Used for", W::Flex(10)),
+            always("Status", W::Fixed(12)),
+            always("Key", W::Fixed(18)),
+            off("Calls", W::Fixed(6)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
