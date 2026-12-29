@@ -121,6 +121,7 @@ pub fn of(m: &ModuleDef) -> Vec<Choice> {
     // A module with options of its own adds them here, before the ones every module has.
     let mut out = match m.module {
         Module::Feeds => modules::weather::options(),
+        Module::College => modules::college::options(),
         _ => vec![],
     };
     let tabs = m.views.iter().map(|v| v.name().to_string()).collect();

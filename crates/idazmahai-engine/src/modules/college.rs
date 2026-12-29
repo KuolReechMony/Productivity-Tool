@@ -9,6 +9,7 @@ use idazmahai_core::college::{
     NewAssignment, NewCourseSession, RequirementKind, RequirementStatus, SessionKind, SessionStatus,
 };
 use idazmahai_core::inventory::Asset;
+use idazmahai_core::settings::Module;
 use idazmahai_core::tasks::TaskData;
 use idazmahai_core::time::{Clock, Date};
 use idazmahai_core::types::Percent;
@@ -21,6 +22,7 @@ use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, START_OF_DAY, plain, save, split_camel};
 use crate::input::fmt_span;
 use crate::limits::{At, Limits};
+use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -43,11 +45,38 @@ pub fn views() -> Vec<Box<dyn View>> {
         .collect()
 }
 
+/// Key of the option for the current term.
+const TERM: &str = "term";
+
+/// School's own options.
+pub fn options() -> Vec<Choice> {
+    vec![Choice::new(
+        TERM,
+        "Current term",
+        "Filled in for a new course. Its courses come first when you choose one, for an assignment for example.",
+        Allowed::Typed(Kind::Text),
+    )]
+}
+
+/// The term set as the current one.
+fn current_term<'a>(cx: &Ctx<'a>) -> Option<&'a str> {
+    cx.options.get(Module::College, TERM).map(str::trim).filter(|t| !t.is_empty())
+}
+
 fn courses(cx: &Ctx<'_>) -> StoreResult<HashMap<Id, Course>> {
     Ok(all::<Course>(cx, true)?.into_iter().map(|c| (c.meta.id, c)).collect())
 }
 fn course_opts(cx: &Ctx<'_>) -> StoreResult<Vec<Opt>> {
-    opts::<Course>(cx, |c| format!("{} {} ({})", c.code.as_str(), c.title.as_str(), c.term.as_str()))
+    let mut v = opts::<Course>(cx, |c| format!("{} {} ({})", c.code.as_str(), c.title.as_str(), c.term.as_str()))?;
+    if let Some(t) = current_term(cx) {
+        let now: Vec<String> = all::<Course>(cx, false)?
+            .iter()
+            .filter(|c| c.term.as_str().eq_ignore_ascii_case(t))
+            .map(|c| c.meta.id.to_string())
+            .collect();
+        v.sort_by_key(|o| !now.contains(&o.key));
+    }
+    Ok(v)
 }
 fn code(cs: &HashMap<Id, Course>, id: Id) -> String {
     cs.get(&id).map(|c| c.code.as_str().to_string()).unwrap_or_default()
@@ -739,6 +768,9 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
             .saved(g(|x| keys(&x.resources))),
     );
     if co.is_none() {
+        if let Some(t) = current_term(cx) {
+            f.fields[2] = f.fields[2].clone().prefill(t);
+        }
         let t = cx.clock.today();
         f.fields[3] = f.fields[3].clone().prefill(t.to_string());
         f.fields[4] = f.fields[4].clone().prefill(t.checked_add(jiff::Span::new().months(4)).unwrap_or(t).to_string());
