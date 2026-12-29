@@ -158,6 +158,7 @@ impl Shell {
         Some(block("History").children(self.ws.history.iter().map(|(what, at)| {
             let at = Timestamp::from_microsecond(*at)
                 .map(|t| t.to_zoned(tz.clone()).strftime("%Y-%m-%d %H:%M").to_string())
+                .map(|t| dates(&t))
                 .unwrap_or_default();
             div()
                 .flex()
@@ -273,7 +274,7 @@ fn detail(i: usize, d: &Detail, title: bool) -> Option<AnyElement> {
                     .min_w_0()
                     .text_color(tone(t))
                     .when(is_figure(v), |d| d.font_family(MONO))
-                    .child(v.to_string()),
+                    .child(dates(v)),
             )
     };
     Some(match d {

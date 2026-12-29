@@ -19,6 +19,7 @@ enum Do {
     Run(Action),
     Tab(usize),
     Module(usize),
+    Settings,
     Lock,
 }
 
@@ -48,7 +49,7 @@ impl Shell {
     fn commands(&self, filter: &str) -> Vec<(String, String, Do)> {
         let ws = &self.ws;
         let mut v: Vec<(String, String, Do)> = vec![];
-        if !self.settings && ws.form.is_none() {
+        if !self.settings && !self.app.open && ws.form.is_none() {
             let mut actions = vec![(Action::New, "new"), (Action::Edit, "edit")];
             if ws.view().lifecycle() {
                 let archived = ws.selected().is_some_and(|i| i.archived);
@@ -68,6 +69,7 @@ impl Shell {
             }
         }
         v.push(("Lock".into(), "Ctrl+L".into(), Do::Lock));
+        v.push(("App settings".into(), "g ,".into(), Do::Settings));
         let title = self.ui().title();
         let tabs = ws.module().views.iter().map(|x| x.name()).chain(["Settings"]);
         v.extend(tabs.enumerate().map(|(i, n)| (format!("{title}: {n}"), String::new(), Do::Tab(i))));
@@ -114,6 +116,7 @@ impl Shell {
             Do::Run(a) => self.run(a, window, cx),
             Do::Tab(i) => self.open_tab(i, window, cx),
             Do::Module(i) => self.open_module(i, window, cx),
+            Do::Settings => self.open_app_settings(window, cx),
             Do::Lock => self.lock(false, window, cx),
         }
         cx.notify();

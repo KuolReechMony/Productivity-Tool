@@ -35,7 +35,7 @@ fn cell(c: &Col, x: &Cell, archived: bool) -> Div {
         .truncate()
         .text_color(tone(t))
         .when(figure, |d| d.font_family(MONO).text_size(px(12.)))
-        .child(x.text.clone());
+        .child(dates(&x.text));
     match x.share {
         Some(s) => d.child(
             div()
@@ -50,6 +50,27 @@ fn cell(c: &Col, x: &Cell, archived: bool) -> Div {
         ),
         None => d.child(text),
     }
+}
+
+/// What the number beside row `i` says: its place, or how far it is from the selected one.
+fn row_number(i: usize, cursor: usize) -> Option<String> {
+    match Choice::RowNumbers.chosen() {
+        0 => None,
+        1 if i != cursor => Some(i.abs_diff(cursor).to_string()),
+        _ => Some((i + 1).to_string()),
+    }
+}
+
+fn number(text: String) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .justify_end()
+        .w(px(36.))
+        .font_family(MONO)
+        .text_size(px(12.))
+        .text_color(faint())
+        .child(text)
 }
 
 /// The header for `cols` (used again as the preview in the settings).
@@ -85,6 +106,7 @@ impl Shell {
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(dim())
+            .when(Choice::RowNumbers.chosen() > 0, |d| d.child(number(String::new())))
             .children(shown.iter().map(|&i| {
                 let sorted = ws.sort.filter(|(c, _)| *c == i).map(|(_, asc)| asc);
                 slot(&all[i])
@@ -133,10 +155,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .w_full()
-                    .h(ROW)
+                    .h(row_height())
                     .border_b_1()
                     .border_color(line())
                     .map(|d| if on { d.bg(selected()) } else { d.hover(|s| s.bg(raised())) })
+                    .children(row_number(i, self.ws.cursor).map(number))
                     .children(shown.iter().filter_map(|&c| Some(cell(&all[c], r.cells.get(c)?, r.archived))))
                     .on_click(cx.listener(move |s, e: &gpui_kit::ClickEvent, window, cx| {
                         // A form keeps its record: the table can be read but not moved.
