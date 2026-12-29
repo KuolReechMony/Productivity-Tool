@@ -20,7 +20,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -30,23 +30,20 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   # Line coverage, reported in the job summary (not a gate).
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # The tests link the whole desktop app many times over, which can fill the runner's disk.
-      - name: Make room on the disk
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: coverage
+          shared-key: coverage-${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Libraries gpui links to
@@ -61,7 +58,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The tests link the whole desktop app many times over, which can fill the runner's disk.
       - name: Make room on the disk
         if: matrix.os == 'ubuntu-latest'
@@ -73,7 +70,9 @@ jobs:
         with:
           # One cache per OS, shared by every branch: branches restore main's cache and
           # only main writes it, so feature branches can't evict it from the 10 GB quota.
-          shared-key: ${{ matrix.os }}
+          # The action's own key leaves out the root Cargo.toml. Its build profiles change how the
+          # libraries are compiled, and without it here such a change would never be cached.
+          shared-key: ${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Libraries gpui links to
         if: matrix.os == 'ubuntu-latest'
