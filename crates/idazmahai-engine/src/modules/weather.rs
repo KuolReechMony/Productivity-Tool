@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use idazmahai_core::Id;
-use idazmahai_core::feeds::{HourlyWeather, PrecipKind, PrecipitationSpell, Sky, SunTimes};
+use idazmahai_core::feeds::{HourlyWeather, PrecipKind, PrecipitationSpell, Sky, SunTimes, WeatherLocation};
+use idazmahai_core::primitives::Location;
 use idazmahai_core::time::{Clock, Date, Timestamp, from_micros, to_micros};
 use idazmahai_core::{DomainError, DomainResult};
 use idazmahai_store::StoreResult;
@@ -17,6 +18,7 @@ use idazmahai_store::queries::{primary_weather_location, weather_hours};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 
+use super::common::{all, get};
 use crate::action::Action;
 use crate::charts::{Chart, DayChart, Hour};
 use crate::icon::Icon;
@@ -208,11 +210,8 @@ impl Weather {
                 tone: Tone::Accent,
             });
             det.push(Detail::Gap);
-            det.push(icon_kv(
-                Icon::Rain,
-                "Rain",
-                format!("{}% · {} mm this hour", cur.precipitation_probability, cur.precipitation_mm.round_dp(1)),
-            ));
+            det.push(icon_kv(Icon::Rain, "Rain chance", format!("{}%", cur.precipitation_probability)));
+            det.push(icon_kv(Icon::Rain, "Rain this hour", format!("{} mm", cur.precipitation_mm.round_dp(1))));
             if let Some(w) = cur.wind_kmh {
                 det.push(icon_kv(Icon::Wind, "Wind", format!("{} km/h", w.round())));
             }
@@ -280,6 +279,7 @@ impl Weather {
                 Cell::text(u.deg(f(high))),
                 Cell::text(u.deg(f(low))).dim(),
                 Cell::text(format!("{} mm", total.round_dp(1))).dim(),
+                Cell::text(format!("{max_prob}%")).dim(),
             ],
             status: status.into(),
             title,
@@ -288,6 +288,53 @@ impl Weather {
         };
         (item, chart)
     }
+}
+
+/// A saved place that has coordinates, so that it can have a forecast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The place.
+    pub id: Id,
+    /// Its name.
+    pub name: String,
+    /// The forecast is for this one.
+    pub used: bool,
+}
+
+/// The places the forecast can be for, by name.
+pub fn places(cx: &Ctx<'_>) -> StoreResult<Vec<Place>> {
+    let used = all::<WeatherLocation>(cx, false)?.into_iter().find(|w| w.is_primary).map(|w| w.location_id.id);
+    let mut v: Vec<Place> = all::<Location>(cx, false)?
+        .into_iter()
+        .filter(|l| l.coordinates.is_some())
+        .map(|l| Place { id: l.meta.id, name: l.name.as_str().into(), used: used == Some(l.meta.id) })
+        .collect();
+    v.sort_by_key(|p| p.name.to_lowercase());
+    Ok(v)
+}
+
+/// Makes the forecast be for place `id`.
+pub fn use_place(cx: &Ctx<'_>, id: Id) -> Act {
+    let Ok(Some(place)) = get::<Location>(cx, id) else { return Act::Unhandled };
+    let name = place.name.as_str();
+    if place.coordinates.is_none() {
+        return Act::Err(format!("{name} needs coordinates first: edit it and add them, e.g. 52.52, 13.405"));
+    }
+    let existing = match all::<WeatherLocation>(cx, false) {
+        Ok(v) => v.into_iter().find(|w| w.location_id.id == id),
+        Err(e) => return Act::Err(store_msg(&e)),
+    };
+    let r = match existing {
+        Some(w) => cx.db.write(async |tx| tx.set_primary_weather_location(w.meta.id).await),
+        None => match WeatherLocation::try_new(cx.clock, &place, true) {
+            Ok(w) => cx.db.write(async |tx| {
+                let w = tx.create_weather_location(&w).await?;
+                tx.set_primary_weather_location(w.meta.id).await
+            }),
+            Err(e) => return Act::Err(crate::form::plain(&e)),
+        },
+    };
+    Act::from(r, format!("weather now for {name}; sync Feeds to fetch it"))
 }
 
 impl View for Weather {
@@ -300,6 +347,7 @@ impl View for Weather {
             always("High", W::Fixed(7)),
             always("Low", W::Fixed(7)),
             always("Rain", W::Flex(8)),
+            always("Chance", W::Fixed(7)),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {

@@ -209,3 +209,12 @@ fn two_factor_from_the_qr_code_to_logging_in(cx: &mut TestAppContext) {
         ui.press("ctrl-l", cx);
     }
 }
+
+#[gpui_kit::test]
+fn an_error_stays_on_the_screen_it_was_about(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx);
+    ui.press("g r n", cx);
+    assert!(ui.read(cx, |s| s.ws.toast.as_ref().is_some_and(|t| t.1)), "matches can't be made by hand");
+    ui.press("g t", cx);
+    assert!(ui.read(cx, |s| s.ws.toast.is_none()));
+}
