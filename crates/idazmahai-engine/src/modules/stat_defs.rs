@@ -13,7 +13,7 @@ use idazmahai_core::events::{EventData, EventStatus};
 use idazmahai_core::feeds::FilmEntry;
 use idazmahai_core::finance::{FinanceTransactionData, FinanceTransactionStatus, FinanceTransactionType};
 use idazmahai_core::inventory::{Asset, Document, LendDirection, LentItemData};
-use idazmahai_core::nutrition::Recipe;
+use idazmahai_core::nutrition::{Grocery, Recipe};
 use idazmahai_core::tasks::{TaskData, TzName};
 use idazmahai_core::time::{Date, DateTime, Timestamp, instant};
 use idazmahai_core::wikis::Wiki;
@@ -307,8 +307,16 @@ pub fn college(cx: &Ctx<'_>) -> StoreResult<Vec<Stat>> {
 /// Food.
 pub fn nutrition(cx: &Ctx<'_>) -> StoreResult<Vec<Stat>> {
     let rs = load::<Recipe>(cx)?;
+    let gs = load::<Grocery>(cx)?;
     let first = first_day(cx, rs.iter().map(|r| r.meta.created_at));
-    Ok(since(
+    let tz = cx.clock.tz();
+    let bought = move |p: &idazmahai_core::nutrition::Purchase| instant(p.bought_on.at(12, 0, 0, 0), &tz);
+    let first_bought = first_day(cx, gs.iter().flat_map(|g| &g.purchases).map(&bought));
+    let groceries = over(&gs, "Groceries bought", "Purchases of groceries in the period.", move |xs, p| {
+        Val::Count(xs.iter().flat_map(|g| &g.purchases).filter(|x| p.has(bought(x))).count() as i64)
+    })
+    .since(first_bought);
+    let mut out = since(
         first,
         vec![
             Stat::new("Times cooked", "Meals logged as cooked in the period.", |cx, p| {
@@ -323,7 +331,9 @@ pub fn nutrition(cx: &Ctx<'_>) -> StoreResult<Vec<Stat>> {
                 Ok(Val::Count(n))
             }),
         ],
-    ))
+    );
+    out.push(groceries);
+    Ok(out)
 }
 
 /// Wikis.
@@ -484,7 +494,7 @@ fn window_of(record_type: &str) -> &'static str {
         t if t.starts_with("Finance") || t == "Subscription" => "Money",
         t if t.starts_with("Job") => "Career",
         t if t.starts_with("Course") || t == "Assignment" => "School",
-        "Recipe" => "Food",
+        "Recipe" | "Grocery" => "Food",
         "Wiki" => "Wikis",
         t if t.starts_with("Checklist") => "Lists",
         "Asset" | "Document" | "LentItem" => "Items",

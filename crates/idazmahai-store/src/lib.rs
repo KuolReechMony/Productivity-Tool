@@ -46,6 +46,7 @@ pub mod error;
 pub mod events;
 pub mod feeds;
 pub mod finance;
+pub mod groceries;
 pub mod integrations;
 pub mod inventory;
 pub mod lifecycle;

@@ -10,7 +10,7 @@ use idazmahai_core::finance::{
     FinanceAccount, FinanceBudget, FinanceInstitute, FinanceTransactionData, SubscriptionData,
 };
 use idazmahai_core::inventory::{Asset, Document, LentItemData};
-use idazmahai_core::nutrition::Recipe;
+use idazmahai_core::nutrition::{Grocery, Recipe};
 use idazmahai_core::primitives::{Contact, Location, Resource, Tag};
 use idazmahai_core::recurrence::{Series, SeriesTarget};
 use idazmahai_core::tasks::TaskData;
@@ -118,6 +118,7 @@ registry! {
     AssignmentData => |v| v.title.as_str().into();
     CourseRequirementData => |v| v.title.as_str().into();
     Recipe => |v| v.title.as_str().into();
+    Grocery => |v| v.title.as_str().into();
     Checklist => |v| v.title.as_str().into();
     ChecklistRunData => |v| format!("run started {}", v.started_at);
     Asset => |v| v.title.as_str().into();

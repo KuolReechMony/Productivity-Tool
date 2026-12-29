@@ -55,11 +55,12 @@ pub struct Profile;
 
 /// How many records of each kind there are, trashed ones left out.
 pub fn counts(cx: &Ctx<'_>) -> StoreResult<Vec<(&'static str, i64)>> {
-    const TABLES: [(&str, &str); 7] = [
+    const TABLES: [(&str, &str); 8] = [
         ("Tasks", "tasks"),
         ("Events", "events"),
         ("Transactions", "finance_transactions"),
         ("Recipes", "recipes"),
+        ("Groceries", "groceries"),
         ("Pages", "wikis"),
         ("Films", "film_entries"),
         ("Belongings", "assets"),

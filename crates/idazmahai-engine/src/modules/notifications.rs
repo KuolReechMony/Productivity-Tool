@@ -35,6 +35,7 @@ use idazmahai_core::finance::{
     FinanceAccount, FinanceTransactionData, FinanceTransactionStatus, SubscriptionData, SubscriptionStatus,
 };
 use idazmahai_core::inventory::{Document, LentItemData};
+use idazmahai_core::nutrition::Grocery;
 use idazmahai_core::settings::Module;
 use idazmahai_core::tasks::{TaskData, TaskStatus};
 use idazmahai_core::time::{Clock, Date, DateTime, Timestamp, instant};
@@ -71,12 +72,13 @@ pub struct Pending {
 }
 
 /// The modules that can have items, in sub-view order, with their window names.
-pub const MODULES: [(Module, &str); 7] = [
+pub const MODULES: [(Module, &str); 8] = [
     (Module::Tasks, "Tasks"),
     (Module::Events, "Events"),
     (Module::Finance, "Money"),
     (Module::Career, "Career"),
     (Module::College, "School"),
+    (Module::Nutrition, "Food"),
     (Module::Checklists, "Lists"),
     (Module::Inventory, "Items"),
 ];
@@ -205,6 +207,11 @@ pub fn pending(cx: &Ctx<'_>) -> StoreResult<Vec<Pending>> {
             push(Module::Checklists, "Runs", r.meta.id, when, "Checklist step", false);
         }
     }
+    for g in all::<Grocery>(cx, false)? {
+        if let Some(exp) = g.expires_next() {
+            push(Module::Nutrition, "Groceries", g.meta.id, day_start(c, exp), "Food expiring", true);
+        }
+    }
     for d in all::<Document>(cx, false)? {
         if let Some(exp) = d.expires {
             push(Module::Inventory, "Documents", d.meta.id, day_start(c, exp), "Document expiring", true);
@@ -262,6 +269,7 @@ impl Notifications {
             Source { module: Module::Finance, views: finance::views() },
             Source { module: Module::Career, views: career::views() },
             Source { module: Module::College, views: college::views() },
+            Source { module: Module::Nutrition, views: nutrition::views() },
             Source { module: Module::Checklists, views: checklists::views() },
             Source { module: Module::Inventory, views: inventory::views() },
         ];

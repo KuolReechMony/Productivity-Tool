@@ -243,6 +243,10 @@ fn food_items_films_and_links() {
     t.create(&[(0, "Pancakes"), (1, "Breakfast"), (7, "2 eggs"), (8, "Fry")]);
     t.act(Action::LogCooked);
     is(question(&mut t), "any", TODAY);
+    t.go(Module::Nutrition, "Groceries");
+    t.create(&[(0, "Bread")]);
+    t.act(Action::Buy);
+    is(question(&mut t), TODAY, "any");
     t.go(Module::Inventory, "Documents");
     t.new_form(&[(2, "2026-12-02")]);
     is(field(&t, 2), "any", TODAY);

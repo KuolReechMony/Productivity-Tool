@@ -135,7 +135,8 @@ fn a_new_recovery_key_is_shown_once_and_cancels_the_old_one() {
     assert_eq!(made.expose_secret().split_whitespace().count(), 24);
     t.go(Module::Account, "Security");
     t.ws.peek(Secret::RecoveryKey).unwrap();
-    let word = made.expose_secret().split_whitespace().next().unwrap().to_string();
+    // Three in a row: one word of a phrase can be an everyday one that is on the screen anyway.
+    let word = made.expose_secret().split_whitespace().take(3).collect::<Vec<_>>().join(" ");
     assert!(!format!("{:?}", t.ws.peeked()).contains(&word), "only when it was made");
     assert!(!t.ws.messages.iter().any(|m| m.contains(&word)));
     t.ws.lock();

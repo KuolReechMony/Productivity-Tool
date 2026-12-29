@@ -345,16 +345,62 @@ fn food_ingredients_in_columns() {
 }
 
 #[test]
+fn food_groceries_are_bought_and_used_up() {
+    let mut t = fresh();
+    t.go(Module::Nutrition, "Groceries");
+    t.create(&[(0, "Bread"), (2, "loaf"), (3, "10")]);
+    t.create(&[(0, "Rice"), (1, "0.5"), (2, "kg"), (3, "6")]);
+    t.select("Bread");
+    let offered = |t: &common::T| t.ws.actions().iter().map(|x| x.0).collect::<Vec<_>>();
+    assert!(offered(&t).contains(&Action::Buy) && !offered(&t).contains(&Action::UseUp), "none at home");
+    t.act(Action::Buy);
+    t.answer("2026-12-13");
+    assert_eq!(t.refused(), "it can't expire before the day it was bought");
+    for day in ["2026-12-24", "2026-12-16"] {
+        t.act(Action::Buy);
+        t.answer(day);
+        t.ok();
+    }
+    assert_eq!(t.titles(), ["Bread", "Rice"], "what expires comes first");
+    let row = |t: &common::T| [1, 2, 3, 4, 6, 8].map(|i| t.cell(0, i).to_string()).join("|");
+    assert_eq!(row(&t), "1 loaf|10|2|In 2 days|20|2");
+    assert_eq!(t.ws.rows[0].status, "Expiring soon");
+    t.done(Action::UseUp);
+    assert_eq!(row(&t), "1 loaf|10|1|2026-12-24|10|2", "the one that expired first is gone");
+    t.done(Action::UndoUseUp);
+    t.done(Action::UndoBuy);
+    assert_eq!(row(&t), "1 loaf|10|1|2026-12-24|10|1", "the second purchase never happened");
+    // Something that doesn't expire.
+    t.select("Rice");
+    t.act(Action::Buy);
+    t.answer("");
+    t.ok();
+    t.select("Rice");
+    assert_eq!(t.ws.selected().unwrap().status, "At home");
+    // Another size from now on: what is at home stays as it was bought.
+    t.act(Action::Edit);
+    t.set(1, "0");
+    assert!(t.ws.form.as_ref().unwrap().field_problems(1).next().is_some());
+    t.set(1, "1");
+    t.set(3, "12");
+    t.save();
+    let rice = t.ws.selected().unwrap();
+    assert_eq!((rice.cells[1].text.as_str(), rice.cells[6].text.as_str()), ("1 kg", "6"));
+}
+
+#[test]
 fn a_taken_title_is_refused_while_typing() {
     let mut t = fresh();
     for (module, view, what) in [
         (Module::Nutrition, "Recipes", "a recipe"),
+        (Module::Nutrition, "Groceries", "a grocery"),
         (Module::Wikis, "Pages", "a page"),
         (Module::Checklists, "Templates", "a template"),
         (Module::Inventory, "Assets", "an asset"),
     ] {
         t.go(module, view);
         match module {
+            Module::Nutrition if view == "Groceries" => t.create(&[(0, "Same")]),
             Module::Nutrition => t.create(&[(0, "Same"), (1, "x"), (7, "2 eggs"), (8, "Fry")]),
             Module::Checklists => t.create(&[(0, "Same"), (2, "Go")]),
             _ => t.create(&[(0, "Same"), (1, "x")]),

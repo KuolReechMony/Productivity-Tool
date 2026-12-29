@@ -9,6 +9,7 @@ mod events;
 mod feeds;
 mod finance;
 mod foundation;
+mod groceries;
 mod integrations;
 mod inventory;
 mod migrations;

@@ -1,4 +1,4 @@
-//! Writing, scaling and cooking a recipe with the keyboard.
+//! Writing, scaling and cooking a recipe, and buying food, with the keyboard.
 
 use crate::common;
 
@@ -71,4 +71,40 @@ fn a_pasted_list_becomes_rows(cx: &mut TestAppContext) {
     cx.write_to_clipboard(ClipboardItem::new_string("1. Chop\n2) Boil\n- 30 g salt".into()));
     ui.press("ctrl-v", cx);
     assert_eq!(ui.field(STEPS, cx), "Chop\nBoil\n30 g salt");
+}
+
+#[gpui_kit::test]
+fn bread_is_bought_and_used_up(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx);
+    ui.press("g f right n", cx);
+    assert_eq!(ui.read(cx, |s| s.view_name()), "Groceries");
+    ui.input("Bread", cx);
+    ui.press("tab tab", cx);
+    ui.input("loaf", cx);
+    // The servings go up one at a time.
+    ui.press("tab up up", cx);
+    assert_eq!((ui.field(1, cx).as_str(), ui.field(3, cx).as_str()), ("1", "3"));
+    ui.press("ctrl-s", cx);
+    let row = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.read(cx, |s| s.ws.selected().unwrap().cells[3..5].iter().map(|c| c.text.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(row(&ui, cx), ["0", ""]);
+
+    // Buying asks when it expires; a day that is over isn't taken.
+    ui.press("b", cx);
+    ui.input("2026-12-01", cx);
+    ui.press("enter", cx);
+    assert!(ui.read(cx, |s| s.asking.is_some()), "still asking");
+    ui.press("escape b", cx);
+    ui.input("+2d", cx);
+    ui.press("enter", cx);
+    assert!(ui.read(cx, |s| s.asking.is_none()));
+    assert_eq!(row(&ui, cx), ["1", "In 2 days"]);
+    // No day: it doesn't expire.
+    ui.press("b enter", cx);
+    assert_eq!(row(&ui, cx), ["2", "In 2 days"]);
+    ui.press("x", cx);
+    assert_eq!(row(&ui, cx), ["1", "Doesn't expire"]);
+    ui.press("X B", cx);
+    assert_eq!(row(&ui, cx), ["1", "In 2 days"]);
 }

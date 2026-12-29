@@ -1,14 +1,14 @@
 //! Food: a recipe is shown for as many servings as you like, and written with its ingredients
-//! and steps in rows.
+//! and steps in rows. A grocery shows each purchase that is at home.
 
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Window, div, px, relative};
-use idazmahai_core::nutrition::Recipe;
+use idazmahai_core::nutrition::{Grocery, Recipe};
 use idazmahai_engine::action::Action;
 use idazmahai_engine::form::Form;
-use idazmahai_engine::modules::nutrition::{self, mins, quantity};
+use idazmahai_engine::modules::nutrition::{self, groceries, mins, quantity};
 use idazmahai_engine::screen::{Detail, Item, Tone};
 
 use super::ModuleUi;
@@ -24,6 +24,9 @@ use crate::widgets::*;
 const NUMBERS: [(usize, i64, (i64, i64)); 3] = [(2, 5, (0, 24 * 60)), (3, 5, (0, 7 * 24 * 60)), (4, 1, (1, 99))];
 /// The fields under them on the left side.
 const REST: [usize; 2] = [5, 6];
+
+/// The servings of a grocery: the step of `+` and `−`, and their range.
+const SERVINGS: (i64, (i64, i64)) = (1, (1, 99));
 
 /// Food, on top of the shared layout.
 pub struct Ui;
@@ -131,7 +134,15 @@ impl ModuleUi for Ui {
     }
 
     fn hints(&self, shell: &Shell) -> Vec<(&'static str, &'static str)> {
-        if shell.view_name() == "Recipes" { vec![("c", "cooked it"), ("+/-", "servings")] } else { vec![] }
+        match shell.view_name() {
+            "Recipes" => vec![("c", "cooked it"), ("+/-", "servings")],
+            "Groceries" => {
+                let mut offered = shell.ws.actions();
+                offered.retain(|(a, _)| matches!(a, Action::Buy | Action::UseUp));
+                offered.into_iter().map(|(a, label)| (keys::key(a), label)).collect()
+            }
+            _ => vec![],
+        }
     }
 
     fn details(&self, shell: &mut Shell, item: &Item, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
@@ -252,8 +263,50 @@ impl ModuleUi for Ui {
         )
     }
 
+    fn extra(&self, shell: &mut Shell, item: &Item, _: &mut Window, _: &mut Context<Shell>) -> Option<AnyElement> {
+        if shell.view_name() != "Groceries" {
+            return None;
+        }
+        let g: Grocery = shell.ws.db().get(item.id).ok()??;
+        let mut left: Vec<_> = g.at_home().collect();
+        if left.is_empty() {
+            return None;
+        }
+        // The one to use first at the top.
+        left.sort_by_key(|p| (p.expires_on.is_none(), p.expires_on, p.bought_on));
+        let clock = shell.ws.clock();
+        Some(
+            block("At home")
+                .children(left.into_iter().map(|p| {
+                    let (much, expires, t) = groceries::purchase(p, clock);
+                    div()
+                        .flex()
+                        .gap_3()
+                        .pb(px(5.))
+                        .border_b_1()
+                        .border_color(line())
+                        .text_size(px(12.))
+                        .child(div().w(px(84.)).flex_none().font_family(MONO).text_color(accent()).child(much))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(dim())
+                                .child(format!("bought {}", dates(&p.bought_on.to_string()))),
+                        )
+                        .child(div().flex_none().text_color(tone(t)).child(dates(&expires)))
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn input(&self, form: &Form, i: usize, window: &mut Window, cx: &mut Context<Shell>) -> Option<Rc<dyn OwnInput>> {
         let f = &form.fields[i];
+        if form.record != "recipe" {
+            let (step, range) = SERVINGS;
+            let own = form.record == "grocery" && i == groceries::SERVINGS;
+            return own.then(|| Rc::new(Stepper::new(f, i, step, range, window, cx)) as Rc<dyn OwnInput>);
+        }
         if let Some((_, step, range)) = NUMBERS.into_iter().find(|n| n.0 == i) {
             return Some(Rc::new(Stepper::new(f, i, step, range, window, cx)));
         }
@@ -267,6 +320,19 @@ impl ModuleUi for Ui {
 
     fn form_body(&self, shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         let mut field = |i: usize| shell.form_field(i, cx);
+        if shell.view_name() == "Groceries" {
+            let amounts = [1, 2, groceries::SERVINGS].map(|i| div().flex_1().min_w_0().child(field(i)));
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(field(0))
+                    .child(div().flex().gap_2().children(amounts))
+                    .child(field(4))
+                    .into_any_element(),
+            );
+        }
         let left = div()
             .flex_none()
             .map(|d| if narrow() { d.pb_4() } else { d.w(relative(0.4)).pr_4() })
@@ -289,7 +355,7 @@ impl ModuleUi for Ui {
         Some(div().flex().when(narrow(), |d| d.flex_col()).min_h_full().child(left).child(right).into_any_element())
     }
 
-    fn form_share(&self, _: &Shell) -> Option<f32> {
-        Some(0.78)
+    fn form_share(&self, shell: &Shell) -> Option<f32> {
+        (shell.view_name() == "Recipes").then_some(0.78)
     }
 }

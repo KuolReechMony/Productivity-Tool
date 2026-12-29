@@ -86,13 +86,13 @@ Each module has a few sub-views. Every module except Notifications ends with a *
 
 | Module | Sub-views | What it keeps |
 |---|---|---|
-| **Notify** | All · Tasks · Events · Money · Career · School · Lists · Items | Section 3.1: everything that needs handling. |
+| **Notify** | All · Tasks · Events · Money · Career · School · Food · Lists · Items | Section 3.1: everything that needs handling. |
 | **Tasks** | Open · Today · Done · Cancelled · All · Recurring | Tasks with a due date, optional available-from and review dates, estimate, tags, places, links, dependencies on other tasks, and a status: Todo → In progress ⇄ Waiting → Done, or Cancelled. A task isn't available before its available-from date, can't start while a dependency is unfinished, and a finished task can be reopened as a new one. Actions: start, wait, resume, complete, cancel, reviewed, reopen, duplicate. |
 | **Events** | Upcoming · Today · Past · Cancelled · Calendar · Recurring | Things at a time and place. Attendance is marked after the end; past events not attended show as missed. Actions: attended, unmark, cancel, reinstate, reschedule. |
 | **Money** | Transactions · Accounts · Budgets · Subscriptions · Institutes | Accounts (checking, savings, credit card, HYSA, HSA, loan, cash) at institutes, with balances computed from completed transactions. Transactions are income, expense or transfer, planned → completed or cancelled. A completed one is corrected by reversing it, not by editing. Budgets for date ranges track spent and remaining. Subscriptions go trial → active ⇄ paused → cancelled, and record payments. Actions: transactions complete, cancel, reinstate, reverse; accounts reviewed, opening balance; subscriptions record payment, pause, resume, cancel, trial → paid. |
 | **Career** | Prospects · Applications · Positions | A job search: a prospect is researched, made ready, then applied to. That makes an application, which moves through screening, interviewing and offer to accepted (which makes a position), declined, rejected or withdrawn. The full status history is kept. Actions: prospects ready, back to research, apply, abandon, revive; applications next stage, offer, accept, decline, rejected, withdraw, feedback; positions end. |
 | **School** | Courses · Sessions · Assignments · Requirements | Courses with their weekly schedule and its sessions (lectures, discussions, recitations, labs, exams; attendance), assignments (open, overdue, submitted, excused, grades and weights) and requirements (books, software; needed → acquired). An assignment can create a linked task. Actions: sessions attended, unmark, cancel, reinstate; assignments submit, unsubmit, excuse, unexcuse, extend, grade, make task, stop repeating; requirements acquired, not needed, back to needed. |
-| **Food** | Recipes | Ingredients (`200 g flour`, `salt (optional)`) and steps. Actions: scale the servings shown, log that you cooked it. |
+| **Food** | Recipes · Groceries | Recipes: ingredients (`200 g flour`, `salt (optional)`) and steps. Actions: scale the servings shown, log that you cooked it. Groceries: food you buy ready-made, such as bread, with how much you buy at a time and how many servings that is. Buy records a purchase and asks when it expires; each purchase is at home until it is used up, and what expires first is used first. Actions: buy, used up, undo last purchase, undo used up. |
 | **Wikis** | Pages | Markdown pages. |
 | **Lists** | Templates · Runs | Checklist templates (steps written as `Pack bag \| 10m`, the time until the next step is due) and runs of them. Actions: start a run, check the next step, uncheck, abandon, resume. |
 | **Items** | Assets · Documents · Lent | Belongings, documents with expiry dates (expiring first), and things lent out or borrowed. Actions: returned, undo return. |
@@ -105,7 +105,7 @@ old) and anything due within the next 30 days. Open tasks by due date and review
 planned events by start (and, for a week after they end, a reminder to mark attendance);
 planned transactions, subscription bills and trial ends, account reviews; prospects' apply-by
 dates and offers' reply-by dates; pending assignments and upcoming exams; checklist runs'
-next steps; expiring documents and lent or borrowed things due back. Overdue items come
+next steps; groceries at home that expire; expiring documents and lent or borrowed things due back. Overdue items come
 first. A whole-day item (a review date, a bill) is "today" all day and overdue from the next.
 
 Nothing is stored: the list is worked out from the records each time, so handling an item

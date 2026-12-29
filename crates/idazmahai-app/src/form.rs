@@ -1080,18 +1080,21 @@ impl Shell {
                 .bg(bar())
                 .border_t_1()
                 .border_color(line())
+                // Above the question, which has to stay readable.
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .flex_none()
-                                .child(sentence(&a.ask.label)),
-                        )
-                        .children(about.map(|t| div().text_color(dim()).min_w_0().truncate().child(t))),
+                    div().children(a.open.then(|| self.popover(Slot::Ask, cx)).flatten()).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_none()
+                                    .child(sentence(&a.ask.label)),
+                            )
+                            .children(about.map(|t| div().text_color(dim()).min_w_0().truncate().child(t))),
+                    ),
                 )
                 .child(
                     div()
@@ -1104,7 +1107,6 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .children(a.open.then(|| self.popover(Slot::Ask, cx)).flatten())
                                 .child(self.input_box(Slot::Ask, &f, look, cx))
                                 .children(
                                     match &a.problem {

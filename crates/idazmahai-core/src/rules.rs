@@ -616,6 +616,19 @@ pub const RULES: &[Rule] = &[
         check: Check::Behaviour,
         text: "`[GUARD log_cooked()]` the cooked time is not in the future; servings ≥ 1.",
     },
+    Rule {
+        id: "GR1",
+        area: "Nutrition",
+        check: Check::Always,
+        text: "a grocery and each of its purchases: `quantity > 0`; `servings >= 1`",
+    },
+    Rule { id: "GR2", area: "Nutrition", check: Check::Always, text: "`title.to_lowercase()` is UNIQUE" },
+    Rule {
+        id: "GR3",
+        area: "Nutrition",
+        check: Check::Always,
+        text: "each purchase: `expires_on.map_or(true, |e| e >= bought_on)`; `used_up_on.map_or(true, |u| u >= bought_on)`",
+    },
     Rule { id: "WI1", area: "Wikis", check: Check::Always, text: "`title.to_lowercase()` is UNIQUE" },
     Rule {
         id: "CL1",
