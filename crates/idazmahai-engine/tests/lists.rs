@@ -175,14 +175,16 @@ fn notifications_are_handled_in_place() {
     assert_eq!(
         rows,
         [
-            ("overdue 3d", "due", "Pay rent"),
-            ("today", "review", "Quarterly review"),
-            ("Sun 20 Dec", "expires", "Passport"),
-            ("Wed 30 Dec 09:00", "due", "Quarterly review"),
+            ("2026-12-10 17:00", "Task due", "Pay rent"),
+            ("Today", "Task review", "Quarterly review"),
+            ("2026-12-20", "Document expiring", "Passport"),
+            ("2026-12-30 09:00", "Task due", "Quarterly review"),
         ]
     );
+    let groups: Vec<_> = t.ws.rows.iter().map(|r| r.status.as_str()).collect();
+    assert_eq!(groups, ["Overdue", "Today", "This week", "Later"]);
     assert_eq!(t.ws.left, 4);
-    assert!(t.ws.actions().contains(&(Action::Complete, "complete")), "the row's own actions: {:?}", t.ws.actions());
+    assert!(t.ws.actions().contains(&(Action::Start, "start")), "the row's own actions: {:?}", t.ws.actions());
     t.done(Action::Start);
     assert_eq!(t.ws.selected().unwrap().title, "Pay rent", "still due, and stays selected");
     t.done(Action::Complete);
@@ -191,6 +193,22 @@ fn notifications_are_handled_in_place() {
     t.done(Action::OpenInModule);
     assert_eq!((t.ws.module().module, t.ws.view().name()), (Module::Inventory, "Documents"));
     assert!(t.ws.details && t.ws.selected().unwrap().title == "Passport");
+}
+
+#[test]
+fn notifications_list_what_their_settings_allow() {
+    let mut t = pending();
+    t.go(Module::Notifications, "All");
+    assert_eq!(t.ws.left, 4);
+    let _ = t.ws.change_choice("look_ahead");
+    let _ = t.ws.answer("option", None, "0");
+    assert!(t.refused().contains("from 1 to 365"));
+    let _ = t.ws.answer("option", None, "7");
+    assert_eq!((t.ws.left, t.titles().len()), (3, 3), "the bell counts the same");
+    let _ = t.ws.change_choice("Tasks");
+    assert_eq!(t.titles(), ["Passport"], "even what is overdue, if its module is off");
+    let _ = t.ws.change_choice("Tasks");
+    assert_eq!(t.ws.left, 3);
 }
 
 fn complete(db: &Db, id: idazmahai_core::Id) {
@@ -276,7 +294,7 @@ fn a_period_must_suit_the_statistic() {
     t.go(Module::Tasks, "Open");
     t.create(&[(0, "First")]);
     t.go(Module::Events, "Upcoming");
-    t.create(&[(0, "Trip"), (2, "2027-01-10 09:00")]);
+    t.create(&[(0, "Trip"), (3, "2027-01-10 09:00")]);
     t.clock.advance(20.days()); // 3 January 2027
     t.go(Module::Tasks, "Stats");
     let c = compared(&t);

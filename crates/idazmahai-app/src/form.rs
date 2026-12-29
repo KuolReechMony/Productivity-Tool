@@ -272,6 +272,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// Puts `text` in field `i` of the open form, as if it had been typed.
+    pub fn fill(&mut self, i: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editor(Slot::Form(i)) {
+            e.set_text(text, window, cx);
+        }
+        self.stage(Slot::Form(i), text, window, cx);
+    }
+
     /// Hands a value to the engine, which checks it.
     fn stage(&mut self, slot: Slot, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         match slot {

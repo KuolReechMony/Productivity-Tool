@@ -87,7 +87,7 @@ impl Shell {
             .child(div().flex().flex_wrap().justify_end().gap_1().children(actions.into_iter().enumerate().map(
                 |(i, (a, label))| {
                     let look = match a {
-                        Action::Complete => Btn::Main,
+                        Action::Complete | Action::MarkAttended => Btn::Main,
                         Action::Cancel | Action::Abandon | Action::DeleteForever | Action::RevokeKey => Btn::Danger,
                         _ => Btn::Plain,
                     };
@@ -238,9 +238,13 @@ fn change(action: &str) -> String {
     }
     match action {
         "wait" => "Waiting".into(),
+        "mark_attended" => "Marked attended".into(),
+        "unmark_attended" => "Marked not attended".into(),
         "mark_reviewed" => "Reviewed".into(),
         "trash" => "Moved to the trash".into(),
-        "create" | "archive" | "unarchive" | "complete" | "duplicate" => format!("{}d", sentence(&words)),
+        "create" | "archive" | "unarchive" | "complete" | "duplicate" | "reschedule" | "reinstate" => {
+            format!("{}d", sentence(&words))
+        }
         "start" | "restore" | "resume" | "cancel" | "reopen" => {
             let end = if words.ends_with('e') {
                 "d"

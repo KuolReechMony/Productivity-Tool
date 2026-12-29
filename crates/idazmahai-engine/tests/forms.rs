@@ -120,7 +120,7 @@ fn options_created_from_a_form() {
     t.create(&[(0, "Post office"), (1, "1 Main St")]);
     t.go(Module::Events, "Upcoming");
     t.new_form(&[]);
-    assert!(t.ws.form.as_ref().unwrap().fields[4].opts.iter().any(|o| o.label.starts_with("Post office")));
+    assert!(t.ws.form.as_ref().unwrap().fields[1].opts.iter().any(|o| o.label.starts_with("Post office")));
 }
 
 fn budget(t: &mut T, title: &str) {
@@ -149,14 +149,14 @@ fn ranges_typed_whole_or_in_two_fields() {
     let b: Vec<FinanceBudget> = t.ws.db().read(async |c| live::<FinanceBudget>(c, false).await).unwrap();
     assert_eq!((b[0].start.to_string(), b[0].end.to_string()), ("2026-12-14".into(), "2027-01-12".into()));
     t.go(Module::Events, "Upcoming");
-    t.new_form(&[(0, "Dinner"), (2, "wed 18:00..20:30")]);
-    assert_eq!((t.value(2), t.value(3)), ("2026-12-16 18:00", "2026-12-16 20:30"));
+    t.new_form(&[(0, "Dinner"), (3, "wed 18:00..20:30")]);
+    assert_eq!((t.value(3), t.value(4)), ("2026-12-16 18:00", "2026-12-16 20:30"));
     t.save();
     // An end nobody typed moves with the start; a time alone counts from it, past midnight if
     // it must.
-    t.new_form(&[(0, "Late show"), (2, "thu 22:00")]);
-    assert!(t.value(3) > "2026-12-17 22:00" && t.value(3) < "2026-12-19", "{}", t.value(3));
-    t.set(3, "01:30");
+    t.new_form(&[(0, "Late show"), (3, "thu 22:00")]);
+    assert!(t.value(4) > "2026-12-17 22:00" && t.value(4) < "2026-12-19", "{}", t.value(4));
+    t.set(4, "01:30");
     t.save();
     let e = t.ws.db().events(EventView::Upcoming).unwrap();
     let show = e.iter().find(|e| e.title.as_str() == "Late show").unwrap();

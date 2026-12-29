@@ -1,5 +1,6 @@
 //! Notifications (the first window): everything that needs handling, across the modules, in one
-//! list. An item is anything overdue (however old) or coming up within [`HORIZON_DAYS`]:
+//! list. An item is anything overdue (however old) or coming up within [`look_ahead`]
+//! days:
 //!
 //! | Module | Item | When |
 //! |---|---|---|
@@ -41,10 +42,13 @@ use idazmahai_store::StoreResult;
 
 use super::common::all;
 use crate::action::Action;
+use crate::options::{Allowed, Choice, Options};
 use crate::screen::*;
 
-/// How far ahead items are shown, in days.
+/// How far ahead items are shown, in days, until the user chooses something else.
 pub const HORIZON_DAYS: i64 = 30;
+/// Key of the option for [`HORIZON_DAYS`].
+const AHEAD: &str = "look_ahead";
 /// How long after its end a planned event asks whether you attended, in days.
 const ATTENDED_DAYS: i64 = 7;
 
@@ -59,7 +63,7 @@ pub struct Pending {
     pub id: Id,
     /// When it is due (or starts, bills, expires, …).
     pub when: Timestamp,
-    /// What is due, in a few words ("due", "review", "bills").
+    /// What is due, in a few words.
     pub what: &'static str,
     /// Due on a day rather than at a time (review dates, billing, expiry): it is "today" for
     /// the whole day and overdue only from the next day.
@@ -77,19 +81,64 @@ pub const MODULES: [(Module, &str); 7] = [
     (Module::Inventory, "Items"),
 ];
 
+/// The options of Notifications: which modules it lists, and how far ahead.
+pub fn options() -> Vec<Choice> {
+    let module = |(m, name): (Module, &'static str)| {
+        Choice::new(
+            crate::options::name(m),
+            name,
+            "Whether what is due in this module is listed here and counted on the bell.",
+            Allowed::Switch(true),
+        )
+        .under("Modules in Notifications")
+    };
+    let ahead = Allowed::Number { default: HORIZON_DAYS, min: 1, max: 365, unit: "days" };
+    let about = "How many days ahead something is listed before it is due. What is overdue is always listed.";
+    MODULES.into_iter().map(module).chain([Choice::new(AHEAD, "Look ahead", about, ahead)]).collect()
+}
+
+/// How many days ahead items are listed.
+pub fn look_ahead(options: &Options) -> i64 {
+    let n = options.get(Module::Notifications, AHEAD).and_then(|v| v.parse().ok());
+    n.filter(|n| (1..=365).contains(n)).unwrap_or(HORIZON_DAYS)
+}
+
+/// Whether items of `m` are listed.
+pub fn listed(options: &Options, m: Module) -> bool {
+    options.on(Module::Notifications, crate::options::name(m), true)
+}
+
+/// The headings of the list, in order. An item's [`Item::status`] is the one it goes under.
+pub const GROUPS: [&str; 4] = ["Overdue", "Today", "This week", "Later"];
+
+/// The heading for something due at `when`, and its colour.
+fn group(cx: &Ctx<'_>, when: Timestamp, all_day: bool) -> (&'static str, Tone) {
+    let c = cx.clock;
+    let (day, today) = (when.to_zoned(c.tz()).date(), c.today());
+    if day < today || (!all_day && when < c.now()) {
+        return (GROUPS[0], Tone::Error);
+    }
+    let week = |d| super::events::week_of(d, cx.options);
+    match day {
+        d if d == today => (GROUPS[1], Tone::Warn),
+        d if week(d) == week(today) => (GROUPS[2], Tone::Dim),
+        _ => (GROUPS[3], Tone::Dim),
+    }
+}
+
 fn day_start(c: &dyn Clock, d: Date) -> Timestamp {
     instant(d.to_datetime(jiff::civil::Time::midnight()), &c.tz())
 }
 
 /// Everything that needs handling now: overdue, or due before the end of the day
-/// [`HORIZON_DAYS`] from today. Sorted by when it is due, oldest first.
+/// [`look_ahead`] from today, in the modules that are [`listed`]. Sorted by when it is due, oldest first.
 pub fn pending(cx: &Ctx<'_>) -> StoreResult<Vec<Pending>> {
     let c = cx.clock;
     let now = c.now();
-    let horizon = day_start(c, c.today().saturating_add(jiff::Span::new().days(HORIZON_DAYS + 1)));
+    let horizon = day_start(c, c.today().saturating_add(jiff::Span::new().days(look_ahead(cx.options) + 1)));
     let mut out = vec![];
     let mut push = |module, view, id, when: Timestamp, what, all_day| {
-        if when < horizon {
+        if when < horizon && listed(cx.options, module) {
             out.push(Pending { module, view, id, when, what, all_day });
         }
     };
@@ -97,9 +146,9 @@ pub fn pending(cx: &Ctx<'_>) -> StoreResult<Vec<Pending>> {
 
     for t in all::<TaskData>(cx, false)? {
         if matches!(t.status, TaskStatus::Todo | TaskStatus::InProgress | TaskStatus::Waiting) {
-            push(Module::Tasks, "Open", t.meta.id, t.due_at(), "due", false);
+            push(Module::Tasks, "Open", t.meta.id, t.due_at(), "Task due", false);
             if let Some(r) = t.review_date {
-                push(Module::Tasks, "Open", t.meta.id, day_start(c, r), "review", true);
+                push(Module::Tasks, "Open", t.meta.id, day_start(c, r), "Task review", true);
             }
         }
     }
@@ -108,90 +157,73 @@ pub fn pending(cx: &Ctx<'_>) -> StoreResult<Vec<Pending>> {
             continue;
         }
         if e.end_at() > now {
-            push(Module::Events, "Upcoming", e.meta.id, e.start_at(), "starts", false);
+            push(Module::Events, "Upcoming", e.meta.id, e.start_at(), "Event", false);
         } else if !e.attended && now.as_second() - e.end_at().as_second() < ATTENDED_DAYS * 86_400 {
-            push(Module::Events, "Past", e.meta.id, e.end_at(), "attended?", false);
+            push(Module::Events, "Past", e.meta.id, e.end_at(), "Attendance to mark", false);
         }
     }
     for t in all::<FinanceTransactionData>(cx, false)? {
         if t.status == FinanceTransactionStatus::Planned {
-            push(Module::Finance, "Transactions", t.meta.id, at(t.planned_for, &t.tz), "planned", false);
+            push(Module::Finance, "Transactions", t.meta.id, at(t.planned_for, &t.tz), "Planned payment", false);
         }
     }
     for s in all::<SubscriptionData>(cx, false)? {
         if matches!(s.status, SubscriptionStatus::Trial | SubscriptionStatus::Active) {
-            push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, s.next_billing_date), "bills", true);
+            push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, s.next_billing_date), "Bill due", true);
             if let (SubscriptionStatus::Trial, Some(end)) = (s.status, s.trial_end_date) {
-                push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, end), "trial ends", true);
+                push(Module::Finance, "Subscriptions", s.meta.id, day_start(c, end), "Trial ends", true);
             }
         }
     }
     for a in all::<FinanceAccount>(cx, false)? {
-        push(Module::Finance, "Accounts", a.meta.id, day_start(c, a.review_date), "review", true);
+        push(Module::Finance, "Accounts", a.meta.id, day_start(c, a.review_date), "Account review", true);
     }
     for p in all::<JobProspectData>(cx, false)? {
         if let (JobProspectStatus::Researching | JobProspectStatus::ReadyToApply, Some(by)) = (p.status, p.apply_by) {
-            push(Module::Career, "Prospects", p.meta.id, at(by, &p.tz), "apply by", false);
+            push(Module::Career, "Prospects", p.meta.id, at(by, &p.tz), "Apply-by date", false);
         }
     }
     for a in all::<JobApplicationData>(cx, false)? {
         if let (JobApplicationStatus::Offer, Some(by)) = (a.application_status, a.response_required_by) {
-            push(Module::Career, "Applications", a.meta.id, at(by, &a.tz), "reply to offer", false);
+            push(Module::Career, "Applications", a.meta.id, at(by, &a.tz), "Offer to answer", false);
         }
     }
     for a in all::<AssignmentData>(cx, false)? {
         if a.status == AssignmentStatus::Pending {
-            push(Module::College, "Assignments", a.meta.id, a.due_at(), "due", false);
+            push(Module::College, "Assignments", a.meta.id, a.due_at(), "Assignment due", false);
         }
     }
     for s in all::<CourseSessionData>(cx, false)? {
         if s.status == SessionStatus::Scheduled && s.kind == SessionKind::Exam && s.end_at() > now {
-            push(Module::College, "Sessions", s.meta.id, at(s.start, &s.tz), "exam", false);
+            push(Module::College, "Sessions", s.meta.id, at(s.start, &s.tz), "Exam", false);
         }
     }
     for r in all::<ChecklistRunData>(cx, false)? {
         if r.status == ChecklistRunStatus::InProgress
             && let Some(when) = r.next_step().and_then(|i| r.due_at(i))
         {
-            push(Module::Checklists, "Runs", r.meta.id, when, "next step", false);
+            push(Module::Checklists, "Runs", r.meta.id, when, "Checklist step", false);
         }
     }
     for d in all::<Document>(cx, false)? {
         if let Some(exp) = d.expires {
-            push(Module::Inventory, "Documents", d.meta.id, day_start(c, exp), "expires", true);
+            push(Module::Inventory, "Documents", d.meta.id, day_start(c, exp), "Document expiring", true);
         }
     }
     for l in all::<LentItemData>(cx, false)? {
         if let (None, Some(due)) = (l.returned_at, l.due_date) {
-            push(Module::Inventory, "Lent", l.meta.id, at(due, &l.tz), "due back", false);
+            push(Module::Inventory, "Lent", l.meta.id, at(due, &l.tz), "Due back", false);
         }
     }
     out.sort_by_key(|p| (p.when, p.module as u8));
     Ok(out)
 }
 
-/// "overdue 3d", "today 17:00", "tomorrow 09:00", "Fri 19 Dec 09:00" (without the time for
-/// a whole-day item), with a tone.
-pub fn when_text(c: &dyn Clock, when: Timestamp, all_day: bool) -> (String, Tone) {
-    let now = c.now();
+/// "2026-12-26", "Today 17:00", "2026-12-30 09:00" (without the time for a whole-day item).
+fn when_text(c: &dyn Clock, when: Timestamp, all_day: bool) -> String {
     let z = when.to_zoned(c.tz());
-    let hm = if all_day { String::new() } else { format!(" {:02}:{:02}", z.hour(), z.minute()) };
-    if all_day {
-        let days = (z.date() - c.today()).get_days();
-        if days < 0 {
-            return (format!("overdue {}d", -days), Tone::Error);
-        }
-    } else if when < now {
-        let secs = now.as_second() - when.as_second();
-        let ago = if secs >= 86_400 { format!("{}d", secs / 86_400) } else { format!("{}h", (secs / 3600).max(1)) };
-        return (format!("overdue {ago}"), Tone::Error);
-    }
-    let days = (z.date() - c.today()).get_days();
-    match days {
-        0 => (format!("today{hm}"), Tone::Warn),
-        1 => (format!("tomorrow{hm}"), Tone::Fg),
-        _ => (format!("{}{hm}", z.date().strftime("%a %-d %b")), Tone::Fg),
-    }
+    let day = if z.date() == c.today() { "Today".to_string() } else { z.date().to_string() };
+    if all_day { day } else { format!("{day} {}", z.strftime("%H:%M")) }
 }
 
 /// One module's views, built once, that the rows are borrowed from and actions go to.
@@ -250,11 +282,14 @@ impl View for Notifications {
     }
     fn columns(&self) -> Vec<Col> {
         vec![
-            always("When", W::Fixed(18)),
-            on("Module", W::Fixed(8)),
-            always("What", W::Fixed(14)),
-            always("Title", W::Flex(20)),
+            always("When", W::Fixed(16)).about("When it is due, starts or expires. Red once it is overdue."),
+            on("Module", W::Fixed(8)).about("The module it comes from."),
+            always("What", W::Fixed(18)).about("What there is to do, such as a bill due or a document expiring."),
+            always("Title", W::Flex(20)).about("The name of the record in its module."),
         ]
+    }
+    fn rows_name(&self) -> &'static str {
+        "Notifications"
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         let all = pending(cx)?;
@@ -276,20 +311,35 @@ impl View for Notifications {
             }
             let Some(orig) = rows[&(s, p.view)].get(&p.id) else { continue };
             let label = MODULES.iter().find(|(m, _)| *m == p.module).map_or("", |(_, n)| n);
-            let (when, tone) = when_text(cx.clock, p.when, p.all_day);
-            let mut details = vec![Detail::Kv("Needs".into(), format!("{} · {when}", p.what), tone), Detail::Gap];
-            details.extend(orig.details.iter().cloned());
+            let when = when_text(cx.clock, p.when, p.all_day);
+            let (group, urgency) = group(cx, p.when, p.all_day);
+            let tone = if urgency == Tone::Dim { Tone::Fg } else { urgency };
+            // After the record's own title: where it is from and why it is here.
+            let mut details = vec![
+                kv("Module", label),
+                Detail::Kv("Needs".into(), format!("{} · {when}", p.what), tone),
+                Detail::Gap,
+            ];
+            let mut rest = orig.details.iter().cloned().peekable();
+            if let Some(title) = rest.next_if(|d| matches!(d, Detail::Heading(_))) {
+                details.insert(0, title);
+            }
+            // The badge says how urgent it is here, so the record's own state gets a line.
+            details.extend(rest.map(|d| match d {
+                Detail::Kv(k, v, t) if k == "Status" => Detail::Kv("State".into(), v, t),
+                d => d,
+            }));
             out.push(Item {
                 id: p.id,
                 record: orig.record,
-                glyph: orig.glyph,
+                glyph: (orig.glyph.0, urgency),
                 cells: vec![
                     Cell::keyed(when, Key::Num(p.when.as_second() as f64)).tone(tone),
                     Cell::text(label).dim(),
                     Cell::text(p.what),
                     Cell::text(orig.title.clone()),
                 ],
-                status: label.to_string(),
+                status: group.to_string(),
                 title: orig.title.clone(),
                 details,
                 archived: false,
@@ -302,11 +352,14 @@ impl View for Notifications {
         Ok(out)
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
-        vec![(Action::OpenInModule, "open in its module")]
+        vec![(Action::OpenInModule, "open in module")]
     }
     fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
-        let mut k = self.source(it).map(|(v, _)| v.actions()).unwrap_or_default();
-        k.extend(self.actions());
+        let Some((v, orig)) = self.source(it) else { return vec![] };
+        let mut k = v.actions_for(Some(&orig));
+        // Among the first ones, so that it always gets a button.
+        let at = k.len().min(3);
+        k.splice(at..at, self.actions());
         k
     }
     fn title_extra(&self) -> Option<String> {

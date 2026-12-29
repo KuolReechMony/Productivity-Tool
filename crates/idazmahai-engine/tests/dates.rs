@@ -107,15 +107,15 @@ fn tasks() {
 fn events() {
     let mut t = fresh();
     t.go(Module::Events, "Upcoming");
-    t.new_form(&[(2, "2026-12-10 18:00")]);
-    is(field(&t, 2), "any", "any");
-    is(field(&t, 3), "2026-12-10", "any");
+    t.new_form(&[(3, "2026-12-10 18:00")]);
+    is(field(&t, 3), "any", "any");
+    is(field(&t, 4), "2026-12-10", "any");
     t.set(0, "Dinner");
     t.save();
     t.go(Module::Events, "Past");
     t.done(Action::MarkAttended);
     t.act(Action::Edit);
-    is(field(&t, 2), "none", "none");
+    is(field(&t, 3), "none", "none");
 }
 
 #[test]
