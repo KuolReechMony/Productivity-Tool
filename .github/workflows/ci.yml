@@ -43,7 +43,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: coverage-${{ hashFiles('Cargo.toml') }}
+          shared-key: coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Libraries gpui links to
@@ -70,9 +70,7 @@ jobs:
         with:
           # One cache per OS, shared by every branch: branches restore main's cache and
           # only main writes it, so feature branches can't evict it from the 10 GB quota.
-          # The action's own key leaves out the root Cargo.toml. Its build profiles change how the
-          # libraries are compiled, and without it here such a change would never be cached.
-          shared-key: ${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
+          shared-key: ${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Libraries gpui links to
         if: matrix.os == 'ubuntu-latest'
@@ -88,3 +86,86 @@ jobs:
       # Every rule in idazmahai_core::rules::RULES needs a test named rule_<id>_…, and no test
       # may name an unknown id.
       - run: cargo xtask rule-coverage --strict
+
+  # The app as people get it. Only main is released; built beside the checks to save time, and
+  # published below once they have all passed.
+  build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+            # Without this the app needs Microsoft's C++ runtime installed.
+            flags: -C target-feature=+crt-static
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      RUSTFLAGS: ${{ matrix.flags }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-${{ matrix.os }}
+      - name: Libraries gpui links to
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - run: cargo build --release --locked -p idazmahai-app
+      - name: Pack
+        run: |
+          mkdir idazmahai
+          cp README.md idazmahai/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/idazmahai.exe idazmahai/
+            7z a "idazmahai-${{ matrix.name }}.zip" idazmahai
+          else
+            cp target/release/idazmahai idazmahai/
+            tar czf "idazmahai-${{ matrix.name }}.tar.gz" idazmahai
+          fi
+          ./idazmahai/idazmahai --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idazmahai-${{ matrix.name }}
+          path: idazmahai-${{ matrix.name }}.*
+          if-no-files-found: error
+          retention-days: 3
+
+  # `rolling` always holds the newest main that passed everything. A version of its own is
+  # released once, when the version in Cargo.toml goes up.
+  release:
+    needs: [fmt, deny, coverage, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        run: |
+          (cd dist && sha256sum idazmahai-* > SHA256SUMS && cat SHA256SUMS)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          { cat .github/release-notes.md; echo; echo "Built from $GITHUB_SHA."; } > notes.md
+          title="Newest build ($version, $(date -u +%F), ${GITHUB_SHA::7})"
+          if gh release view rolling > /dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/rolling" -f sha="$GITHUB_SHA" -F force=true
+            gh release upload rolling dist/* --clobber
+            gh release edit rolling --title "$title" --notes-file notes.md --prerelease
+          else
+            gh release create rolling dist/* --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --prerelease
+          fi
+          # 0.3.0 was the terminal app's last version, so the desktop app starts after it.
+          if [ "$version" != 0.3.0 ] && ! gh release view "v$version" > /dev/null 2>&1; then
+            gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "Idazmahai $version" --notes-file notes.md
+          fi

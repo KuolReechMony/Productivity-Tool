@@ -25,15 +25,3 @@ idazmahai-core = { path = "crates/idazmahai-core" }
 idazmahai-vault = { path = "crates/idazmahai-vault" }
 idazmahai-store = { path = "crates/idazmahai-store" }
 idazmahai-engine = { path = "crates/idazmahai-engine" }
-
-
-# No debug info for libraries: every test links the whole desktop app, and with it a build takes
-# several GB more. Our own crates keep theirs.
-[profile.dev.package."*"]
-debug = false
-[profile.dev.package.sqlx-macros]
-opt-level = 3
-[profile.dev.package.argon2]
-opt-level = 3
-[profile.dev.package.blake2]
-opt-level = 3

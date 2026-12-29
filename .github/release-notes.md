@@ -1,0 +1,18 @@
+**Before you open this for the first time, copy your data.** The first launch upgrades the
+database, and that can't be undone: older versions, the terminal app included, can't open it
+afterwards. Close the app first, then copy these whole folders somewhere safe:
+
+| | Data | Settings |
+|---|---|---|
+| Linux | `~/.local/share/idazmahai/` | `~/.config/idazmahai/` |
+| Windows | `%APPDATA%\idazmahai\data\` | `%APPDATA%\idazmahai\config\` |
+
+If you moved the data folder in `config.toml` or with `IDAZMAHAI_DATA_DIR`, copy that one. Copy
+the folders yourself; don't rely on backups made by the terminal app. To go back, put both copies
+in place and open the version you had.
+
+To try the app without touching your data, start it with `--data-dir` and an empty folder.
+
+- **Linux:** unpack `idazmahai-linux-x86_64.tar.gz` and run `idazmahai`. It needs a Vulkan driver.
+- **Windows:** unpack `idazmahai-windows-x86_64.zip` and run `idazmahai.exe`. It isn't signed, so
+  Windows may ask before it opens.

@@ -67,6 +67,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check                          # licences and advisories
 ```
 
+When a push to `main` passes all of them, GitHub publishes Linux and Windows builds: the `rolling`
+pre-release always holds the newest one, and a new `version` in `Cargo.toml` (after 0.3.0, the
+terminal app's last) also gets a release of its own.
+
 Conventions the checks rely on:
 
 - A new rule gets an entry in `RULES` (never reuse a retired id), is enforced in the lowest
