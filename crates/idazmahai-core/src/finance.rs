@@ -1353,6 +1353,21 @@ impl<S: NotCancelled> Subscription<S> {
             Ok(())
         })
     }
+    /// Corrects the start, the trial's end and the next charge (**SU1**, **SU4**).
+    pub fn try_set_dates(
+        self,
+        clock: &dyn Clock,
+        started_on: Date,
+        trial_end_date: Option<Date>,
+        next_billing_date: Date,
+    ) -> DomainResult<Self> {
+        self.to(clock, |d| {
+            d.started_on = started_on;
+            d.trial_end_date = trial_end_date;
+            d.next_billing_date = next_billing_date;
+            Ok(())
+        })
+    }
     /// → Cancelled (from Trial, Active or Paused).
     pub fn try_cancel(self, clock: &dyn Clock) -> DomainResult<Subscription<sub::Cancelled>> {
         let now = clock.now();
