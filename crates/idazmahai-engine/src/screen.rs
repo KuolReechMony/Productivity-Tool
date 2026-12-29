@@ -255,6 +255,10 @@ pub struct Ask {
     pub masked: bool,
     /// The dates that may be answered.
     pub limits: Limits,
+    /// What the button that answers says; empty for a plain "OK".
+    pub button: &'static str,
+    /// A line under the input (`empty clears it`).
+    pub hint: &'static str,
 }
 
 impl Ask {
@@ -268,7 +272,19 @@ impl Ask {
             tag,
             masked: false,
             limits: Limits::any(),
+            button: "",
+            hint: "",
         }
+    }
+    /// With this on the button that answers.
+    pub fn button(mut self, s: &'static str) -> Self {
+        self.button = s;
+        self
+    }
+    /// With a line under the input.
+    pub fn hint(mut self, s: &'static str) -> Self {
+        self.hint = s;
+        self
     }
     /// With initial text.
     pub fn prefill(mut self, s: impl Into<String>) -> Self {

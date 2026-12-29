@@ -41,6 +41,12 @@ Attachments (tags, links, locations, contacts, …) are `Detail::Attached(kind, 
 text in the saved values: the app shows the count, and pressing it lists them. Use
 `Names::attached` and `ref_details` in `modules/common.rs`.
 
+In a form, `Field::thirds(n)` sets how much of a row a field takes (Code, Title and Term on one
+row), and a choice between two or three fixed answers shows them side by side. A question takes
+the text of its button and a line under its input: `Ask::button("Save grade")`,
+`Ask::hint("empty clears it")`. Headings after the first in the saved values are drawn small, with
+a line above.
+
 For the drawing, each module has a type that implements `ModuleUi` (`src/modules/mod.rs`). Every
 method has a default that means "as usual":
 

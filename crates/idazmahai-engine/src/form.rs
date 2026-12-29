@@ -184,6 +184,9 @@ pub enum Creates {
     Resource,
 }
 
+/// Letters that fit in the options of a [`Field::segmented`] choice.
+const SEGMENTS: usize = 30;
+
 /// One row of the edit form.
 #[derive(Debug, Clone)]
 pub struct Field {
@@ -210,6 +213,9 @@ pub struct Field {
     /// The text can be looked up in the film provider's catalogue
     /// ([`crate::workspace::Workspace::search_films`]); stage the chosen hit's id.
     pub film_search: bool,
+    /// How many thirds of a row it takes (`None`: what suits its kind). The last field of a row
+    /// also gets what is left of it.
+    pub thirds: Option<u8>,
 }
 
 /// A field's part in a from/to pair of dates or date-times.
@@ -253,7 +259,22 @@ impl Field {
             range: None,
             touched: false,
             film_search: false,
+            thirds: None,
         }
+    }
+    /// Takes `n` thirds of a row, so that fields that belong together share one.
+    pub fn thirds(mut self, n: u8) -> Self {
+        self.thirds = Some(n.clamp(1, 3));
+        self
+    }
+    /// A choice between two or three fixed, short answers, which can all be shown at once
+    /// instead of in a list. Never one between records: how many there are changes.
+    pub fn segmented(&self) -> bool {
+        self.kind == Kind::Choice
+            && self.creates.is_none()
+            && (2..=3).contains(&self.opts.len())
+            && self.opts.iter().map(|o| o.label.chars().count()).sum::<usize>() <= SEGMENTS
+            && !self.opts.iter().any(|o| o.key.parse::<uuid::Uuid>().is_ok())
     }
     /// Marks the field required.
     pub fn req(mut self) -> Self {
