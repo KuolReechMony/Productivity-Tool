@@ -1,5 +1,6 @@
 //! Food / Nutrition: recipes. Details show ingredients and numbered
 //! instructions; the servings can be scaled (view only), and cooking a recipe is logged.
+//! Food that is bought ready-made is in [`groceries`].
 
 use std::cell::Cell as Scale;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
+pub mod groceries;
+
 /// The recipes list.
 pub struct Recipes {
     /// The recipe shown for another number of servings than its own, and that number.
@@ -35,7 +38,7 @@ impl Recipes {
 
 /// The Food sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
-    vec![Box::new(Recipes { scale: Scale::new(None) })]
+    vec![Box::new(Recipes { scale: Scale::new(None) }), Box::new(groceries::Groceries)]
 }
 
 /// Key of the option for the servings of a new recipe.

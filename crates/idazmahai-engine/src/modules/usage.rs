@@ -81,6 +81,7 @@ const TAGS: &[Source] = &[
     join("School", "Course", "courses", COURSE, "course_tags"),
     join("School", "Assignment", "assignments", T, "assignment_tags"),
     join("Food", "Recipe", "recipes", T, "recipe_tags"),
+    join("Food", "Grocery", "groceries", T, "grocery_tags"),
     join("Wikis", "Page", "wikis", T, "wiki_tags"),
     join("Lists", "Template", "checklists", T, "checklist_tags"),
     join("Items", "Belonging", "assets", T, "asset_tags"),

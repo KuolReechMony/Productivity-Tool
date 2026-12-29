@@ -135,6 +135,14 @@ pub enum Action {
     ResetServings,
     /// Log that a recipe was cooked.
     LogCooked,
+    /// A grocery was bought (asks when it expires).
+    Buy,
+    /// Take the last purchase back.
+    UndoBuy,
+    /// The grocery that expires first is used up.
+    UseUp,
+    /// Take "used up" back.
+    UndoUseUp,
 
     // Lists.
     /// Start a run of a checklist.

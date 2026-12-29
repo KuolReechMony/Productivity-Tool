@@ -166,6 +166,29 @@ fn pending() -> T {
 }
 
 #[test]
+fn food_that_expires_is_listed_until_it_is_used_up() {
+    let mut t = pending();
+    t.go(Module::Nutrition, "Groceries");
+    t.create(&[(0, "Bread")]);
+    for day in ["2026-12-14", "2026-12-16", ""] {
+        t.act(Action::Buy);
+        t.answer(day);
+        t.ok();
+    }
+    t.go(Module::Notifications, "Food");
+    assert_eq!((t.cell(0, 0), t.cell(0, 2), t.cell(0, 3)), ("Today", "Food expiring", "Bread"));
+    t.done(Action::UseUp);
+    assert_eq!(t.cell(0, 0), "2026-12-16", "then the next one");
+    t.act(Action::Buy);
+    t.answer("2026-12-15");
+    t.ok();
+    assert_eq!(t.cell(0, 0), "2026-12-15", "bought from here");
+    t.done(Action::UseUp);
+    t.done(Action::UseUp);
+    assert!(t.ws.rows.is_empty(), "the last one doesn't expire");
+}
+
+#[test]
 fn notifications_are_handled_in_place() {
     let mut t = pending();
     let all = t.ws.view().name();

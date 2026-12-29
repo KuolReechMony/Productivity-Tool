@@ -23,7 +23,7 @@ fn kind(record: &str) -> (&'static str, String) {
         "FinanceInstitute" | "FinanceAccount" | "FinanceTransaction" | "FinanceBudget" | "Subscription" => "Money",
         "JobProspect" | "JobApplication" | "JobPosition" => "Career",
         "Course" | "CourseSession" | "Assignment" | "CourseRequirement" => "School",
-        "Recipe" => "Food",
+        "Recipe" | "Grocery" => "Food",
         "Checklist" | "ChecklistRun" => "Lists",
         "Asset" | "Document" | "LentItem" => "Items",
         "FilmEntry" => "Feeds",
