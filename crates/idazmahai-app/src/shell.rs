@@ -251,6 +251,7 @@ impl Shell {
     pub fn open_module(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_search(window, cx);
         self.app.open = false;
+        self.drop_error();
         self.ws.goto(i);
         if self.ws.cur == i {
             self.settings = false;
@@ -275,12 +276,20 @@ impl Shell {
             return;
         }
         self.close_search(window, cx);
+        self.drop_error();
         self.settings = i >= self.ws.module().views.len();
         self.settings_row = 0;
         if !self.settings {
             self.ws.set_sub(i);
         }
         self.moved(cx);
+    }
+
+    /// Takes down an error that was about the screen being left.
+    fn drop_error(&mut self) {
+        if self.ws.toast.as_ref().is_some_and(|t| t.1) {
+            self.ws.toast = None;
+        }
     }
 
     fn tab(&self) -> usize {
