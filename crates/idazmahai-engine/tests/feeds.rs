@@ -203,7 +203,10 @@ fn built_in_teams_sync_and_see_matches_and_f1() {
         ]
     );
     assert_eq!(t.ws.rows[1].cells[3].text, "Premier League · Matchday 17", "the round, when the provider gives it");
-    assert!(t.ws.rows[2].details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Circuit" && !v.is_empty())));
+    // These replies name neither the track nor the country.
+    let details = &t.ws.rows[2].details;
+    assert!(details.iter().any(|d| matches!(d, Detail::Kv(k, _, _) if k == "Round")));
+    assert!(!details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Circuit" || v.contains('?'))));
 }
 
 #[test]

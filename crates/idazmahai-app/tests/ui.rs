@@ -130,7 +130,7 @@ fn every_tab_and_its_new_form_opens(cx: &mut TestAppContext) {
             ui.press("n escape escape", cx);
             let open = ui.read(cx, |s| s.ws.form.is_some() || s.editors.is_some() || s.asking.is_some());
             assert!(!open, "{m:?} {i}: an untouched form closes without a question");
-            ui.press("l", cx);
+            ui.press("right", cx);
         }
         assert!(ui.read(cx, |s| s.settings), "{m:?}: Settings is the last tab");
     }
