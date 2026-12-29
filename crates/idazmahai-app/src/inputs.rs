@@ -493,7 +493,7 @@ impl OwnInput for Rows {
             "shift-tab" if c > 0 => me.go(r, c - 1, window, cx),
             "shift-tab" if r > 0 => me.go(r - 1, last, window, cx),
             // A second Enter, on the empty last row, goes on to the next field.
-            "enter" if empty && r + 1 == rows => return false,
+            "enter" if empty && r + 1 == rows => shell.move_field(1, window, cx),
             "enter" => me.add(shell, r + 1, &[String::new()], window, cx),
             "up" if r > 0 && !wraps => me.go(r - 1, c, window, cx),
             "down" if r + 1 < rows && !wraps => me.go(r + 1, c, window, cx),

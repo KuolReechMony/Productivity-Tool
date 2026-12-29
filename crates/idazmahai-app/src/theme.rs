@@ -167,6 +167,11 @@ pub fn apply(cx: &mut App) {
         t.radius = px(4.);
         t.radius_lg = px(4.);
         t.shadow = false;
+        let mut code = (*t.highlight_theme).clone();
+        code.style.editor_background = Some(raised().into());
+        code.style.editor_gutter_background = Some(bar().into());
+        code.style.editor_active_line = Some(Hsla::from(fade(selected(), 0.6)));
+        t.highlight_theme = std::sync::Arc::new(code);
         let c = &mut t.colors;
         c.background = bg().into();
         c.foreground = fg().into();

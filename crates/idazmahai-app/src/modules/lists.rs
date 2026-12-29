@@ -70,6 +70,7 @@ fn run(shell: &Shell, r: &ChecklistRunData, cx: &mut Context<Shell>) -> Div {
         let z = t.to_zoned(clock.tz());
         z.strftime(if z.date() == today { "%H:%M" } else { "%Y-%m-%d %H:%M" }).to_string()
     };
+    let at = |t| dates(&at(t));
     let open = r.status == ChecklistRunStatus::InProgress;
     let next = r.next_step();
     let last = r.steps.len().saturating_sub(1);
@@ -138,6 +139,14 @@ impl ModuleUi for Ui {
     }
     fn title(&self) -> &'static str {
         "Lists"
+    }
+
+    fn hints(&self, shell: &Shell) -> Vec<(&'static str, &'static str)> {
+        match shell.view_name() {
+            "Templates" => vec![("S", "start run")],
+            "Runs" => vec![("space", "check next")],
+            _ => vec![],
+        }
     }
 
     fn details(&self, shell: &mut Shell, item: &Item, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {

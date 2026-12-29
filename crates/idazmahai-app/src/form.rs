@@ -493,7 +493,8 @@ impl Shell {
 
     // ───────────────────────────── the form ─────────────────────────────
 
-    fn move_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Goes `by` fields on.
+    pub(crate) fn move_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(f), Some(e)) = (self.ws.form.as_mut(), self.editors.as_mut()) else { return };
         f.sel = e.at;
         f.move_sel(by);

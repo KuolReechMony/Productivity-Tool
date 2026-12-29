@@ -5,11 +5,22 @@ use idazmahai_store::StoreResult;
 
 use super::common::*;
 use crate::form::{Creates, Field, Form, Kind, Out, Vals, save};
+use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
 /// The wiki page list.
 pub struct Wikis;
+
+/// Key of the option for what the page editor shows at first.
+pub const EDITOR: &str = "editor";
+
+/// The options of Wikis.
+pub fn options() -> Vec<Choice> {
+    let modes = ["Edit", "Split", "Preview"].map(String::from).to_vec();
+    let about = "What the page editor opens with: the Markdown, the page as it will look, or both side by side.";
+    vec![Choice::new(EDITOR, "Default editor mode", about, Allowed::Pick(modes))]
+}
 
 /// The Wikis sub-views.
 pub fn views() -> Vec<Box<dyn View>> {

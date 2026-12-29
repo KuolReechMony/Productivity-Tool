@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use idazmahai_core::nutrition::{CookedLog, Ingredient, Recipe};
+use idazmahai_core::settings::Module;
 use idazmahai_core::time::DateTime;
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_core::{DomainResult, Id};
@@ -16,6 +17,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, Field, Form, Kind, Out, Vals, save};
 use crate::limits::{At, Limits};
+use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -34,6 +36,15 @@ impl Recipes {
 /// The Food sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
     vec![Box::new(Recipes { scale: Scale::new(None) })]
+}
+
+/// Key of the option for the servings of a new recipe.
+const DEFAULT_SERVINGS: &str = "servings";
+
+/// The options of Food.
+pub fn options() -> Vec<Choice> {
+    let allowed = Allowed::Number { default: 2, min: 1, max: 99, unit: "servings" };
+    vec![Choice::new(DEFAULT_SERVINGS, "Default servings", "How many servings a new recipe starts with.", allowed)]
 }
 
 /// Units recognised when reading an ingredient line.
@@ -321,7 +332,11 @@ fn form(cx: &Ctx<'_>, r: Option<Recipe>) -> StoreResult<Form> {
         let mut f = f;
         f.fields[PREP] = f.fields[PREP].clone().prefill("10");
         f.fields[COOK] = f.fields[COOK].clone().prefill("20");
-        f.fields[SERVES] = f.fields[SERVES].clone().prefill("2");
+        let own = options()
+            .iter()
+            .find(|c| c.key == DEFAULT_SERVINGS)
+            .map(|c| cx.options.value(Module::Nutrition, c, cx.clock));
+        f.fields[SERVES] = f.fields[SERVES].clone().prefill(own.unwrap_or_default());
         f
     } else {
         f

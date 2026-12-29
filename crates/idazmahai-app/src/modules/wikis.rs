@@ -6,11 +6,16 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Window, div, px, relative};
+use gpui_kit::{
+    AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, StyleRefinement, Subscription, Window, div, px,
+    relative,
+};
+use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::form::{Field, Form};
+use idazmahai_engine::modules::wikis;
 use idazmahai_engine::screen::{Detail, Item, Tone};
 
 use super::{DETAILS, ModuleUi};
@@ -125,10 +130,15 @@ fn write(text: &str, sel: Range<usize>, sign: Sign) -> (Range<usize>, String, Ra
     }
 }
 
+/// How a page looks.
+fn page_style() -> TextViewStyle {
+    TextViewStyle::default().table_head(StyleRefinement::default().text_color(dim()))
+}
+
 /// The page editor.
 struct Page {
     state: Entity<EditorState>,
-    /// Shared with [`Ui`]: the next page opens the way this one was left.
+    /// Set by [`Ui`] before the form opens.
     mode: Rc<Cell<Mode>>,
     scroll: ScrollHandle,
     _changes: Subscription,
@@ -277,7 +287,7 @@ impl OwnInput for Page {
                 .p_3()
                 .bg(panel())
                 .when(mode == Mode::Split, |d| d.border_l_1().border_color(line()))
-                .child(TextView::markdown("preview-text", text).selectable(true))
+                .child(TextView::markdown("preview-text", text).selectable(true).style(page_style()))
         });
         div()
             .flex_1()
@@ -344,6 +354,15 @@ impl ModuleUi for Ui {
         "Wikis"
     }
 
+    fn run(&self, shell: &mut Shell, a: Action, _: &mut Window, _: &mut Context<Shell>) -> bool {
+        // A form opens in the chosen mode.
+        if matches!(a, Action::New | Action::Edit) {
+            let chosen = shell.ws.options.get(Module::Wikis, wikis::EDITOR).unwrap_or_default();
+            self.mode.set(MODES.iter().find(|m| m.1 == chosen).map_or(Mode::Edit, |m| m.0));
+        }
+        false
+    }
+
     fn details_share(&self, shell: &Shell) -> f32 {
         // Half of the window to read; as usual beside the form.
         if shell.view_name() == "Pages" && shell.ws.form.is_none() { 0.5 } else { DETAILS }
@@ -387,7 +406,11 @@ impl ModuleUi for Ui {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(item.title.clone()),
                         )
-                        .child(TextView::markdown(("page", item.id.0.as_u128() as usize), page).selectable(true))
+                        .child(
+                            TextView::markdown(("page", item.id.0.as_u128() as usize), page)
+                                .selectable(true)
+                                .style(page_style()),
+                        )
                         .child(div().flex().gap_3().pt_4().border_t_1().border_color(line()).children(figures))
                         .children(shell.attached_counts(cx))
                         .children(shell.history()),
@@ -405,11 +428,13 @@ impl ModuleUi for Ui {
         Some(
             div()
                 .flex_1()
+                // A long page scrolls in the editor, not with the form.
+                .min_h(px(340.))
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(field(0))
-                .child(field(NOTES).flex_1())
+                .child(field(NOTES).flex_1().min_h_0())
                 .child(div().flex().gap_3().children([2, 3].map(|i| div().flex_1().min_w_0().child(field(i)))))
                 .into_any_element(),
         )

@@ -119,7 +119,11 @@ fn word(on: bool) -> &'static str {
 /// The options of a module, in the order they are listed.
 pub fn of(m: &ModuleDef) -> Vec<Choice> {
     // A module with options of its own adds them here, before the ones every module has.
-    let mut out = vec![];
+    let mut out = match m.module {
+        Module::Nutrition => modules::nutrition::options(),
+        Module::Wikis => modules::wikis::options(),
+        _ => vec![],
+    };
     let tabs = m.views.iter().map(|v| v.name().to_string()).collect();
     out.push(Choice::new(TAB, "Default tab", "The tab this module opens with after you log in.", Allowed::Pick(tabs)));
     let mut columns = vec![OWN_ORDER.to_string()];

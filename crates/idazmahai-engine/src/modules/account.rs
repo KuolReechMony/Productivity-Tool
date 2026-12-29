@@ -606,7 +606,13 @@ pub fn quick_create(cx: &Ctx<'_>, kind: crate::form::Creates, text: &str) -> Res
             cx.db.write(async |tx| tx.create(&r).await).map(|_| o)
         }
     };
-    r.map_err(|e| store_msg(&e))
+    r.map_err(|e| match store_msg(&e) {
+        // Neither the list nor the search showed it, so it is probably in the trash.
+        m if m.contains("UNIQUE constraint") => {
+            "you have this one already: pick it in the list, or look in the trash".into()
+        }
+        m => m,
+    })
 }
 
 // ───────────────────────────── Trash ─────────────────────────────

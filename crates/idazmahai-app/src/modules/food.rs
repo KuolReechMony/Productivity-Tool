@@ -130,6 +130,10 @@ impl ModuleUi for Ui {
         "Food"
     }
 
+    fn hints(&self, shell: &Shell) -> Vec<(&'static str, &'static str)> {
+        if shell.view_name() == "Recipes" { vec![("c", "cooked it"), ("+/-", "servings")] } else { vec![] }
+    }
+
     fn details(&self, shell: &mut Shell, item: &Item, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
         if shell.view_name() != "Recipes" {
             return None;
@@ -240,7 +244,7 @@ impl ModuleUi for Ui {
                                 .gap_2()
                                 .text_size(px(12.))
                                 .child(div().text_color(dim()).child("Last cooked"))
-                                .child(div().font_family(MONO).child(l))
+                                .child(div().font_family(MONO).child(dates(&l)))
                         }))
                         .children(shell.history()),
                 )

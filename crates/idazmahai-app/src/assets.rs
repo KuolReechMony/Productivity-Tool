@@ -78,6 +78,8 @@ pub fn load_fonts(cx: &App) -> Result<()> {
         "HankenGrotesk-Regular",
         "HankenGrotesk-Medium",
         "HankenGrotesk-SemiBold",
+        "HankenGrotesk-Italic",
+        "HankenGrotesk-SemiBoldItalic",
         "JetBrainsMono-Regular",
         "JetBrainsMono-Medium",
         "JetBrainsMono-SemiBold"
