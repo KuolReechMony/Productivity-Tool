@@ -14,6 +14,7 @@ mod me;
 mod money;
 mod notifications;
 mod school;
+mod security;
 mod tasks;
 mod wikis;
 
@@ -21,9 +22,15 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyElement, Context, Window};
 use idazmahai_core::settings::Module;
+use idazmahai_engine::action::Action;
+use idazmahai_engine::form::Form;
 use idazmahai_engine::screen::Item;
 
+use crate::form::OwnInput;
 use crate::shell::Shell;
+
+/// The share of the width that the right panel usually takes.
+pub const DETAILS: f32 = 0.35;
 
 /// How one module differs from the shared layout. Each method returns `None` (or `false`) for
 /// "as usual", so a module overrides only what it needs, and can check [`Shell::view_name`] to do it
@@ -62,6 +69,55 @@ pub trait ModuleUi {
     ) -> Option<AnyElement> {
         None
     }
+    /// A panel of the module's own under the main area, instead of the form or a question: asking
+    /// for a password, "Delete forever?". While it returns one, [`ModuleUi::bottom_key`] gets
+    /// the keys.
+    fn bottom(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// A key, before anything but the lock and the overlays sees it. `None`: no panel is open.
+    /// `Some(true)`: used. `Some(false)`: for the panel's input.
+    fn bottom_key(
+        &self,
+        _shell: &mut Shell,
+        _key: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<bool> {
+        None
+    }
+    /// The app is locking: forget anything secret, typed or shown.
+    fn locked(&self) {}
+    /// An action, however it was started (key, button, command palette), before the engine runs
+    /// it. True if the module does it itself.
+    fn run(&self, _shell: &mut Shell, _action: Action, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
+        false
+    }
+    /// The share of the width that the right panel takes (a page to read needs more).
+    fn details_share(&self, _shell: &Shell) -> f32 {
+        DETAILS
+    }
+    /// An input of the module's own for field `i` of `form`, asked for each field when the form
+    /// opens.
+    fn input(
+        &self,
+        _form: &Form,
+        _i: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<Rc<dyn OwnInput>> {
+        None
+    }
+    /// The fields of the open form in an arrangement of the module's own, each from
+    /// [`Shell::form_field`]. The title and Save stay around it.
+    fn form_body(&self, _shell: &Shell, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// The share of the height that the open form always takes. `None`: as much as its fields
+    /// need, up to two thirds.
+    fn form_share(&self, _shell: &Shell) -> Option<f32> {
+        None
+    }
     /// A key, named as in [`crate::keys::name`], before the table sees it. True if it was used.
     /// Not called while a form, a question or the search has the keys.
     fn key(&self, _shell: &mut Shell, _key: &str, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
@@ -83,6 +139,6 @@ pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
         Module::Checklists => Rc::new(lists::Ui),
         Module::Inventory => Rc::new(items::Ui),
         Module::Feeds => Rc::new(feeds::Ui),
-        Module::Account => Rc::new(me::Ui),
+        Module::Account => Rc::new(me::Ui::default()),
     }
 }

@@ -14,13 +14,15 @@ use gpui_kit::{
 use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::screen::{Detail, Linked};
+use idazmahai_engine::stats::Side;
 use idazmahai_engine::workspace::{Access, Next, Workspace};
 
 use crate::access::Gate;
 use crate::form::{Asking, Editors};
 use crate::keys;
-use crate::modules::{self, ModuleUi};
+use crate::modules::{self, DETAILS, ModuleUi};
 use crate::palette::Palette;
+use crate::stats::Period;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -49,6 +51,8 @@ pub struct Shell {
     pub editors: Option<Editors>,
     /// The question an action asked.
     pub asking: Option<Asking>,
+    /// The period being changed, in a Stats tab.
+    pub period: Option<Period>,
     /// The attached list open in the right panel: its kind and selected row.
     pub attached: Option<(&'static str, usize)>,
     /// What is open over the screens.
@@ -104,6 +108,7 @@ impl Shell {
             settings_row: 0,
             editors: None,
             asking: None,
+            period: None,
             attached: None,
             overlay: None,
             table_scroll: UniformListScrollHandle::new(),
@@ -151,6 +156,8 @@ impl Shell {
         if self.ws.lock() {
             self.overlay = None;
             self.asking = None;
+            self.period = None;
+            self.uis.iter().for_each(|u| u.locked());
             self.attached = None;
             self.close_search(window, cx);
             self.gate.locked(&self.ws, idle, window, cx);
@@ -269,6 +276,14 @@ impl Shell {
             cx.notify();
             return;
         }
+        if a == Action::SetPeriods {
+            self.open_period(Side::A, window, cx);
+            return;
+        }
+        if self.ui().run(self, a, window, cx) {
+            cx.notify();
+            return;
+        }
         let next = self.ws.run(a);
         self.follow(next, window, cx);
     }
@@ -283,7 +298,8 @@ impl Shell {
         }
         if self.ws.form.is_some() && self.editors.is_none() {
             self.close_search(window, cx);
-            self.editors = Some(Editors::new(&self.ws, window, cx));
+            let ui = self.ui();
+            self.editors = Some(Editors::new(&self.ws, &*ui, window, cx));
         }
         match (&self.asking, &self.editors) {
             (Some(a), _) => a.focus(window, cx),
@@ -373,8 +389,14 @@ impl Shell {
             self.overlay = Some(Overlay::Palette(Palette::new(window, cx)));
             return true;
         }
+        if let Some(used) = self.ui().bottom_key(self, key, window, cx) {
+            return used;
+        }
         if self.asking.is_some() {
             return self.asking_key(key, window, cx);
+        }
+        if self.period.is_some() {
+            return self.period_key(key, window, cx);
         }
         if self.editors.is_some() {
             return self.form_key(key, window, cx);
@@ -647,18 +669,23 @@ impl Shell {
                 left.push(format!("selected: {}", s.title));
             }
             left.extend(ws.status_filter.as_ref().map(|f| format!("only {f}")));
+            left.extend(crate::stats::summary(ws));
             if ws.show_archived {
                 left.push("with archived".into());
             }
         }
         let hints: Vec<(&str, &str)> = if self.asking.is_some() {
             vec![("enter", "answer"), ("escape", "cancel")]
+        } else if self.period.is_some() {
+            vec![("space", "add a last day"), ("tab", "other period"), ("enter", "done"), ("escape", "cancel")]
         } else if self.editors.is_some() {
             vec![("tab", "next"), ("ctrl-s", "save"), ("escape", "close")]
         } else if self.attached.is_some() {
             vec![("enter", "open"), ("y", "copy"), ("escape", "back")]
         } else if self.settings {
             vec![("j/k", "move"), ("space", "switch"), ("?", "all keys")]
+        } else if ws.view().stats().is_some() {
+            vec![("j/k", "move"), ("space", "pick"), ("p", "periods"), ("?", "all keys")]
         } else if !ws.view().lifecycle() {
             vec![("j/k", "move"), ("/", "search"), ("?", "all keys")]
         } else {
@@ -711,7 +738,10 @@ impl Shell {
         let main = if self.settings {
             self.column_settings(cx)
         } else {
-            ui.main(self, window, cx).unwrap_or_else(|| self.table(cx))
+            match ui.main(self, window, cx).or_else(|| self.comparison(cx)) {
+                Some(own) => own,
+                None => self.table(cx),
+            }
         };
         let toolbar = (!self.settings).then(|| ui.toolbar(self, window, cx)).flatten();
         let search = self.search.as_ref().map(|(i, _)| {
@@ -727,8 +757,24 @@ impl Shell {
                 .child(icon("search", 15., dim()))
                 .child(Input::new(i).appearance(false))
         });
-        let right = if self.settings { self.column_about() } else { self.right_panel(window, cx) };
-        let bottom = if self.asking.is_some() { self.asking_panel(cx) } else { self.form_panel(cx) };
+        let right = if self.settings {
+            self.column_about()
+        } else if self.ws.view().stats().is_some() {
+            self.stat_list(cx)
+        } else {
+            self.right_panel(window, cx)
+        };
+        let left = 1. - if self.settings { DETAILS } else { ui.details_share(self) };
+        let own = ui.bottom(self, window, cx);
+        let bottom = if own.is_some() {
+            own
+        } else if self.asking.is_some() {
+            self.asking_panel(cx)
+        } else if self.period.is_some() {
+            self.period_panel(cx)
+        } else {
+            self.form_panel(cx)
+        };
         div()
             .size_full()
             .flex()
@@ -746,7 +792,7 @@ impl Shell {
                             .flex()
                             .child(
                                 div()
-                                    .w(gpui_kit::relative(0.65))
+                                    .w(gpui_kit::relative(left))
                                     .h_full()
                                     .flex()
                                     .flex_col()

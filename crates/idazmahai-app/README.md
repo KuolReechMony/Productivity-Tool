@@ -47,6 +47,12 @@ Attachments (tags, links, locations, contacts, …) are `Detail::Attached(kind, 
 text in the saved values: the app shows the count, and pressing it lists them. Use
 `Names::attached` and `ref_details` in `modules/common.rs`.
 
+In a form, `Field::thirds(n)` sets how much of a row a field takes (Code, Title and Term on one
+row), and a choice between two or three fixed answers shows them side by side. A question takes
+the text of its button and a line under its input: `Ask::button("Save grade")`,
+`Ask::hint("empty clears it")`. Headings after the first in the saved values are drawn small, with
+a line above.
+
 For the drawing, each module has a type that implements `ModuleUi` (`src/modules/mod.rs`). Every
 method has a default that means "as usual":
 
@@ -56,6 +62,11 @@ method has a default that means "as usual":
 | `toolbar` | a bar between the tabs and the table |
 | `extra` | a block under the saved values, such as figures or steps |
 | `details` | a right panel of its own |
+| `bottom`, `bottom_key`, `locked` | a panel of its own under the table, and its keys |
+| `run` | an action the module does itself, from any key, button or command |
+| `details_share` | a wider right panel, for reading |
+| `input` | an input of its own for a field of a form (`OwnInput`): rows, an editor, a search |
+| `form_body`, `form_share` | the fields in another arrangement, or a taller form |
 | `key` | keys that only this module has |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.
