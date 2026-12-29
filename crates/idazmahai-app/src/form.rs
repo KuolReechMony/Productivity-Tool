@@ -79,6 +79,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
+        if matches!(slot, Slot::Form(_)) && f.segmented() {
+            return Self { line: None, area: None, picker: None, _changes: None };
+        }
         let list = matches!(f.kind, Kind::Choice | Kind::Multi);
         let picker = Picker::for_field_in(f, ws.clock().now_civil(), mode);
         let text = if list { String::new() } else { f.value().unwrap_or_default().to_string() };
@@ -195,8 +198,11 @@ fn full_problem(f: &Form, i: Option<usize>, message: &str) -> String {
 }
 
 /// The columns (out of three) a field takes.
-fn units(k: Kind) -> usize {
-    match k {
+fn units(f: &Field) -> usize {
+    if let Some(n) = f.thirds {
+        return n.into();
+    }
+    match f.kind {
         Kind::Long => 3,
         Kind::Text | Kind::Url => 2,
         _ => 1,
@@ -208,7 +214,7 @@ fn rows(fields: &[Field]) -> Vec<Vec<(usize, usize)>> {
     let mut out: Vec<Vec<(usize, usize)>> = vec![];
     let mut left = 0;
     for (i, f) in fields.iter().enumerate() {
-        let u = units(f.kind);
+        let u = units(f);
         if u > left {
             if let Some(last) = out.last_mut().and_then(|r| r.last_mut()) {
                 last.1 += left;
@@ -475,6 +481,22 @@ impl Shell {
                     _ => {}
                 }
             }
+            _ if form.fields[at].segmented() => {
+                let f = &form.fields[at];
+                let n = f.opts.len();
+                let i = f.opts.iter().position(|o| Some(o.key.as_str()) == f.value());
+                let to = match key {
+                    "left" => Some(i.map_or(n - 1, |i| (i + n - 1) % n)),
+                    "right" | "space" => Some(i.map_or(0, |i| (i + 1) % n)),
+                    _ => key.parse::<usize>().ok().filter(|k| (1..=n).contains(k)).map(|k| k - 1),
+                };
+                match (key, to.map(|i| f.opts[i].key.clone())) {
+                    (_, Some(v)) => self.stage(slot, &v, window, cx),
+                    ("backspace" | "delete", _) if !f.required => self.stage(slot, "", window, cx),
+                    ("enter", _) => self.move_field(1, window, cx),
+                    _ => {}
+                }
+            }
             _ if self.picker_key(slot, key, window, cx) => {}
             "enter" if kind != Kind::Long => self.move_field(1, window, cx),
             _ => return false,
@@ -685,6 +707,9 @@ impl Shell {
         if f.read_only {
             return boxed.px_2().text_color(dim()).child(f.display()).into_any_element();
         }
+        if let (Slot::Form(i), true) = (slot, f.segmented()) {
+            return boxed.p(px(2.)).gap(px(2.)).children(self.segments(i, f, cx)).into_any_element();
+        }
         if let Some(a) = &e.area {
             return boxed
                 .child(Textarea::new(a).appearance(false).h(px(if look.on { 96. } else { 48. })))
@@ -716,6 +741,40 @@ impl Shell {
         }
         let figure = !matches!(f.kind, Kind::Text | Kind::Url | Kind::Email | Kind::Hours);
         boxed.when(figure, |d| d.font_family(MONO)).child(input).into_any_element()
+    }
+
+    /// The answers of a [`Field::segmented`] choice, side by side.
+    fn segments(&self, i: usize, f: &Field, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        f.opts
+            .iter()
+            .enumerate()
+            .map(|(n, o)| {
+                let on = f.value() == Some(o.key.as_str());
+                let key = o.key.clone();
+                div()
+                    .id(("segment", i * 3 + n))
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .whitespace_nowrap()
+                    .map(|d| if on { d.bg(selected()).text_color(accent()) } else { d.text_color(dim()) })
+                    .when(!on, |d| d.hover(|s| s.text_color(fg())))
+                    .child(o.label.clone())
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        if let Some(e) = s.editors.as_mut() {
+                            e.at = i;
+                            window.blur(cx);
+                        }
+                        s.stage(Slot::Form(i), &key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
     }
 
     // ───────────────────────────── pickers ─────────────────────────────
@@ -912,7 +971,8 @@ impl Shell {
         }
         let look = Look { on: true, bad: a.problem.is_some(), edited: false };
         let ok = a.problem.is_none();
-        let go = button("answer", "OK", "↵", if ok { Btn::Main } else { Btn::Off });
+        let label = if a.ask.button.is_empty() { "OK" } else { a.ask.button };
+        let go = button("answer", label, "↵", if ok { Btn::Main } else { Btn::Off });
         let about = self.ws.selected().filter(|i| Some(i.id) == a.item).map(|i| i.title.clone());
         Some(
             div()
@@ -952,9 +1012,11 @@ impl Shell {
                                 .children(a.open.then(|| self.popover(Slot::Ask, cx)).flatten())
                                 .child(self.input_box(Slot::Ask, &f, look, cx))
                                 .children(
-                                    a.problem
-                                        .as_ref()
-                                        .map(|m| div().text_size(px(12.)).text_color(error()).child(sentence(m))),
+                                    match &a.problem {
+                                        Some(m) => Some((sentence(m), error())),
+                                        None => Some((sentence(a.ask.hint), dim())).filter(|h| !h.0.is_empty()),
+                                    }
+                                    .map(|(m, color)| div().text_size(px(12.)).text_color(color).child(m)),
                                 ),
                         )
                         .child(if ok {
@@ -1004,5 +1066,7 @@ mod tests {
         let f = |k| Field::new("x", k);
         let v = [f(Kind::Text), f(Kind::Long), f(Kind::Date), f(Kind::Date), f(Kind::Text), f(Kind::Int)];
         assert_eq!(rows(&v), [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]);
+        let v = [f(Kind::Text).thirds(1), f(Kind::Text), f(Kind::Text).thirds(3), f(Kind::Date)];
+        assert_eq!(rows(&v), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
     }
 }
