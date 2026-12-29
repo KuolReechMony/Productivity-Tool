@@ -358,32 +358,7 @@ impl View for Library {
     }
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         let (Lib::Places, Action::UseForWeather, Some(it)) = (self.0, action, it) else { return Act::Unhandled };
-        let Ok(Some(place)) = get::<Location>(cx, it.id) else { return Act::Unhandled };
-        if place.coordinates.is_none() {
-            return Act::Err(format!(
-                "{} needs coordinates first: edit it and add them, e.g. 52.52, 13.405",
-                place.name.as_str()
-            ));
-        }
-        let existing: Vec<idazmahai_core::feeds::WeatherLocation> = match all(cx, false) {
-            Ok(v) => v,
-            Err(e) => return Act::Err(store_msg(&e)),
-        };
-        let name = place.name.as_str().to_string();
-        let r = match existing.iter().find(|w| w.location_id.id == place.meta.id) {
-            Some(w) => {
-                let id = w.meta.id;
-                cx.db.write(async |tx| tx.set_primary_weather_location(id).await)
-            }
-            None => match idazmahai_core::feeds::WeatherLocation::try_new(cx.clock, &place, true) {
-                Ok(w) => cx.db.write(async |tx| {
-                    let w = tx.create_weather_location(&w).await?;
-                    tx.set_primary_weather_location(w.meta.id).await
-                }),
-                Err(e) => return Act::Err(crate::form::plain(&e)),
-            },
-        };
-        Act::from(r, format!("weather now for {name}; sync Feeds to fetch it"))
+        super::weather::use_place(cx, it.id)
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
         Ok(Some(match self.0 {

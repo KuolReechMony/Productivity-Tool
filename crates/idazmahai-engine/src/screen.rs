@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     pub clock: &'a dyn Clock,
     /// Network access for provider searches (`None` while locked).
     pub net: Option<&'a crate::feeds::call::Net>,
+    /// The background sync, if it runs: slow fetches go there instead of holding up the caller.
+    pub worker: Option<&'a crate::feeds::worker::Worker>,
 }
 
 /// Semantic colour.
