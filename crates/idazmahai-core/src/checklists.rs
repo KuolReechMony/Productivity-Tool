@@ -174,7 +174,8 @@ impl ChecklistRunData {
         let prev = i.checked_sub(1)?;
         let checked = self.checked_at.get(prev).copied().flatten()?;
         let d = self.steps.get(prev)?.duration_to_next_step?;
-        checked.checked_add(d.0).ok()
+        // A moment has no calendar, so a day in the step's time is 24 hours.
+        checked.checked_add(d.0.to_duration(jiff::SpanRelativeTo::days_are_24_hours()).ok()?).ok()
     }
 }
 

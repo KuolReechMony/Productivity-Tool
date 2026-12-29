@@ -4,7 +4,7 @@
 
 use idazmahai_core::Id;
 use idazmahai_core::checklists::{AnyChecklistRun, Checklist, ChecklistRunData, ChecklistRunStatus, ChecklistStep};
-use idazmahai_core::time::Clock;
+use idazmahai_core::time::{Clock, SignedDuration};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_store::StoreResult;
 
@@ -31,8 +31,20 @@ pub fn step_line(s: &ChecklistStep) -> String {
     }
 }
 
-/// Reads a step line (see [`step_line`]).
+/// A step as a form keeps it: its title and the time until the next step, with a tab between.
+pub fn step_row(s: &ChecklistStep) -> String {
+    let d = s.duration_to_next_step.map(|d| fmt_span(&d.0)).unwrap_or_default();
+    format!("{}\t{d}", s.title.as_str())
+}
+
+/// Reads a step, either in columns (see [`step_row`]) or as a line (see [`step_line`]).
 pub fn parse_step(line: &str) -> Result<ChecklistStep, String> {
+    if let Some((title, dur)) = line.split_once('\t') {
+        let title = NonEmptyString::parse(title).map_err(|_| "say what the step is".to_string())?;
+        let dur = Some(dur.trim()).filter(|d| !d.is_empty());
+        let dur = dur.map(|d| parse_span(d).map(idazmahai_core::time::SpanVal)).transpose();
+        return Ok(ChecklistStep { title, duration_to_next_step: dur.map_err(|e| e.to_string())? });
+    }
     let (title, dur) = match line.rsplit_once('|') {
         Some((t, d)) => (t.trim(), Some(d.trim())),
         None => (line.trim(), None),
@@ -45,28 +57,80 @@ pub fn parse_step(line: &str) -> Result<ChecklistStep, String> {
     Ok(ChecklistStep { title, duration_to_next_step })
 }
 
-/// `■■■□□ 3/5`.
-fn track(r: &ChecklistRunData) -> String {
+/// [`parse_step`], and whether its time makes sense: the last step has no next one.
+pub fn check_step(line: &str, last: bool) -> Result<ChecklistStep, String> {
+    let s = parse_step(line)?;
+    match s.duration_to_next_step {
+        Some(d) if !d.0.is_positive() => Err("the time must be more than nothing".into()),
+        Some(_) if last => Err("the last step can't have a time until the next one".into()),
+        _ => Ok(s),
+    }
+}
+
+/// How far a run is, as `3 / 5`, and the share of its steps that are checked.
+fn progress(r: &ChecklistRunData) -> (String, f32) {
     let done = r.checked_at.iter().filter(|c| c.is_some()).count();
     let n = r.steps.len();
-    let bar: String = (0..n.min(12)).map(|i| if i < done { '■' } else { '□' }).collect();
-    format!("{bar} {done}/{n}")
+    (format!("{done} / {n}"), done as f32 / n.max(1) as f32)
+}
+
+/// The time from the first step to the last, if the template gives any: its steps' times added up.
+pub fn total_time(steps: &[ChecklistStep]) -> Option<SignedDuration> {
+    let times: Vec<_> = steps.iter().filter_map(|s| s.duration_to_next_step).collect();
+    // A day in a step's time counts as 24 hours.
+    let day = jiff::SpanRelativeTo::days_are_24_hours();
+    (!times.is_empty()).then(|| times.iter().filter_map(|d| d.0.to_duration(day).ok()).sum())
+}
+
+/// How long the completed ones of `runs` took on average.
+fn average_time(runs: &[&ChecklistRunData]) -> Option<SignedDuration> {
+    let took: Vec<_> = runs.iter().filter_map(|r| Some(r.completed_at?.duration_since(r.started_at))).collect();
+    let sum: SignedDuration = took.iter().sum();
+    sum.checked_div(i32::try_from(took.len()).ok()?)
+}
+
+/// `2d3h`, `1h05m`, `48m`, or `<1m`.
+pub fn fmt_time(d: SignedDuration) -> String {
+    let m = d.as_mins();
+    match (m / 1440, m / 60 % 24, m % 60) {
+        (0, 0, 0) => "<1m".into(),
+        (0, 0, m) => format!("{m}m"),
+        (0, h, 0) => format!("{h}h"),
+        (0, h, m) => format!("{h}h{m:02}m"),
+        (d, 0, _) => format!("{d}d"),
+        (d, h, _) => format!("{d}d{h}h"),
+    }
+}
+
+/// A run's status in words, and its colour.
+fn status(r: &ChecklistRunData) -> (&'static str, Tone) {
+    match r.status {
+        ChecklistRunStatus::Completed => ("Completed", Tone::Ok),
+        ChecklistRunStatus::Abandoned => ("Abandoned", Tone::Dim),
+        ChecklistRunStatus::InProgress => ("In progress", Tone::Accent),
+    }
 }
 
 fn run_item(r: &ChecklistRunData, names: &std::collections::HashMap<Id, String>, c: &dyn Clock) -> Item {
     let title = names.get(&r.checklist_id.id).cloned().unwrap_or_else(|| "(removed list)".into());
     let next = r.next_step();
-    let due = next.and_then(|i| r.due_at(i));
-    let overdue = r.status == ChecklistRunStatus::InProgress && due.is_some_and(|d| d < c.now());
-    let (glyph, status) = match r.status {
-        ChecklistRunStatus::Completed => (("✓", Tone::Ok), "Completed"),
-        ChecklistRunStatus::Abandoned => (("✗", Tone::Dim), "Abandoned"),
-        ChecklistRunStatus::InProgress if overdue => (("◐", Tone::Error), "Overdue"),
-        ChecklistRunStatus::InProgress => (("◐", Tone::Accent), "In progress"),
+    let open = r.status == ChecklistRunStatus::InProgress;
+    let due = next.filter(|_| open).and_then(|i| r.due_at(i));
+    let overdue = due.is_some_and(|d| d < c.now());
+    let (status, tone) = status(r);
+    let glyph = match r.status {
+        ChecklistRunStatus::Completed => "✓",
+        ChecklistRunStatus::Abandoned => "✗",
+        ChecklistRunStatus::InProgress => "◐",
     };
     let mut d = vec![Detail::Heading(title.clone()), Detail::Gap];
-    d.push(Detail::Kv("Status".into(), status.into(), glyph.1));
+    d.push(Detail::Kv("Status".into(), status.into(), tone));
     d.push(kv("Started", ts(c, r.started_at)));
+    let (done, share) = progress(r);
+    d.push(kv("Progress", done.clone()));
+    if let Some(t) = due {
+        d.push(Detail::Kv("Next due".into(), ts(c, t), if overdue { Tone::Error } else { Tone::Fg }));
+    }
     if let Some(t) = r.completed_at {
         d.push(kv("Completed", ts(c, t)));
     }
@@ -104,16 +168,19 @@ fn run_item(r: &ChecklistRunData, names: &std::collections::HashMap<Id, String>,
     Item {
         id: r.meta.id,
         record: "ChecklistRun",
-        glyph,
+        glyph: (glyph, tone),
         cells: vec![
             Cell::text(title.clone()),
-            Cell::text(track(r)),
+            Cell::text(status).tone(tone),
+            Cell::keyed(done, Key::Num(share.into())),
             Cell::text(next_txt).tone(if overdue { Tone::Error } else { Tone::Fg }),
             Cell::keyed(
                 due.map(|t| ts(c, t)).unwrap_or_default(),
-                Key::Num(due.map_or(f64::MAX, |t| t.as_second() as f64)),
+                due.map_or(Key::None, |t| Key::Num(t.as_second() as f64)),
             )
             .tone(if overdue { Tone::Error } else { Tone::Dim }),
+            when(c, Some(r.started_at)),
+            when(c, r.completed_at.or(r.abandoned_at)),
         ],
         status: status.into(),
         title,
@@ -122,15 +189,30 @@ fn run_item(r: &ChecklistRunData, names: &std::collections::HashMap<Id, String>,
     }
 }
 
-fn template_item(t: &Checklist, n: &Names, runs: usize) -> Item {
+fn template_item(t: &Checklist, n: &Names, runs: &[ChecklistRunData], c: &dyn Clock) -> Item {
+    // The latest first.
+    let mut runs: Vec<&ChecklistRunData> = runs.iter().filter(|r| r.checklist_id.id == t.meta.id).collect();
+    runs.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+    let total = total_time(&t.steps).map(fmt_time);
+    let last = runs.first().map(|r| r.started_at);
     let mut d = vec![Detail::Heading(t.title.as_str().into()), Detail::Gap];
     d.push(kv("Steps", t.steps.len().to_string()));
-    d.push(kv("Runs", runs.to_string()));
+    d.extend(total.clone().map(|t| kv("Total time", t)));
+    d.extend(average_time(&runs).map(|t| kv("Average run", fmt_time(t))));
+    d.extend(last.map(|t| kv("Last run", ts(c, t))));
+    let run = |r: &&ChecklistRunData| Linked {
+        id: r.meta.id,
+        title: ts(c, r.started_at),
+        detail: format!("{} · {}", status(r).0, progress(r).0),
+    };
+    d.push(Detail::Attached("Runs", runs.iter().map(run).collect()));
     d.push(n.attached("Tags", &t.tags));
     d.push(Detail::Gap);
+    d.push(Detail::Heading("Steps".into()));
     d.push(Detail::Text(
         t.steps.iter().enumerate().map(|(i, s)| format!("{}. {}", i + 1, step_line(s))).collect::<Vec<_>>().join("\n"),
     ));
+    let minutes = total_time(&t.steps).map_or(Key::None, |d| Key::Num(d.as_mins() as f64));
     Item {
         id: t.meta.id,
         record: "Checklist",
@@ -138,10 +220,12 @@ fn template_item(t: &Checklist, n: &Names, runs: usize) -> Item {
         cells: vec![
             Cell::text(t.title.as_str()),
             Cell::keyed(t.steps.len().to_string(), Key::Num(t.steps.len() as f64)).dim(),
-            Cell::keyed(runs.to_string(), Key::Num(runs as f64)).dim(),
+            Cell::keyed(runs.len().to_string(), Key::Num(runs.len() as f64)).dim(),
             Cell::text(n.list(&t.tags)).dim(),
+            Cell::keyed(total.unwrap_or_default(), minutes).dim(),
+            when(c, last),
         ],
-        status: "Template".into(),
+        status: String::new(),
         title: t.title.as_str().into(),
         details: d,
         archived: t.meta.archived_at.is_some(),
@@ -155,17 +239,24 @@ impl View for Lists {
     fn columns(&self) -> Vec<Col> {
         if self.0 {
             vec![
-                always("List", W::Flex(14)),
-                always("Progress", W::Fixed(18)),
-                on("Next step", W::Fixed(20)),
-                on("Next due", W::Fixed(16)),
+                always("List", W::Flex(14)).about("The template the run was started from."),
+                on("Status", W::Fixed(12)).badge().about("In progress, completed or abandoned."),
+                always("Progress", W::Fixed(10)).about("How many of the steps are checked."),
+                on("Next step", W::Fixed(20)).about("The first step that isn't checked yet."),
+                on("Next due", W::Fixed(16))
+                    .number()
+                    .about("When the next step is due: the time of the last check plus the time that step gives."),
+                off("Started", W::Fixed(16)).number().about("When the run was started."),
+                off("Finished", W::Fixed(16)).number().about("When the run was completed or abandoned."),
             ]
         } else {
             vec![
-                always("Title", W::Flex(16)),
-                always("Steps", W::Fixed(6)).number(),
-                on("Runs", W::Fixed(5)).number(),
-                on("Tags", W::Fixed(16)),
+                always("Title", W::Flex(16)).about("The template's title. No two templates have the same one."),
+                always("Steps", W::Fixed(6)).number().about("How many steps it has."),
+                on("Runs", W::Fixed(5)).number().about("How many times it was started."),
+                on("Tags", W::Fixed(16)).about("The tags on the template."),
+                off("Total time", W::Fixed(10)).number().about("The times between its steps, added up."),
+                off("Last run", W::Fixed(16)).number().about("When it was last started."),
             ]
         }
     }
@@ -183,16 +274,14 @@ impl View for Lists {
             let mut t: Vec<&Checklist> =
                 templates.iter().filter(|t| archived || t.meta.archived_at.is_none()).collect();
             t.sort_by_key(|t| t.title.as_str().to_lowercase());
-            Ok(t.iter()
-                .map(|t| template_item(t, &n, runs.iter().filter(|r| r.checklist_id.id == t.meta.id).count()))
-                .collect())
+            Ok(t.iter().map(|t| template_item(t, &n, &runs, cx.clock)).collect())
         }
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         if self.0 {
             vec![
                 (Action::CheckNext, "check next"),
-                (Action::UncheckLast, "uncheck last"),
+                (Action::UncheckLast, "uncheck"),
                 (Action::Abandon, "abandon"),
                 (Action::Resume, "resume"),
             ]
@@ -200,8 +289,22 @@ impl View for Lists {
             vec![(Action::StartRun, "start run")]
         }
     }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        // A run offers what its state allows.
+        let state = it.filter(|_| self.0).map(|i| i.status.as_str());
+        let fits = |a: Action| match state {
+            Some("In progress") => a != Action::Resume,
+            Some("Abandoned") => a == Action::Resume,
+            Some(_) => false,
+            None => true,
+        };
+        self.actions().into_iter().filter(|(a, _)| fits(*a)).collect()
+    }
+    fn editable(&self) -> bool {
+        !self.0
+    }
     fn empty(&self) -> &'static str {
-        if self.0 { "no runs: start one from a template" } else { "no checklists yet" }
+        if self.0 { "no runs: start one from a template" } else { "no templates yet" }
     }
     fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
         if self.0 { Ok(None) } else { form(cx, None).map(Some) }
@@ -265,32 +368,42 @@ impl View for Lists {
 }
 
 const TITLE: usize = 0;
-const STEPS: usize = 1;
-const TAGS: usize = 2;
+const TAGS: usize = 1;
+/// The field with a template's steps, one per line as [`step_row`]s.
+pub const STEPS: usize = 2;
 
 fn form(cx: &Ctx<'_>, t: Option<Checklist>) -> StoreResult<Form> {
+    let taken = Taken::load(cx, "SELECT id, title, trashed_at IS NOT NULL FROM checklists")?;
     let g = |f: fn(&Checklist) -> Option<String>| t.as_ref().and_then(f);
     let f = Form::new(
-        t.as_ref().map_or("New checklist".into(), |t| format!("Edit checklist — {}", t.title.as_str())),
+        t.as_ref().map_or("New template".into(), |t| format!("Edit template — {}", t.title.as_str())),
         "checklist",
         t.is_none(),
     )
     .field(Field::new("Title", Kind::Text).req().saved(g(|t| Some(t.title.as_str().into()))))
+    .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|t| keys(&t.tags))))
     .field(
-        Field::new("Steps", Kind::Long)
-            .req()
-            .saved(g(|t| Some(t.steps.iter().map(step_line).collect::<Vec<_>>().join("\n")))),
-    )
-    .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|t| keys(&t.tags))));
-    Ok(f.rules(&[("CL1", STEPS)]).plan(cx.clock, move |v| plan(v, t.as_ref())))
+        Field::new("Steps", Kind::Long).saved(g(|t| Some(t.steps.iter().map(step_row).collect::<Vec<_>>().join("\n")))),
+    );
+    Ok(f.rules(&[("CL1", STEPS)]).plan(cx.clock, move |v| plan(v, t.as_ref(), &taken)))
 }
 
-fn plan(v: &mut Vals<'_>, t: Option<&Checklist>) -> Option<Out> {
+fn plan(v: &mut Vals<'_>, t: Option<&Checklist>, taken: &Taken) -> Option<Out> {
     let c = v.clock;
     let title = v.text(TITLE);
+    if let Some(m) = title.as_ref().and_then(|x| taken.problem(x.as_str(), t.map(|t| t.meta.id), "a template")) {
+        v.problem(Some(TITLE), m);
+    }
     let mut steps = vec![];
-    for l in v.raw(STEPS).unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()) {
-        match parse_step(l) {
+    // As typed: a step without a title starts with an empty column.
+    let text = v.markdown(STEPS);
+    let text = text.as_ref().map(|t| t.as_str()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        v.problem(Some(STEPS), "add at least one step");
+    }
+    for (i, l) in lines.iter().enumerate() {
+        match check_step(l, i + 1 == lines.len()) {
             Ok(s) => steps.push(s),
             Err(e) => v.problem(Some(STEPS), e),
         }

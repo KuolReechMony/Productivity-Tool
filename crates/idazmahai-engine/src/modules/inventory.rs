@@ -22,6 +22,10 @@ enum Which {
     Lent,
 }
 
+/// How a loan's direction is called.
+const LENT: &str = "I lent it";
+const BORROWED: &str = "I borrowed it";
+
 /// One Items sub-view.
 pub struct Items(Which);
 
@@ -41,27 +45,51 @@ fn asset_names(cx: &Ctx<'_>, n: &mut Names) -> StoreResult<()> {
     Ok(())
 }
 
-fn asset_item(a: &Asset, n: &Names, docs: usize) -> Item {
+/// The open loan of each asset that is lent out now.
+fn lent_out(loans: &[LentItemData]) -> impl Iterator<Item = (Id, &LentItemData)> {
+    loans
+        .iter()
+        .filter(|x| x.direction == LendDirection::LentOut && x.returned_at.is_none())
+        .filter_map(|x| Some((x.asset_id.as_ref()?.id, x)))
+}
+
+fn asset_item(a: &Asset, n: &Names, docs: &[Document], loan: Option<&LentItemData>, c: &dyn Clock) -> Item {
+    let docs: Vec<&Document> = docs.iter().filter(|d| d.asset_id.as_ref().is_some_and(|r| r.id == a.meta.id)).collect();
+    let (status, tone) = if loan.is_some() { ("Lent out", Tone::Warn) } else { ("Not lent out", Tone::Ok) };
+    let doc = |d: &&Document| Linked {
+        id: d.meta.id,
+        title: d.title.as_str().into(),
+        detail: d.expires.map(|e| format!("expires {e}")).unwrap_or_default(),
+    };
     let mut d = vec![
         Detail::Heading(a.title.as_str().into()),
         Detail::Gap,
         Detail::Text(a.description.as_str().into()),
         Detail::Gap,
     ];
-    d.push(n.attached("Locations", a.location.as_slice()));
-    d.push(kv("Documents", docs.to_string()));
+    d.push(match loan.and_then(|x| x.due_date) {
+        Some(due) => Detail::Kv("Lent out".into(), format!("Yes, due back {}", dt(due)), tone),
+        None => Detail::Kv("Lent out".into(), if loan.is_some() { "Yes" } else { "No" }.into(), tone),
+    });
+    d.push(kv("Created", ts(c, a.meta.created_at)));
+    d.push(Detail::Attached("Documents", docs.iter().map(doc).collect()));
+    d.push(n.attached("Location", a.location.as_slice()));
     d.extend(ref_details(n, &a.tags, &a.resources));
     Item {
         id: a.meta.id,
         record: "Asset",
-        glyph: ("■", Tone::Fg),
+        glyph: ("■", tone),
         cells: vec![
             Cell::text(a.title.as_str()),
             Cell::text(n.opt(&a.location)).dim(),
-            Cell::keyed(docs.to_string(), Key::Num(docs as f64)).dim(),
+            Cell::keyed(docs.len().to_string(), Key::Num(docs.len() as f64)).dim(),
             Cell::text(n.list(&a.tags)).dim(),
+            // The first line is enough for a table.
+            Cell::text(a.description.as_str().lines().next().unwrap_or_default()).dim(),
+            Cell::text(if loan.is_some() { "Lent out" } else { "" }).tone(tone),
+            when(c, Some(a.meta.created_at)),
         ],
-        status: "Asset".into(),
+        status: status.into(),
         title: a.title.as_str().into(),
         details: d,
         archived: a.meta.archived_at.is_some(),
@@ -86,13 +114,24 @@ fn doc_item(x: &Document, n: &Names, c: &dyn Clock) -> Item {
     } else {
         "Valid"
     };
-    let exp = x.expires.map(|e| format!("{e} ({})", rel_days(today, e))).unwrap_or_else(|| "never".into());
+    let left = x.expires.map(|e| (e - today).get_days());
+    let days = |n: i32| if n == 1 { "1 day".into() } else { format!("{n} days") };
+    let expires = match (x.expires, left) {
+        (Some(e), Some(_)) if expired => format!("Expired ({e})"),
+        (Some(_), Some(n)) if soon => format!("Expires in {}", days(n)),
+        (Some(e), _) => e.to_string(),
+        (None, _) => "—".into(),
+    };
     let mut d = vec![Detail::Heading(x.title.as_str().into()), Detail::Gap];
     d.push(Detail::Kv("Status".into(), status.into(), tone));
     d.push(kv("Received", x.received.to_string()));
-    d.push(Detail::Kv("Expires".into(), exp, tone));
+    d.push(Detail::Kv("Expires".into(), x.expires.map_or("Never".into(), |e| e.to_string()), tone));
+    d.extend(left.map(|n| match n {
+        n if n < 0 => Detail::Kv("Expired".into(), format!("{} ago", days(-n)), tone),
+        n => Detail::Kv("Days left".into(), days(n), tone),
+    }));
     if x.asset_id.is_some() {
-        d.push(kv("Belongs to", n.opt(&x.asset_id)));
+        d.push(kv("Asset", n.opt(&x.asset_id)));
     }
     d.extend(ref_details(n, &x.tags, &x.resources));
     Item {
@@ -101,13 +140,15 @@ fn doc_item(x: &Document, n: &Names, c: &dyn Clock) -> Item {
         glyph: (if expired { "!" } else { "▤" }, tone),
         cells: vec![
             Cell::text(x.title.as_str()),
-            Cell::keyed(
-                x.expires.map(|e| e.to_string()).unwrap_or_else(|| "—".into()),
-                x.expires.map_or(Key::None, date_key),
-            )
-            .tone(tone),
+            Cell::keyed(expires, x.expires.map_or(Key::None, date_key)).tone(tone),
             Cell::text(n.opt(&x.asset_id)).dim(),
             Cell::keyed(x.received.to_string(), date_key(x.received)).dim(),
+            Cell::keyed(
+                left.map(|n| n.max(0).to_string()).unwrap_or_default(),
+                left.map_or(Key::None, |n| Key::Num(n.into())),
+            )
+            .tone(tone),
+            Cell::text(n.list(&x.tags)).dim(),
         ],
         status: status.into(),
         title: x.title.as_str().into(),
@@ -120,10 +161,13 @@ fn lent_item(x: &LentItemData, n: &Names, c: &dyn Clock) -> Item {
     let overdue = x.overdue(c);
     let back = x.returned_at.is_some();
     let arrow = if x.direction == LendDirection::LentOut { "→" } else { "←" };
+    let soon = x.due_date.is_some_and(|d| (d.date() - c.today()).get_days() <= 2);
     let tone = if back {
         Tone::Dim
     } else if overdue {
         Tone::Error
+    } else if soon {
+        Tone::Warn
     } else {
         Tone::Fg
     };
@@ -142,19 +186,17 @@ fn lent_item(x: &LentItemData, n: &Names, c: &dyn Clock) -> Item {
         Detail::Gap,
     ];
     d.push(Detail::Kv("Status".into(), status.into(), tone));
-    let dir =
-        if x.direction == LendDirection::LentOut { format!("lent to {who}") } else { format!("borrowed from {who}") };
-    d.push(kv("Direction", dir));
+    let direction = if x.direction == LendDirection::LentOut { LENT } else { BORROWED };
+    d.push(kv("Direction", direction));
     d.push(kv("Since", dt(x.checked_out_at)));
     if let Some(due) = x.due_date {
-        d.push(Detail::Kv("Due back".into(), dt(due), if overdue { Tone::Error } else { Tone::Fg }));
+        d.push(Detail::Kv("Due back".into(), dt(due), tone));
     }
     if let Some(r) = x.returned_at {
         d.push(kv("Returned", dt(r)));
     }
-    if x.asset_id.is_some() {
-        d.push(kv("Asset", n.opt(&x.asset_id)));
-    }
+    d.push(n.attached("Contact", std::slice::from_ref(&x.contact)));
+    d.push(n.attached("Asset", x.asset_id.as_slice()));
     d.extend(ref_details(n, &x.tags, &x.resources));
     Item {
         id: x.meta.id,
@@ -162,9 +204,13 @@ fn lent_item(x: &LentItemData, n: &Names, c: &dyn Clock) -> Item {
         glyph: (arrow, tone),
         cells: vec![
             Cell::text(x.title.as_str()),
+            Cell::text(direction).dim(),
             Cell::text(who),
-            Cell::keyed(x.due_date.map(dt_short).unwrap_or_default(), x.due_date.map_or(Key::None, dt_key)).tone(tone),
-            Cell::keyed(dt_short(x.checked_out_at), dt_key(x.checked_out_at)).dim(),
+            Cell::keyed(x.due_date.map(dt).unwrap_or_default(), x.due_date.map_or(Key::None, dt_key)).tone(tone),
+            Cell::keyed(dt(x.checked_out_at), dt_key(x.checked_out_at)).dim(),
+            Cell::keyed(x.returned_at.map(dt).unwrap_or_default(), x.returned_at.map_or(Key::None, dt_key)).dim(),
+            Cell::text(n.opt(&x.asset_id)).dim(),
+            Cell::text(n.list(&x.tags)).dim(),
         ],
         status: status.into(),
         title: x.title.as_str().into(),
@@ -184,22 +230,35 @@ impl View for Items {
     fn columns(&self) -> Vec<Col> {
         match self.0 {
             Which::Assets => vec![
-                always("Title", W::Flex(16)),
-                on("Location", W::Fixed(16)),
-                on("Documents", W::Fixed(5)).number(),
-                on("Tags", W::Fixed(16)),
+                always("Title", W::Flex(16)).about("The asset's title. No two assets have the same one."),
+                on("Location", W::Fixed(16)).about("Where it is kept."),
+                on("Documents", W::Fixed(9)).number().about("How many documents belong to it, such as a warranty."),
+                on("Tags", W::Fixed(16)).about("The tags on the asset."),
+                off("Description", W::Fixed(24)).about("The first line of its description."),
+                off("Lent out", W::Fixed(9)).about("Whether someone has it now."),
+                off("Created", W::Fixed(16)).number().about("When the asset was added."),
             ],
             Which::Documents => vec![
-                always("Title", W::Flex(16)),
-                always("Expires", W::Fixed(10)),
-                on("Asset", W::Fixed(16)),
-                on("Received", W::Fixed(10)),
+                always("Title", W::Flex(16)).about("The document's title."),
+                always("Expires", W::Fixed(20)).about(
+                    "The day it stops being valid: amber in the last 30 days, red after. What expires first comes first.",
+                ),
+                on("Asset", W::Fixed(16)).about("The asset it belongs to, if any."),
+                on("Received", W::Fixed(11)).number().about("The day you got it."),
+                off("Days left", W::Fixed(9)).number().about("How many days it is still valid."),
+                off("Tags", W::Fixed(16)).about("The tags on the document."),
             ],
             Which::Lent => vec![
-                always("Item", W::Flex(14)),
-                always("Who", W::Fixed(14)),
-                on("Due back", W::Fixed(16)),
-                on("Since", W::Fixed(16)),
+                always("Item", W::Flex(14)).about("What was lent or borrowed."),
+                on("Direction", W::Fixed(13)).about("Whether you lent it or borrowed it."),
+                always("Who", W::Fixed(14)).about("The person who has it, or whose it is."),
+                on("Due back", W::Fixed(16))
+                    .number()
+                    .about("When it should come back: amber when that is near, red when it is late."),
+                on("Since", W::Fixed(16)).number().about("When it changed hands."),
+                off("Returned on", W::Fixed(16)).number().about("When it came back."),
+                off("Asset", W::Fixed(16)).about("The asset you lent, if it is one of yours."),
+                off("Tags", W::Fixed(16)).about("The tags on it."),
             ],
         }
     }
@@ -212,15 +271,9 @@ impl View for Items {
                 let docs: Vec<Document> = all(cx, false)?;
                 let mut v: Vec<Asset> = all(cx, archived)?;
                 v.sort_by_key(|a| a.title.as_str().to_lowercase());
-                Ok(v.iter()
-                    .map(|a| {
-                        asset_item(
-                            a,
-                            &n,
-                            docs.iter().filter(|d| d.asset_id.as_ref().is_some_and(|r| r.id == a.meta.id)).count(),
-                        )
-                    })
-                    .collect())
+                let loans: Vec<LentItemData> = all(cx, true)?;
+                let loan = |id| lent_out(&loans).find(|(a, _)| *a == id).map(|x| x.1);
+                Ok(v.iter().map(|a| asset_item(a, &n, &docs, loan(a.meta.id), c)).collect())
             }
             Which::Documents => {
                 let mut v: Vec<Document> = all(cx, archived)?;
@@ -242,6 +295,11 @@ impl View for Items {
             Which::Lent => vec![(Action::MarkReturned, "returned"), (Action::UndoReturn, "undo return")],
             _ => vec![],
         }
+    }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        let back = it.map(|i| i.status == "Returned");
+        let fits = |a: Action| back.is_none_or(|back| back == (a == Action::UndoReturn));
+        self.actions().into_iter().filter(|(a, _)| fits(*a)).collect()
     }
     fn empty(&self) -> &'static str {
         match self.0 {
@@ -329,6 +387,7 @@ fn returned_limits(cx: &Ctx<'_>, id: Id) -> Limits {
 }
 
 fn asset_form(cx: &Ctx<'_>, a: Option<Asset>) -> StoreResult<Form> {
+    let taken = Taken::load(cx, "SELECT id, title, trashed_at IS NOT NULL FROM assets")?;
     let g = |f: fn(&Asset) -> Option<String>| a.as_ref().and_then(f);
     let f = Form::new(
         a.as_ref().map_or("New asset".into(), |a| format!("Edit asset — {}", a.title.as_str())),
@@ -353,6 +412,11 @@ fn asset_form(cx: &Ctx<'_>, a: Option<Asset>) -> StoreResult<Form> {
     Ok(f.plan(cx.clock, move |v| {
         let c = v.clock;
         let (title, desc) = (v.text(0), v.text(1));
+        if let Some(m) =
+            title.as_ref().and_then(|t| taken.problem(t.as_str(), a.as_ref().map(|a| a.meta.id), "an asset"))
+        {
+            v.problem(Some(0), m);
+        }
         let loc = v.raw(2).and_then(|_| v.id(2)).map(Ref::new);
         let (tags, res) = (refs(v.ids(3)), refs(v.ids(4)));
         v.stop()?;
@@ -481,9 +545,10 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
 
 fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
     let d = x.as_ref().map(|x| x.data().clone());
+    let away: Vec<Id> = lent_out(&all::<LentItemData>(cx, true)?).map(|x| x.0).collect();
     let g = |f: fn(&LentItemData) -> Option<String>| d.as_ref().and_then(f);
     let mut f = Form::new(
-        d.as_ref().map_or("New lent / borrowed item".into(), |d| format!("Edit — {}", d.title.as_str())),
+        d.as_ref().map_or("New lent or borrowed item".into(), |d| format!("Edit — {}", d.title.as_str())),
         "lent",
         d.is_none(),
     )
@@ -492,7 +557,7 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
     .field(
         Field::new("Direction", Kind::Choice)
             .req()
-            .opts(vec![Opt::new("LentOut", "I lent it out"), Opt::new("Borrowed", "I borrowed it")])
+            .opts(vec![Opt::new("LentOut", LENT), Opt::new("Borrowed", BORROWED)])
             .saved(g(|d| Some(d.direction.as_str().into()))),
     )
     .field(
@@ -535,6 +600,12 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
         let since = v.datetime(4, END_OF_DAY);
         let due = v.datetime(5, END_OF_DAY);
         let asset = v.raw(6).and_then(|_| v.id(6)).map(Ref::new);
+        if x.is_none()
+            && dir == Some(LendDirection::LentOut)
+            && asset.as_ref().is_some_and(|a: &Ref<Asset>| away.contains(&a.id))
+        {
+            v.problem(Some(6), "someone has this asset already");
+        }
         let (tags, res) = (refs(v.ids(7)), refs(v.ids(8)));
         v.stop()?;
         let (title, desc, dir, who, since) = (title?, desc?, dir?, who?, since?);

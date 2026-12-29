@@ -244,7 +244,7 @@ fn school() {
 fn food_items_films_and_links() {
     let mut t = fresh();
     t.go(Module::Nutrition, "Recipes");
-    t.create(&[(0, "Pancakes"), (1, "Breakfast"), (5, "2 eggs"), (6, "Fry")]);
+    t.create(&[(0, "Pancakes"), (1, "Breakfast"), (7, "2 eggs"), (8, "Fry")]);
     t.act(Action::LogCooked);
     is(question(&mut t), "any", TODAY);
     t.go(Module::Inventory, "Documents");

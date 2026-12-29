@@ -128,8 +128,8 @@ fn food_recipe_scales_and_logs_cooking() {
     t.create(&[
         (0, "Pancakes"),
         (1, "Sunday breakfast"),
-        (5, "200 g flour\n2 eggs\n300 ml milk\nsalt (optional)"),
-        (6, "Mix\nRest 10 minutes\nFry"),
+        (7, "200 g flour\n2 eggs\n300 ml milk\nsalt (optional)"),
+        (8, "Mix\nRest 10 minutes\nFry"),
     ]);
     let details = |t: &common::T| format!("{:?}", t.ws.rows[0].details);
     assert!(details(&t).contains("200 g flour"));
@@ -143,19 +143,105 @@ fn food_recipe_scales_and_logs_cooking() {
     t.accept();
     t.ok();
     assert_eq!(t.ws.db().history::<Recipe>(t.ws.rows[0].id, 5).unwrap()[0].0, "log_cooked");
+    t.act(Action::LogCooked);
+    t.answer("2026-12-01 19:00");
+    assert_eq!((t.cell(0, 4), t.cell(0, 8)), ("2026-12-14", "2"), "the last day it was cooked, not the last entry");
+}
+
+#[test]
+fn food_ingredients_in_columns() {
+    let mut t = fresh();
+    t.go(Module::Nutrition, "Recipes");
+    t.new_form(&[(0, "Miso eggplant"), (1, "Roasted")]);
+    let problems = |t: &common::T, i| t.ws.form.as_ref().unwrap().field_problems(i).collect::<Vec<_>>().join("; ");
+    assert_eq!(
+        (problems(&t, 7), problems(&t, 8)),
+        ("add at least one ingredient".into(), "add at least one step".into())
+    );
+    t.set(8, "Roast");
+    t.set(7, "\ttbsp\tWhite miso\t\n2\tlarge\tEggplants\t");
+    assert_eq!(problems(&t, 7), "a unit needs a quantity");
+    t.set(7, "3\ttbsp\tMiso\t\n2\t\tmiso\t");
+    assert_eq!(problems(&t, 7), "miso is listed twice");
+    t.set(7, "1,5\ttbsp\tMiso\t\n2\tlarge\tEggplants\t\n\t\tSesame\toptional");
+    t.save();
+    // A unit nobody listed survives an edit, and scaling shows no more than two decimals.
+    t.act(Action::Edit);
+    assert_eq!(t.value(7), "1.5\ttbsp\tMiso\t\n2\tlarge\tEggplants\t\n\t\tSesame\toptional");
+    t.ws.discard();
+    t.done(Action::MoreServings);
+    let details = format!("{:?}", t.ws.rows[0].details);
+    assert!(details.contains("2.25 tbsp Miso") && details.contains("3 large Eggplants"), "{details}");
+}
+
+#[test]
+fn a_taken_title_is_refused_while_typing() {
+    let mut t = fresh();
+    for (module, view, what) in [
+        (Module::Nutrition, "Recipes", "a recipe"),
+        (Module::Wikis, "Pages", "a page"),
+        (Module::Checklists, "Templates", "a template"),
+        (Module::Inventory, "Assets", "an asset"),
+    ] {
+        t.go(module, view);
+        match module {
+            Module::Nutrition => t.create(&[(0, "Same"), (1, "x"), (7, "2 eggs"), (8, "Fry")]),
+            Module::Checklists => t.create(&[(0, "Same"), (2, "Go")]),
+            _ => t.create(&[(0, "Same"), (1, "x")]),
+        }
+        let first = |t: &common::T| t.ws.form.as_ref().unwrap().field_problems(0).next().map(String::from);
+        t.new_form(&[(0, "same")]);
+        assert_eq!(first(&t), Some(format!("you already have {what} with this title")));
+        t.ws.discard();
+        t.act(Action::Edit);
+        t.set(0, "SAME");
+        assert_eq!(first(&t), None, "its own title is free");
+        t.ws.discard();
+        t.act(Action::Trash);
+        t.new_form(&[(0, "Same")]);
+        assert_eq!(first(&t), Some(format!("{what} in the trash has this title: rename or restore that one")));
+        t.ws.discard();
+    }
 }
 
 #[test]
 fn lists_template_run_to_completion() {
     let mut t = fresh();
     t.go(Module::Checklists, "Templates");
-    t.create(&[(0, "Leaving home"), (1, "Pack bag | 10m\nLock door")]);
+    t.create(&[(0, "Leaving home"), (2, "Pack bag | 10m\nLock door")]);
     t.done(Action::StartRun);
     assert_eq!(t.ws.view().name(), "Runs");
+    assert_eq!(t.cell(0, 4), "", "the first step has no time to be due at");
     t.done(Action::CheckNext);
-    assert!(t.cell(0, 1).contains("1/2"));
+    assert_eq!((t.cell(0, 1), t.cell(0, 2), t.cell(0, 4)), ("In progress", "1 / 2", "2026-12-14 10:10"));
+    t.clock.advance(Span::new().minutes(48));
     t.done(Action::CheckNext);
     assert_eq!(t.ws.rows[0].status, "Completed");
+    assert!(t.ws.actions().is_empty(), "nothing left to do with it");
+    t.go(Module::Checklists, "Templates");
+    let details = format!("{:?}", t.ws.rows[0].details);
+    assert!(details.contains("\"Average run\", \"48m\"") && details.contains("\"Total time\", \"10m\""), "{details}");
+}
+
+#[test]
+fn lists_steps_in_columns() {
+    let mut t = fresh();
+    t.go(Module::Checklists, "Templates");
+    t.new_form(&[(0, "Server"), (2, "Check | disks\t1d\nReboot\t10m")]);
+    let first = |t: &common::T| t.ws.form.as_ref().unwrap().field_problems(2).next().map(String::from);
+    assert_eq!(first(&t).as_deref(), Some("the last step can't have a time until the next one"));
+    t.set(2, "\t10m\nReboot\t");
+    assert_eq!(first(&t).as_deref(), Some("say what the step is"));
+    t.set(2, "Check | disks\t1d\nReboot\t");
+    t.save();
+    t.act(Action::Edit);
+    assert_eq!(t.value(2), "Check | disks\t1d\nReboot\t");
+    t.ws.discard();
+    t.done(Action::StartRun);
+    t.done(Action::CheckNext);
+    assert_eq!(t.cell(0, 4), "2026-12-15 10:00", "a day later");
+    t.done(Action::Abandon);
+    assert_eq!(t.ws.actions(), [(Action::Resume, "resume")]);
 }
 
 #[test]
@@ -163,7 +249,7 @@ fn items_lend_return_and_expiry() {
     let mut t = fresh();
     t.go(Module::Inventory, "Lent");
     t.create(&[(0, "Drill"), (1, "Cordless drill"), (3, "Alex"), (5, "+3d")]);
-    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 1)), ("Out", "Alex"));
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 2)), ("Out", "Alex"));
     t.clock.advance(Span::new().days(4));
     t.act(Action::MarkReturned);
     t.answer("today 9");
@@ -173,9 +259,28 @@ fn items_lend_return_and_expiry() {
     assert_eq!(t.ws.rows[0].status, "Overdue");
     t.go(Module::Inventory, "Documents");
     t.create(&[(0, "Passport"), (1, "2020-01-10"), (2, "2026-12-30")]);
-    assert_eq!(t.ws.rows[0].status, "Expiring soon");
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 1)), ("Expiring soon", "Expires in 12 days"));
     t.new_form(&[(0, "Future"), (1, "2027-01-01")]);
     assert!(t.ws.form.as_ref().unwrap().field_problems(1).next().is_some(), "received in the future");
+}
+
+#[test]
+fn items_an_asset_is_lent_once() {
+    let mut t = fresh();
+    t.go(Module::Inventory, "Assets");
+    t.create(&[(0, "Drill"), (1, "Cordless")]);
+    assert_eq!(t.ws.rows[0].status, "Not lent out");
+    t.go(Module::Inventory, "Lent");
+    let loan = [(0, "Drill"), (1, "With charger"), (3, "Alex"), (6, "Drill")];
+    t.create(&loan);
+    t.new_form(&loan);
+    assert_eq!(t.ws.form.as_ref().unwrap().field_problems(6).next(), Some("someone has this asset already"));
+    t.set(2, "I borrowed it");
+    assert!(t.ws.form.as_ref().unwrap().can_save());
+    t.ws.discard();
+    assert_eq!(t.ws.actions(), [(Action::MarkReturned, "returned")]);
+    t.go(Module::Inventory, "Assets");
+    assert_eq!(t.ws.rows[0].status, "Lent out");
 }
 
 #[test]

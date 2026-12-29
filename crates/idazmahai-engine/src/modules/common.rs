@@ -179,3 +179,27 @@ pub fn rel_days(today: Date, d: Date) -> String {
 pub fn when(c: &dyn Clock, t: Option<Timestamp>) -> Cell {
     Cell::keyed(t.map(|t| ts(c, t)).unwrap_or_default(), t.map_or(Key::None, |t| Key::Num(t.as_second() as f64))).dim()
 }
+
+/// The titles the other records of a kind have, for telling at once that one is taken. Archived
+/// and trashed records keep theirs.
+pub struct Taken(Vec<(Id, String, bool)>);
+
+impl Taken {
+    /// Reads them with `sql`, which selects `id, title, trashed_at IS NOT NULL`.
+    pub fn load(cx: &Ctx<'_>, sql: &'static str) -> StoreResult<Self> {
+        let rows: Vec<(uuid::Uuid, String, bool)> =
+            cx.db.read(async |c| Ok(sqlx::query_as(sql).fetch_all(c).await?))?;
+        Ok(Self(rows.into_iter().map(|(id, t, trashed)| (Id(id), t, trashed)).collect()))
+    }
+    /// What is wrong with `title` for the record `me` (`None`: a new one), which is `what` (`a page`).
+    pub fn problem(&self, title: &str, me: Option<Id>, what: &str) -> Option<String> {
+        // The same comparison as the store's: only ASCII letters match in either case.
+        let (_, _, trashed) =
+            self.0.iter().find(|(id, t, _)| Some(*id) != me && t.eq_ignore_ascii_case(title.trim()))?;
+        Some(if *trashed {
+            format!("{what} in the trash has this title: rename or restore that one")
+        } else {
+            format!("you already have {what} with this title")
+        })
+    }
+}
