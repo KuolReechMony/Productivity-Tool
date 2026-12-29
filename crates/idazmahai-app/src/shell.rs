@@ -157,6 +157,9 @@ impl Shell {
         }
         if self.ws.access() == Access::Open && !self.gate.showing_key() {
             self.ws.poll_sync();
+            for a in self.ws.alerts.drain(..) {
+                crate::alerts::show(a);
+            }
             if self.auto_lock.is_some_and(|d| self.last_input.elapsed() >= d) {
                 self.lock(true, window, cx);
             }

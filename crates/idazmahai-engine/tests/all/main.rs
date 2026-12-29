@@ -10,3 +10,4 @@ mod forms;
 mod lists;
 mod modules;
 mod recurring;
+mod remote;

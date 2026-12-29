@@ -84,6 +84,18 @@ impl Source {
         }
     }
 
+    /// Its short name in addresses.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Source::Soccer => "soccer",
+            Source::F1 => "f1",
+            Source::Weather => "weather",
+            Source::Films => "films",
+            Source::Trailers => "trailers",
+            Source::F1Points => "points",
+        }
+    }
+
     /// What it feeds, for the Integrations list.
     pub fn purpose(self) -> &'static str {
         match self {
@@ -174,6 +186,9 @@ pub fn integration(db: &Db, source: Source) -> Result<Option<Integration>, Strin
     Ok(all.into_iter().find(|i| Source::of(i) == Some(source)))
 }
 
+/// The job name of a check of a key.
+pub const TEST: &str = "test";
+
 /// GETs `path` (with `query` pairs) from the integration of `source` for `job`. `endpoint`
 /// is the path template that goes into the call log (`/v1/teams/{id}/matches`).
 pub fn get_json(
@@ -204,6 +219,10 @@ pub fn get_json(
     let mut url = format!("{}{}", integ.base_url.as_str().trim_end_matches('/'), path);
     let mut pairs: Vec<(String, String)> = query.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     let mut headers = vec![("accept".to_string(), "application/json".to_string())];
+    // A test is of the key that is kept here, not of the server's.
+    if job != TEST {
+        headers.push((super::http::SOURCE.to_string(), source.slug().to_string()));
+    }
     if let Some(c) = &cred {
         let secret = idazmahai_vault::reveal(&net.key, c).map_err(|e| crate::form::plain(&e))?;
         let s = secret.expose_secret().to_string();

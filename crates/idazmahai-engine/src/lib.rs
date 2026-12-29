@@ -14,6 +14,7 @@
 //! - [`account`] and [`secret`]: setup, unlock, recovery, and handing out recovery secrets.
 //! - [`feeds`]: soccer, F1, films and weather, and the background sync.
 //! - [`data`]: a synchronous facade over the async store.
+//! - [`remote`]: the server that the phone and the other computers share.
 //! - [`hours`]: opening hours as a plain week.
 //! - [`input`]: parsing typed dates, durations and periods.
 //! - [`columns`] and [`options`]: what the user chose in each module's settings.
@@ -43,6 +44,7 @@ pub mod options;
 pub mod paths;
 pub mod picker;
 pub mod records;
+pub mod remote;
 pub mod screen;
 pub mod secret;
 pub mod stats;

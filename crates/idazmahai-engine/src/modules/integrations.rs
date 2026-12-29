@@ -2,6 +2,9 @@
 //! replaced (stored encrypted), tested and revoked, and the provider turned on or off and
 //! synced. Rows only say whether there is a key; its last four characters come from
 //! [`key_ending`], when the user asks. Nothing shows more of it than that.
+//!
+//! The last row is the user's own server ([`SERVER`]), which is connected to with its address and
+//! password ([`Check::connect`]) instead of a key.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,10 +24,16 @@ use crate::action::Action;
 use crate::data::Db;
 use crate::feeds::call::{Net, Source, get_json};
 use crate::form::{Kind, plain};
+use crate::remote::client;
 use crate::screen::*;
 
 /// The Integrations sub-view.
 pub struct Integrations;
+
+/// The row of the user's own server.
+pub const SERVER: Id = Id(uuid::Uuid::from_u128(1));
+/// Its name.
+const SERVER_NAME: &str = "Idazmahai server";
 
 /// A provider's sync job: when it runs, and how it went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +143,41 @@ fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
     })
 }
 
+fn server_row(cx: &Ctx<'_>) -> Item {
+    let at = client::connected(cx.db);
+    let trouble = at.as_ref().and_then(|_| client::trouble(cx.db));
+    let (glyph, status) = match (&at, &trouble) {
+        (None, _) => (("○", Tone::Dim), "Off"),
+        (_, Some(_)) => (("!", Tone::Error), "Failing"),
+        _ => (("●", Tone::Ok), "Working"),
+    };
+    let purpose = "The phone app and alerts";
+    let key = if at.is_some() { "Saved" } else { "Missing" };
+    let mut d = vec![Detail::Kv("Status".into(), status.into(), glyph.1), kv("Used for", purpose)];
+    d.extend(trouble.map(|t| Detail::Kv("Problem".into(), t, Tone::Error)));
+    d.push(kv("Address", at.clone().unwrap_or_default()));
+    if at.is_none() {
+        d.push(kv("How to get one", "Run idazmahai-server on a computer that is always on (see the README)"));
+    }
+    Item {
+        id: SERVER,
+        record: "",
+        glyph,
+        cells: vec![
+            Cell::text(SERVER_NAME),
+            Cell::text(purpose).dim(),
+            Cell::text(status).tone(glyph.1),
+            Cell::text(key).tone(Tone::Dim),
+            Cell::text("").dim(),
+            Cell::text("").dim(),
+        ],
+        status: status.into(),
+        title: SERVER_NAME.into(),
+        details: d,
+        archived: false,
+    }
+}
+
 fn integration(cx: &Ctx<'_>, id: Id) -> Option<Integration> {
     get::<Integration>(cx, id).ok().flatten()
 }
@@ -156,7 +200,11 @@ impl View for Integrations {
         let jobs = crate::feeds::jobs::jobs(cx.db);
         let mut v: Vec<Integration> = all(cx, false)?;
         v.sort_by_key(|i| i.name.as_str().to_lowercase());
-        v.iter().map(|i| row(cx, i, &jobs)).collect()
+        let mut rows = v.iter().map(|i| row(cx, i, &jobs)).collect::<StoreResult<Vec<_>>>()?;
+        if !rows.is_empty() {
+            rows.push(server_row(cx));
+        }
+        Ok(rows)
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         vec![
@@ -180,6 +228,16 @@ impl View for Integrations {
             return Act::Sync(src);
         }
         let Some(it) = it else { return Act::Unhandled };
+        if it.id == SERVER {
+            return match (action, cx.net) {
+                (Action::TestKey, _) => tested(Check::new(cx, SERVER).and_then(|c| c.run_on(cx))),
+                (Action::RevokeKey, Some(net)) => tested(
+                    client::disconnect(cx.db, &net.key, net.http.clone())
+                        .map(|()| format!("{SERVER_NAME} disconnected")),
+                ),
+                _ => Act::Unhandled,
+            };
+        }
         let Some(i) = integration(cx, it.id) else { return Act::Unhandled };
         let id = i.meta.id;
         match action {
@@ -264,21 +322,45 @@ fn tested(r: Result<String, String>) -> Act {
 /// One cheap call to check a provider's key and connection. It waits for the provider, so an
 /// interface runs it on another thread: [`Check::run`] opens a database connection of its own.
 pub struct Check {
-    source: Source,
-    name: String,
+    what: What,
     net: Net,
     path: PathBuf,
     clock: Arc<dyn Clock>,
 }
 
+enum What {
+    /// Call a provider, which has this name.
+    Provider(Source, String),
+    /// Ask the server for news.
+    Server,
+    /// Log in to the server at this address with its password.
+    Connect(String, SecretString),
+}
+
 impl Check {
     /// A check of integration `id`.
     pub fn new(cx: &Ctx<'_>, id: Id) -> Result<Self, String> {
+        if id == SERVER {
+            return Self::of(cx, What::Server);
+        }
         let i = integration(cx, id).ok_or("this provider is gone")?;
+        let source = Source::of(&i).ok_or("nothing to test")?;
+        Self::of(cx, What::Provider(source, i.name.as_str().into()))
+    }
+
+    /// Logs in to the user's server at `address`, and keeps the connection if it works.
+    pub fn connect(cx: &Ctx<'_>, address: &str, password: SecretString) -> Result<Self, String> {
+        let address = client::address(address)?;
+        if password.expose_secret().is_empty() {
+            return Err("the server's password is required".into());
+        }
+        Self::of(cx, What::Connect(address, password))
+    }
+
+    fn of(cx: &Ctx<'_>, what: What) -> Result<Self, String> {
         let net = cx.net.ok_or("unlock first")?;
         Ok(Self {
-            source: Source::of(&i).ok_or("nothing to test")?,
-            name: i.name.as_str().into(),
+            what,
             net: Net::new(net.http.clone(), net.key.clone()),
             path: cx.db.path().to_path_buf(),
             clock: cx.db.store().clock_arc(),
@@ -296,12 +378,20 @@ impl Check {
     }
 
     fn call(&self, db: &Db) -> Result<String, String> {
-        let (path, query) = self.source.probe();
+        let (source, name) = match &self.what {
+            What::Provider(source, name) => (*source, name),
+            What::Server => return client::test(db, &self.net.key, &*self.net.http),
+            What::Connect(address, password) => {
+                let l = client::connect(db, &self.net.key, &*self.net.http, address, password)?;
+                return Ok(format!("connected to {}", l.address));
+            }
+        };
+        let (path, query) = source.probe();
         let started = std::time::Instant::now();
-        let f = get_json(db, &self.net, self.source, "test", path, path, &query)?;
+        let f = get_json(db, &self.net, source, crate::feeds::call::TEST, path, path, &query)?;
         match crate::feeds::omdb::error(&f.json) {
-            Some(e) => Err(format!("{}: {e}", self.name)),
-            None => Ok(format!("{} works ({} ms)", self.name, started.elapsed().as_millis())),
+            Some(e) => Err(format!("{name}: {e}")),
+            None => Ok(format!("{name} works ({} ms)", started.elapsed().as_millis())),
         }
     }
 }

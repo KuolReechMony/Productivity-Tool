@@ -3908,6 +3908,7 @@ dependencies = [
  "idazmahai-vault",
  "image",
  "jiff 0.2.46",
+ "notify-rust",
  "secrecy",
  "tempfile",
  "toml_edit 0.25.22+spec-1.1.0",

@@ -50,7 +50,7 @@ fn text(r: &Item) -> String {
 fn api_keys_are_sent_but_never_stored_in_clear() {
     let (mut t, http) = fresh();
     t.go(Module::Account, "Integrations");
-    assert_eq!(t.ws.rows.len(), 6, "soccer and F1 keys are separate");
+    assert_eq!(t.ws.rows.len(), 7, "soccer and F1 keys are separate, and the last row is the server");
     set_key(&mut t, "BigBallsData Soccer", "bbs_live_0123456789abcdef");
     t.ok();
     assert!(t.ws.toast.as_ref().unwrap().0.contains("works"), "{:?}", t.ws.toast);

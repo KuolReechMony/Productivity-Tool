@@ -20,6 +20,7 @@ anyhow = "1"
 secrecy = "0.10"
 toml_edit = "0.25"
 image = { version = "0.25", default-features = false, features = ["png"] }
+notify-rust = "4"
 
 [build-dependencies]
 embed-resource = "3"

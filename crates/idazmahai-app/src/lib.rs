@@ -13,6 +13,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod alerts;
 pub mod app_settings;
 pub mod assets;
 pub mod column_settings;

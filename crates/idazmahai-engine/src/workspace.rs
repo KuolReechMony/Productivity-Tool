@@ -34,6 +34,8 @@ use crate::form::{Form, Opt, Out, plain};
 use crate::modules::{self, weather};
 use crate::options::{self, Allowed, Choice, Options};
 use crate::records::{self, Op};
+use crate::remote::Alert;
+use crate::remote::client::{self, Through};
 use crate::screen::{Act, Ask, Ctx, Flow, Item, Key, ModuleDef, Peek, Secret, View, store_msg};
 use crate::secret::{SecretKind, write_secret};
 use crate::stats::Side;
@@ -143,6 +145,8 @@ pub struct Workspace {
     pub show_archived: bool,
     /// The latest message, whether it is an error, and when it came.
     pub toast: Option<(String, bool, Instant)>,
+    /// Alerts from the server that nobody has shown yet.
+    pub alerts: Vec<Alert>,
     /// All messages of this session.
     pub messages: Vec<String>,
     undo: Option<Undo>,
@@ -233,6 +237,7 @@ impl Workspace {
             sort: None,
             show_archived: false,
             toast: None,
+            alerts: Vec::new(),
             messages: vec![],
             undo: None,
             peek: None,
@@ -778,6 +783,9 @@ impl Workspace {
         if c.key == options::SORT {
             self.sort = self.default_sort();
         }
+        if let Some(w) = &self.worker {
+            w.set_options(&self.options);
+        }
         self.reload();
     }
 
@@ -1164,9 +1172,12 @@ impl Workspace {
         if let Err(e) = jobs::seed(&self.db) {
             self.toast(format!("feeds setup: {e}"), true);
         }
-        self.net = Some(Net::new(self.http.clone(), key.clone()));
+        let shared = client::shared(&self.db, &key);
+        self.net = Some(Net::new(Arc::new(Through::new(self.http.clone(), shared.clone())), key.clone()));
         if self.background_sync {
-            self.worker = Some(Worker::start(self.db.path().to_path_buf(), self.clock.clone(), self.http.clone(), key));
+            let path = self.db.path().to_path_buf();
+            let (clock, http, options) = (self.clock.clone(), self.http.clone(), self.options.clone());
+            self.worker = Some(Worker::start(path, clock, http, key, options, shared));
         }
     }
 
@@ -1230,7 +1241,11 @@ impl Workspace {
         }
         for r in &reports {
             self.report_runs(&r.runs, r.manual);
+            if let Some(t) = &r.trouble {
+                self.messages.push(format!("✗ {t}"));
+            }
         }
+        self.alerts.extend(reports.into_iter().flat_map(|r| r.alerts));
         if self.form.is_none() {
             self.reload();
         }

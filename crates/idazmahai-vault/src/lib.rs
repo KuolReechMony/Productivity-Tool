@@ -65,6 +65,11 @@ impl DataKey {
         OsRng.fill_bytes(&mut *b);
         Self { bytes: SecretBox::new(b), version }
     }
+    /// A key kept in a file of its own, for a server that has to start without anyone typing a
+    /// password. Whoever can read the file can read what the key encrypts.
+    pub fn from_bytes(bytes: Zeroizing<[u8; 32]>) -> Self {
+        Self { bytes: SecretBox::new(Box::new(*bytes)), version: 1 }
+    }
     /// Key version, stored with every secret it encrypts (allows key rotation later).
     pub fn version(&self) -> u16 {
         self.version
@@ -115,6 +120,21 @@ pub fn decrypt(key: &DataKey, s: &EncryptedSecret) -> DomainResult<Zeroizing<Vec
         ));
     }
     open(key.bytes.expose_secret(), s)
+}
+
+/// 32 random bytes from the OS RNG, for a new key or token.
+pub fn random_bytes() -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(random())
+}
+
+/// A password as it is stored: hashed with Argon2id under a fresh random salt.
+pub fn hash_password(params: KdfParams, password: &SecretString) -> String {
+    hash_secret(params, password.expose_secret().as_bytes())
+}
+
+/// Whether `password` is the one behind `hash`.
+pub fn password_matches(hash: &str, password: &SecretString) -> bool {
+    verify_secret(hash, password.expose_secret().as_bytes())
 }
 
 /// Argon2id PHC string for `secret` with a fresh random salt.
