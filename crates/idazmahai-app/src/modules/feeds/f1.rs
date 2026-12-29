@@ -6,7 +6,7 @@ use idazmahai_core::Id;
 use idazmahai_core::feeds::{F1SessionKind, F1Weekend, F1WeekendStatus, ResultKind, ResultRow, SessionResults};
 use idazmahai_engine::data::Db;
 use idazmahai_engine::form::split_camel;
-use idazmahai_engine::modules::feeds::{f1_points, lap, race_results, weekend_card};
+use idazmahai_engine::modules::feeds::{f1_points, lap, place, race_results, weekend_card};
 use idazmahai_engine::screen::Tone;
 
 use super::{aside, entry, head, sheet};
@@ -22,7 +22,12 @@ pub fn load(db: &Db, id: Id) -> Option<Card> {
 }
 
 fn name(k: F1SessionKind) -> String {
-    split_camel(&format!("{k:?}"))
+    match k {
+        F1SessionKind::Practice1 => "Practice 1".into(),
+        F1SessionKind::Practice2 => "Practice 2".into(),
+        F1SessionKind::Practice3 => "Practice 3".into(),
+        k => split_camel(&format!("{k:?}")),
+    }
 }
 
 pub fn panel(shell: &Shell, (w, results): &Card) -> AnyElement {
@@ -53,11 +58,7 @@ pub fn panel(shell: &Shell, (w, results): &Card) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(w.name.as_str().to_string()),
             )
-            .child(div().text_size(px(12.)).text_color(dim()).child(format!(
-                "{} · {}",
-                w.circuit.as_str(),
-                w.country.as_str()
-            )))
+            .child(div().text_size(px(12.)).text_color(dim()).child(place(w)))
             .into_any_element(),
     ];
     let next = w.sessions.iter().find(|s| s.start > now).map(|s| s.kind);

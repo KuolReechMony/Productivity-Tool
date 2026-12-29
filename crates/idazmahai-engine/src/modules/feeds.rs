@@ -184,7 +184,7 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
                 d.push(kv("Ends", ts(c, e)));
             }
             d.push(kv("Round", format!("{} of the {} season", w.round, w.season)));
-            d.push(kv("Circuit", format!("{}, {}", w.circuit.as_str(), w.country.as_str())));
+            d.extend(Some(place(w)).filter(|p| !p.is_empty()).map(|p| kv("Circuit", p)));
             d.push(kv("Last sync", ts(c, w.source.fetched_at)));
             let race = s.kind == idazmahai_core::feeds::F1SessionKind::Race;
             entries.push(Entry {
@@ -202,7 +202,7 @@ fn calendar(cx: &Ctx<'_>) -> StoreResult<Vec<Item>> {
                             Tone::Fg
                         }),
                         Cell::text(format!("F1 round {}", w.round)).dim(),
-                        Cell::text(w.circuit.as_str()).dim(),
+                        Cell::text(known(w.circuit.as_str())).dim(),
                     ],
                     status: "F1".into(),
                     title: format!("{} · {kind}", w.name.as_str()),
@@ -357,12 +357,23 @@ pub fn lap(s: rust_decimal::Decimal) -> String {
     if mins.is_zero() { format!("{rest:.3}") } else { format!("{mins}:{:06.3}", rest) }
 }
 
+/// What the provider said, or nothing where it didn't know (stored as `?`).
+fn known(s: &str) -> &str {
+    if s == "?" { "" } else { s }
+}
+
+/// The track and the country of a weekend, as far as they are known. A provider without the
+/// track gives the race's own name instead, which says nothing.
+pub fn place(w: &F1Weekend) -> String {
+    let parts = [w.circuit.as_str(), w.country.as_str()].map(known);
+    parts.into_iter().filter(|p| !p.is_empty() && *p != w.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
 /// The F1 weekend's details: sessions, then the stored results of each (**F1-2**), the race's
 /// classification and finish order first.
 fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> Vec<Detail> {
-    let mut d =
-        vec![Detail::Heading(format!("{} {} — {}", w.season, w.name.as_str(), w.country.as_str())), Detail::Gap];
-    d.push(kv("Circuit", w.circuit.as_str()));
+    let mut d = vec![Detail::Heading(format!("{} {}", w.season, w.name.as_str())), Detail::Gap];
+    d.extend(Some(place(w)).filter(|p| !p.is_empty()).map(|p| kv("Circuit", p)));
     d.push(kv("Status", format!("{:?}", w.status)));
     d.push(Detail::Gap);
     d.push(Detail::Heading("Sessions (your time)".into()));
@@ -573,8 +584,8 @@ impl View for Feeds {
                                     Key::Num(race.map_or(0.0, |r| r.start.as_second() as f64)),
                                 ),
                                 Cell::text(winner),
-                                Cell::text(w.circuit.as_str()).dim(),
-                                Cell::text(w.country.as_str()).dim(),
+                                Cell::text(known(w.circuit.as_str())).dim(),
+                                Cell::text(known(w.country.as_str())).dim(),
                             ],
                             status: format!("{:?}", w.status),
                             title: w.name.as_str().into(),
@@ -601,9 +612,10 @@ impl View for Feeds {
     fn actions(&self) -> Vec<(Action, &'static str)> {
         match self.which {
             Which::Films => vec![
-                (Action::New, "add film"),
                 (Action::LogWatched, "watched it"),
+                (Action::Edit, "edit"),
                 (Action::RemoveLastViewing, "remove last viewing"),
+                (Action::New, "add film"),
                 (Action::Sync, "sync"),
             ],
             Which::Calendar => vec![(Action::Filter, "soccer or F1 only"), (Action::Sync, "sync")],
@@ -616,7 +628,7 @@ impl View for Feeds {
         if self.which == Which::Films {
             let watched = it.is_some_and(|i| i.status == FilmEntryStatus::Watched.label());
             v.retain(|(a, _)| match a {
-                Action::LogWatched => it.is_some(),
+                Action::LogWatched | Action::Edit => it.is_some(),
                 Action::RemoveLastViewing => watched,
                 _ => true,
             });
