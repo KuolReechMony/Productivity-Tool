@@ -31,7 +31,7 @@ use crate::feeds::http::{Http, Ureq};
 use crate::feeds::jobs::{self, Outcome};
 use crate::feeds::worker::{FilmSearch, Worker};
 use crate::form::{Form, Opt, Out, plain};
-use crate::modules;
+use crate::modules::{self, weather};
 use crate::options::{self, Allowed, Choice, Options};
 use crate::records::{self, Op};
 use crate::screen::{Act, Ask, Ctx, Flow, Item, Key, ModuleDef, Peek, Secret, View, store_msg};
@@ -744,6 +744,23 @@ impl Workspace {
         Next::Ask(c.ask(&now), None)
     }
 
+    /// Asks which saved place the forecast is for. The answer also fetches its weather.
+    pub fn ask_weather_place(&mut self) -> Next {
+        let a = weather::ask_place(&self.cx());
+        self.apply(a, None)
+    }
+
+    /// Makes the forecast be for the place with this id, and fetches its weather.
+    fn use_weather_place(&mut self, id: &str) -> Next {
+        let a = id.parse::<uuid::Uuid>().map_or(Act::Unhandled, |id| weather::use_place(&self.cx(), Id(id)));
+        let ok = matches!(a, Act::Ok(_));
+        let next = self.apply(a, None);
+        if ok {
+            self.sync_now(Some(Source::Weather));
+        }
+        next
+    }
+
     fn answer_option(&mut self, text: &str) {
         let Some(c) = self.choices().into_iter().find(|c| Some(c.key) == self.changing) else { return };
         match c.problem(text, &*self.clock) {
@@ -827,6 +844,12 @@ impl Workspace {
             Action::Archive => self.lifecycle(Op::Archive),
             Action::Unarchive => self.lifecycle(Op::Unarchive),
             Action::UndoTrash => self.undo_trash(),
+            Action::ToggleUnits => {
+                if let Some(c) = self.choices().into_iter().find(|c| c.key == weather::UNIT) {
+                    let other = if self.choice_value(&c) == "°F" { "°C" } else { "°F" };
+                    self.set_choice(&c, other);
+                }
+            }
             _ => {
                 if let Some(s) = it.as_ref().and_then(|i| self.view().secret(i)) {
                     if self.peeked().is_none_or(|p| p.secret != s) {
@@ -848,6 +871,9 @@ impl Workspace {
         if tag == options::TAG {
             self.answer_option(text);
             return Next::Done;
+        }
+        if tag == weather::PLACE {
+            return self.use_weather_place(text);
         }
         let it = item.and_then(|id| self.rows.iter().find(|r| r.id == id).cloned());
         let a = self.view().answer(&self.cx(), tag, it.as_ref(), text);

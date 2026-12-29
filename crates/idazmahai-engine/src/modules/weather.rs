@@ -3,13 +3,14 @@
 //! current conditions on today's page and a summary on later days, with when the data was last
 //! updated. The unit switches between °C and °F for display only.
 
-use std::cell::{Cell as Slot, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use idazmahai_core::Id;
 use idazmahai_core::feeds::{HourlyWeather, PrecipKind, PrecipitationSpell, Sky, SunTimes, WeatherLocation};
 use idazmahai_core::primitives::Location;
+use idazmahai_core::settings::Module;
 use idazmahai_core::time::{Clock, Date, Timestamp, from_micros, to_micros};
 use idazmahai_core::{DomainError, DomainResult};
 use idazmahai_store::StoreResult;
@@ -21,7 +22,9 @@ use rust_decimal::prelude::ToPrimitive;
 use super::common::{all, get};
 use crate::action::Action;
 use crate::charts::{Chart, DayChart, Hour};
+use crate::form::{Kind, Opt};
 use crate::icon::Icon;
+use crate::options::{Allowed, Choice};
 use crate::screen::*;
 
 /// Forecast data older than this is shown as stale.
@@ -29,11 +32,20 @@ const STALE_SECS: i64 = 3 * 3600;
 /// Days shown, starting today.
 const DAYS: i64 = 7;
 
+/// Key of the option for °C or °F. Stored values stay °C.
+pub(crate) const UNIT: &str = "temperature";
+/// The tag of the question for the place of the forecast.
+pub(crate) const PLACE: &str = "weather-place";
+
+/// The options of Feeds.
+pub(crate) fn options() -> Vec<Choice> {
+    let units = Allowed::Pick(vec!["°C".into(), "°F".into()]);
+    vec![Choice::new(UNIT, "Temperature unit", "What the Weather tab shows temperatures in.", units)]
+}
+
 /// The Weather sub-view.
 #[derive(Default)]
 pub struct Weather {
-    /// Show °F instead of °C (this session only; stored values stay °C).
-    fahrenheit: Slot<bool>,
     /// The graph of each day page, by row id.
     charts: RefCell<HashMap<Id, Rc<DayChart>>>,
 }
@@ -129,10 +141,6 @@ struct Loaded {
 }
 
 impl Weather {
-    fn units(&self) -> Units {
-        Units { fahrenheit: self.fahrenheit.get() }
-    }
-
     fn read(&self, cx: &Ctx<'_>, from: Timestamp, to: Timestamp, days: (Date, Date)) -> StoreResult<Option<Loaded>> {
         cx.db.read(async |conn| {
             let Some((loc, place)) = primary_weather_location(conn).await? else { return Ok(None) };
@@ -157,7 +165,7 @@ impl Weather {
         end: Timestamp,
         updated: Option<Timestamp>,
     ) -> (Item, DayChart) {
-        let (c, u) = (cx.clock, self.units());
+        let (c, u) = (cx.clock, Units { fahrenheit: cx.options.get(Module::Feeds, UNIT) == Some("°F") });
         let now = c.now();
         let first = hours[0].hour;
         let pos = |t: Timestamp| (t.as_second() - first.as_second()) as f64 / 3600.0;
@@ -313,6 +321,18 @@ pub fn places(cx: &Ctx<'_>) -> StoreResult<Vec<Place>> {
     Ok(v)
 }
 
+/// Asks which place the forecast is for.
+pub(crate) fn ask_place(cx: &Ctx<'_>) -> Act {
+    let all = match places(cx) {
+        Ok(v) if v.is_empty() => return Act::Err("in Me → Places, give a place coordinates first".into()),
+        Ok(v) => v,
+        Err(e) => return Act::Err(store_msg(&e)),
+    };
+    let now = all.iter().find(|p| p.used).map(|p| p.id.to_string()).unwrap_or_default();
+    let opts = all.iter().map(|p| Opt::new(p.id.to_string(), p.name.clone())).collect();
+    Act::Ask(Ask::new("Weather place", Kind::Choice, PLACE).prefill(now).opts(opts).button("Use"))
+}
+
 /// Makes the forecast be for place `id`.
 pub fn use_place(cx: &Ctx<'_>, id: Id) -> Act {
     let Ok(Some(place)) = get::<Location>(cx, id) else { return Act::Unhandled };
@@ -395,10 +415,6 @@ impl View for Weather {
     fn act(&self, _cx: &Ctx<'_>, action: Action, _it: Option<&Item>) -> Act {
         match action {
             Action::Sync => Act::Sync(Some(crate::feeds::call::Source::Weather)),
-            Action::ToggleUnits => {
-                self.fahrenheit.set(!self.fahrenheit.get());
-                Act::Ok(format!("temperatures in {}", self.units().unit()))
-            }
             _ => Act::Unhandled,
         }
     }
