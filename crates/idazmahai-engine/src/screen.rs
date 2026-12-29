@@ -64,21 +64,33 @@ pub struct Cell {
     pub tone: Tone,
     /// Sort key.
     pub key: Key,
+    /// How much of a whole it is (`0.0..=1.0`), drawn as a thin bar under the text.
+    pub share: Option<f32>,
 }
 
 impl Cell {
     /// Text cell sorted by its text.
     pub fn text(s: impl Into<String>) -> Self {
         let s = s.into();
-        Self { key: if s.is_empty() { Key::None } else { Key::Text(s.to_lowercase()) }, text: s, tone: Tone::Fg }
+        Self {
+            key: if s.is_empty() { Key::None } else { Key::Text(s.to_lowercase()) },
+            text: s,
+            tone: Tone::Fg,
+            share: None,
+        }
     }
     /// Cell with an explicit sort key.
     pub fn keyed(s: impl Into<String>, key: Key) -> Self {
-        Self { text: s.into(), tone: Tone::Fg, key }
+        Self { text: s.into(), tone: Tone::Fg, key, share: None }
     }
     /// Sets the colour.
     pub fn tone(mut self, t: Tone) -> Self {
         self.tone = t;
+        self
+    }
+    /// With a thin bar under the text, `share` of the way full (kept within `0.0..=1.0`).
+    pub fn share(mut self, share: f32) -> Self {
+        self.share = Some(share.clamp(0., 1.));
         self
     }
     /// Dimmed.
@@ -255,6 +267,10 @@ pub struct Ask {
     pub masked: bool,
     /// The dates that may be answered.
     pub limits: Limits,
+    /// What the button that answers says; empty for a plain "OK".
+    pub button: &'static str,
+    /// A line under the input (`empty clears it`).
+    pub hint: &'static str,
 }
 
 impl Ask {
@@ -268,7 +284,19 @@ impl Ask {
             tag,
             masked: false,
             limits: Limits::any(),
+            button: "",
+            hint: "",
         }
+    }
+    /// With this on the button that answers.
+    pub fn button(mut self, s: &'static str) -> Self {
+        self.button = s;
+        self
+    }
+    /// With a line under the input.
+    pub fn hint(mut self, s: &'static str) -> Self {
+        self.hint = s;
+        self
     }
     /// With initial text.
     pub fn prefill(mut self, s: impl Into<String>) -> Self {
@@ -469,6 +497,10 @@ pub trait View {
     /// Rows are records that can be created, edited, trashed and archived.
     fn lifecycle(&self) -> bool {
         true
+    }
+    /// Rows have a form to edit them ([`View::edit_form`]).
+    fn editable(&self) -> bool {
+        self.lifecycle()
     }
     /// Rows are pages shown one at a time through [`View::chart`] (weather days), with the
     /// details always open.

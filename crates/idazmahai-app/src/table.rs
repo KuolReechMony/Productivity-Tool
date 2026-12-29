@@ -31,13 +31,25 @@ fn cell(c: &Col, x: &Cell, archived: bool) -> Div {
         return d.child(badge(x.text.clone(), t));
     }
     let figure = c.look == Look::Number || is_figure(&x.text);
-    d.child(
-        div()
-            .truncate()
-            .text_color(tone(t))
-            .when(figure, |d| d.font_family(MONO).text_size(px(12.)))
-            .child(x.text.clone()),
-    )
+    let text = div()
+        .truncate()
+        .text_color(tone(t))
+        .when(figure, |d| d.font_family(MONO).text_size(px(12.)))
+        .child(x.text.clone());
+    match x.share {
+        Some(s) => d.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .line_height(px(15.))
+                .when(c.look == Look::Number, |d| d.items_end())
+                .child(text)
+                .child(meter(s, t)),
+        ),
+        None => d.child(text),
+    }
 }
 
 /// The header for `cols` (used again as the preview in the settings).

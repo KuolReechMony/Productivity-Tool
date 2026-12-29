@@ -20,6 +20,7 @@ use idazmahai_engine::workspace::{Access, Next};
 use secrecy::SecretString;
 
 use super::ModuleUi;
+use super::security::Security;
 use crate::keys;
 use crate::shell::Shell;
 use crate::theme::*;
@@ -31,6 +32,7 @@ const PEEK: Duration = Duration::from_secs(15);
 /// Me, on top of the shared layout.
 #[derive(Default)]
 pub struct Ui {
+    security: Security,
     state: Rc<RefCell<State>>,
 }
 
@@ -123,11 +125,14 @@ impl ModuleUi for Ui {
             "Profile" => Some(counts(shell)),
             "Tags" | "Places" | "Contacts" | "Links" | "Trash" => Some(record(shell, item, cx)),
             "Integrations" => Some(self.provider(shell, item, cx)),
-            _ => None,
+            _ => self.security.details(shell, item, cx),
         }
     }
 
     fn run(&self, shell: &mut Shell, action: Action, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+        if self.security.run(shell, action, window, cx) {
+            return true;
+        }
         let Some(item) = shell.ws.selected().cloned() else { return false };
         match (shell.view_name(), action) {
             ("Links", Action::Open) => {
@@ -169,7 +174,10 @@ impl ModuleUi for Ui {
         true
     }
 
-    fn bottom(&self, shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    fn bottom(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
+        if let Some(open) = self.security.bottom(shell, window, cx) {
+            return Some(open);
+        }
         let mut s = self.state.borrow_mut();
         // A click can leave the tab while a panel is open.
         s.panel.take_if(|p| p.view() != shell.view_name());
@@ -181,6 +189,9 @@ impl ModuleUi for Ui {
     }
 
     fn bottom_key(&self, shell: &mut Shell, key: &str, window: &mut Window, cx: &mut Context<Shell>) -> Option<bool> {
+        if let Some(used) = self.security.bottom_key(shell, key, window, cx) {
+            return Some(used);
+        }
         let sure = match self.state.borrow().panel.as_ref().filter(|p| p.view() == shell.view_name())? {
             Panel::Key(_) => None,
             Panel::Sure(q) => Some(q.clone()),
@@ -201,6 +212,7 @@ impl ModuleUi for Ui {
     }
 
     fn locked(&self) {
+        self.security.locked();
         let mut s = self.state.borrow_mut();
         (s.panel, s.peek) = (None, None);
     }
@@ -209,6 +221,11 @@ impl ModuleUi for Ui {
 // ───────────────────────────── API keys ─────────────────────────────
 
 impl Ui {
+    /// For a button of one of the panels, which outlives the borrow of the module.
+    fn of(state: Rc<RefCell<State>>) -> Self {
+        Self { state, ..Self::default() }
+    }
+
     fn close(&self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
         self.state.borrow_mut().panel = None;
         shell.focus.focus(window, cx);
@@ -346,13 +363,13 @@ impl Ui {
                     )
                     .child(
                         button("close-key", "Cancel", "Esc", Btn::Plain)
-                            .on_click(cx.listener(move |s, _, w, cx| Ui { state: a.clone() }.close(s, w, cx))),
+                            .on_click(cx.listener(move |s, _, w, cx| Ui::of(a.clone()).close(s, w, cx))),
                     )
                     .child(if testing || empty {
                         save
                     } else {
                         save.on_click(cx.listener(move |s, _, w, cx| {
-                            Ui { state: b.clone() }.save_key(s, w, cx);
+                            Ui::of(b.clone()).save_key(s, w, cx);
                             cx.notify();
                         }))
                     }),
@@ -378,7 +395,7 @@ impl Ui {
                     )
                     .child(button("show-key", if k.shown { "Hide" } else { "Show" }, "Alt+R", Btn::Plain).on_click(
                         cx.listener(move |_, _, w, cx| {
-                            Ui { state: c.clone() }.reveal(w, cx);
+                            Ui::of(c.clone()).reveal(w, cx);
                             cx.notify();
                         }),
                     )),
@@ -427,11 +444,11 @@ impl Ui {
             .child(div().flex_1().min_w_0().text_color(error()).child(q.question()))
             .child(
                 button("not-sure", "Cancel", "Esc", Btn::Plain)
-                    .on_click(cx.listener(move |s, _, w, cx| Ui { state: a.clone() }.close(s, w, cx))),
+                    .on_click(cx.listener(move |s, _, w, cx| Ui::of(a.clone()).close(s, w, cx))),
             )
             .child(
                 button("sure", yes, &key, Btn::Danger)
-                    .on_click(cx.listener(move |s, _, w, cx| Ui { state: b.clone() }.confirmed(s, w, cx))),
+                    .on_click(cx.listener(move |s, _, w, cx| Ui::of(b.clone()).confirmed(s, w, cx))),
             )
             .into_any_element()
     }

@@ -65,7 +65,13 @@ impl Shell {
             _ => None,
         };
         let mut actions = self.ws.actions();
+        // The one thing to do next: finishing it, or else what the view offers first.
+        let main = actions.iter().position(|(a, _)| *a == Action::Complete).unwrap_or(0);
+        let main = actions.get(main).map(|x| x.0);
         actions.truncate(BUTTONS);
+        if actions.len() < BUTTONS && self.ws.view().editable() && !actions.iter().any(|(a, _)| *a == Action::Edit) {
+            actions.push((Action::Edit, "edit"));
+        }
         div()
             .flex()
             .flex_none()
@@ -82,8 +88,8 @@ impl Shell {
             .child(div().flex().flex_wrap().justify_end().gap_1().children(actions.into_iter().enumerate().map(
                 |(i, (a, label))| {
                     let look = match a {
-                        Action::Complete => Btn::Main,
                         Action::Cancel | Action::Abandon | Action::DeleteForever | Action::RevokeKey => Btn::Danger,
+                        a if Some(a) == main => Btn::Main,
                         _ => Btn::Plain,
                     };
                     button(("action", i), sentence(label), &keys::shown(keys::key(a)), look)
@@ -96,7 +102,9 @@ impl Shell {
     pub fn saved_values(&self, item: &Item) -> Div {
         // The state is already at the top of the panel.
         let state = |d: &Detail| matches!(d, Detail::Kv(k, ..) if k == "Status");
-        let lines = item.details.iter().enumerate().filter(|(_, d)| !state(d)).filter_map(|(i, d)| detail(i, d));
+        let title = item.details.iter().position(|d| matches!(d, Detail::Heading(_))).unwrap_or_default();
+        let lines =
+            item.details.iter().enumerate().filter(|(_, d)| !state(d)).filter_map(|(i, d)| detail(i, d, i == title));
         div().flex().flex_col().gap(px(4.)).children(lines)
     }
 
@@ -250,8 +258,9 @@ fn change(action: &str) -> String {
     }
 }
 
-/// One line of the details. Attachments are shown as counts, elsewhere.
-fn detail(i: usize, d: &Detail) -> Option<AnyElement> {
+/// One line of the details; the first heading is the record's `title`, the rest name a part of
+/// it. Attachments are shown as counts, elsewhere.
+fn detail(i: usize, d: &Detail, title: bool) -> Option<AnyElement> {
     let pair = |k: &str, v: &str, t: Tone| {
         div()
             .flex()
@@ -270,6 +279,9 @@ fn detail(i: usize, d: &Detail) -> Option<AnyElement> {
     Some(match d {
         Detail::Attached(..) => return None,
         Detail::Kv(k, v, t) | Detail::IconKv(_, k, v, t) => pair(k, v, *t).into_any_element(),
+        Detail::Heading(h) if !title => {
+            div().pt_3().pb_1().border_t_1().border_color(line()).child(heading(h.clone())).into_any_element()
+        }
         Detail::Heading(h) => div()
             .text_size(px(15.))
             .line_height(px(20.))

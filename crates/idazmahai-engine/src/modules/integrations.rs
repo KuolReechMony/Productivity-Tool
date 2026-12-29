@@ -187,6 +187,9 @@ impl View for Integrations {
                 cx.db.write(async |tx| tx.disable_integration(id).await.map(|_| ())),
                 format!("{} off", i.name.as_str()),
             ),
+            Action::ToggleIntegration if i.auth != AuthScheme::None && key_ending(cx, id).is_none() => {
+                Act::Err(format!("{} needs an API key before it can be on", i.name.as_str()))
+            }
             Action::ToggleIntegration => Act::from(
                 cx.db.write(async |tx| tx.enable_integration(id).await.map(|_| ())),
                 format!("{} on", i.name.as_str()),
