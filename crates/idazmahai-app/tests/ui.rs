@@ -158,3 +158,30 @@ fn unsaved_changes_wait_for_an_answer(cx: &mut TestAppContext) {
     ui.press("escape", cx);
     assert_eq!(ui.field(0, cx), "Half a thought");
 }
+
+#[gpui_kit::test]
+fn a_statistic_over_two_chosen_periods(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx);
+    ui.press("g t n", cx);
+    ui.input("Renew passport", cx);
+    ui.press("ctrl-s h h space p", cx);
+    let periods = |cx: &mut TestAppContext| ui.read(cx, |s| s.ws.periods().unwrap());
+    // The other period.
+    ui.press("alt-2 enter", cx);
+    assert!(ui.read(cx, |s| s.period.is_some()), "last month is already the other period");
+    // Tomorrow hasn't happened.
+    ui.press("ctrl-a", cx);
+    ui.input("2026-12-14..2026-12-15", cx);
+    ui.press("enter", cx);
+    assert!(ui.read(cx, |s| s.period.is_some()));
+    ui.press("ctrl-a", cx);
+    ui.input("2026-12-14", cx);
+    // A first day, then the last one: there is no later day to move to.
+    ui.press("space down", cx);
+    assert!(ui.read(cx, |s| s.period.is_some()));
+    ui.press("ctrl-a", cx);
+    ui.input("this year", cx);
+    ui.press("enter", cx);
+    assert!(ui.read(cx, |s| s.period.is_none()));
+    assert_eq!(periods(cx), ["this year", "last month"]);
+}
