@@ -26,7 +26,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::data::Db;
 use crate::feeds::call::Source;
-use crate::form::{Creates, Field, Form, Kind, Opt, save, split_camel};
+use crate::form::{Creates, Field, Form, Kind, Opt, Peers, save, split_camel};
 use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
@@ -724,18 +724,28 @@ impl View for Feeds {
 }
 
 /// The IMDb id in `text`: the id itself or an imdb.com link.
-fn imdb_id(text: &str) -> Option<&str> {
+pub fn imdb_id(text: &str) -> Option<&str> {
     let t = text.trim();
     let id = t.split(['/', '?']).find(|p| p.starts_with("tt")).unwrap_or(t);
     idazmahai_core::feeds::is_imdb_id(id).then_some(id)
 }
 
-const FILM: usize = 0;
-const STATUS: usize = 1;
-const ON: usize = 2;
-const RATING: usize = 3;
-const NOTES: usize = 4;
-const TAGS: usize = 5;
+/// The fields of the form for a new film, for an interface that arranges them itself.
+pub mod film_field {
+    /// What to add: an IMDb id or link, or a chosen search result.
+    pub const FILM: usize = 0;
+    /// To watch, or watched.
+    pub const STATUS: usize = 1;
+    /// The day of the viewing (only when watched).
+    pub const ON: usize = 2;
+    /// Its rating (only when watched).
+    pub const RATING: usize = 3;
+    /// Notes.
+    pub const NOTES: usize = 4;
+    /// Tags.
+    pub const TAGS: usize = 5;
+}
+use film_field::*;
 
 /// The form for adding a film, to watch or already watched. The date and rating belong to a
 /// viewing, so they count only when the status is Watched.
@@ -743,16 +753,17 @@ fn film_new_form(cx: &Ctx<'_>) -> StoreResult<Form> {
     let have: HashSet<String> =
         all::<FilmEntry>(cx, true)?.into_iter().map(|e| e.imdb_id.as_str().to_string()).collect();
     let statuses = FilmEntryStatus::ALL.iter().map(|s| Opt::new(s.as_str(), s.label())).collect();
-    let mut film = Field::new("Film", Kind::Text).req();
+    let mut film = Field::new("Title, IMDb ID or link", Kind::Text).req();
     film.film_search = true;
     let f = Form::new("New film", "film", true)
         .field(film)
         .field(Field::new("Status", Kind::Choice).req().opts(statuses).prefill(FilmEntryStatus::Watchlist.as_str()))
-        .field(Field::new("Watched on", Kind::Date).prefill(cx.clock.today().to_string()))
-        .field(Field::new("My rating 1–10", Kind::Int))
+        .field(Field::new("Watched on", Kind::Date).req().prefill(cx.clock.today().to_string()))
+        .field(Field::new("My rating (1–10)", Kind::Int))
         .field(Field::new("Notes", Kind::Long))
         .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag));
-    let f = f.limit(ON, |_| Limits::any().not_future(At::Today));
+    let watched = |p: &Peers<'_>| p.choice(STATUS) == Some(FilmEntryStatus::Watched.as_str());
+    let f = f.limit(ON, |_| Limits::any().not_future(At::Today)).show_if(ON, watched).show_if(RATING, watched);
     Ok(f.rules(&[("FE1", FILM), ("FE2", ON), ("FE3", RATING)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let id = v.raw(FILM).and_then(|t| {
@@ -768,9 +779,6 @@ fn film_new_form(cx: &Ctx<'_>) -> StoreResult<Form> {
         let (mut on, mut stars) = (None, None);
         if watched {
             on = v.date(ON);
-            if v.raw(ON).is_none() {
-                v.problem(Some(ON), "say when you watched it");
-            }
             stars = v.raw(RATING).and_then(|s| rating(s).map_err(|e| v.problem(Some(RATING), e)).ok().flatten());
         }
         let notes = v.markdown(NOTES);
@@ -813,10 +821,14 @@ fn film_step(cx: &Ctx<'_>, id: Id, action: &'static str, f: impl FnOnce(FilmEntr
 }
 
 fn film_edit_form(cx: &Ctx<'_>, d: FilmEntry, title: &str) -> StoreResult<Form> {
+    // A film that isn't watched has nothing to rate. A rating it still has from a removed viewing
+    // is left alone.
+    let watched = d.status == FilmEntryStatus::Watched;
     let f = Form::new(format!("Edit film — {title}"), "film", false)
-        .field(Field::new("Rating 1–10", Kind::Int).saved(d.my_rating.map(|r| r.to_string())))
+        .field(Field::new("My rating (1–10)", Kind::Int).saved(d.my_rating.filter(|_| watched).map(|r| r.to_string())))
         .field(Field::new("Notes", Kind::Long).saved(d.notes.as_ref().map(|n| n.as_str())))
-        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(keys(&d.tags)));
+        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(keys(&d.tags)))
+        .show_if(0, move |_| watched);
     Ok(f.rules(&[("FE3", 0)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let r = v.raw(0).and_then(|s| rating(s).map_err(|e| v.problem(Some(0), e)).ok().flatten());

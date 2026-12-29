@@ -14,6 +14,7 @@ use idazmahai_core::Clock;
 use idazmahai_core::time::FakeClock;
 use idazmahai_engine::data::Db;
 use idazmahai_engine::feeds::http::Recorded;
+use idazmahai_engine::screen::Secret;
 use idazmahai_engine::workspace::{Access, Workspace};
 use idazmahai_vault::{KdfParams, Vault};
 
@@ -184,4 +185,73 @@ fn a_statistic_over_two_chosen_periods(cx: &mut TestAppContext) {
     ui.press("enter", cx);
     assert!(ui.read(cx, |s| s.period.is_none()));
     assert_eq!(periods(cx), ["this year", "last month"]);
+}
+
+#[gpui_kit::test]
+fn security_shows_one_thing_at_a_time_and_a_new_key_once(cx: &mut TestAppContext) {
+    let ui = Ui::open(cx);
+    ui.press("g p l", cx);
+    assert_eq!(ui.read(cx, |s| s.view_name()), "Security");
+    let peeked = |cx: &mut TestAppContext| ui.read(cx, |s| s.ws.peeked().map(|p| p.secret));
+    ui.press("p", cx);
+    assert_eq!(peeked(cx), None, "nothing can be changed before it is open");
+    ui.press("enter", cx);
+    assert_eq!(peeked(cx), Some(Secret::Password));
+
+    // A new password.
+    ui.press("p", cx);
+    for text in ["correct horse", "battery staple", "battery staple"] {
+        ui.input(text, cx);
+        ui.press("enter", cx);
+    }
+    ui.wait(cx);
+    assert_eq!(ui.read(cx, |s| s.ws.toast.clone().map(|t| t.0)).as_deref(), Some("password changed"));
+
+    // A new recovery key needs it, and is shown until it is saved.
+    ui.press("G enter K", cx);
+    assert_eq!(peeked(cx), Some(Secret::RecoveryKey));
+    ui.input("correct horse", cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert!(!ui.read(cx, |s| s.gate.showing_key()), "the old password is refused");
+    ui.press("ctrl-a", cx);
+    ui.input("battery staple", cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert!(ui.read(cx, |s| s.gate.showing_key()));
+    ui.press("space enter", cx);
+    assert!(!ui.read(cx, |s| s.gate.showing_key()));
+
+    // Locking forgets a half-typed password.
+    ui.press("g g enter p", cx);
+    ui.input("half", cx);
+    ui.press("ctrl-l", cx);
+    ui.input("battery staple", cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert_eq!(ui.read(cx, |s| s.ws.access()), Access::Open);
+    ui.press("j", cx);
+    assert_eq!(ui.read(cx, |s| s.ws.cursor), 1, "the panel is gone, so keys move the list again");
+}
+
+#[gpui_kit::test]
+fn a_forgotten_password_is_reset_with_the_key(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    ui.sign_up(cx);
+    ui.press("c space enter ctrl-l", cx);
+    let key = cx.read_from_clipboard().and_then(|c| c.text()).expect("the key was copied");
+    ui.press("alt-f", cx);
+    ui.input(&key, cx);
+    ui.press("enter", cx);
+    for text in ["battery staple", "battery staple"] {
+        ui.input(text, cx);
+        ui.press("enter", cx);
+    }
+    ui.wait(cx);
+    assert_eq!(ui.read(cx, |s| s.ws.access()), Access::Open);
+    ui.press("ctrl-l", cx);
+    ui.input("battery staple", cx);
+    ui.press("enter", cx);
+    ui.wait(cx);
+    assert_eq!(ui.read(cx, |s| s.ws.access()), Access::Open);
 }

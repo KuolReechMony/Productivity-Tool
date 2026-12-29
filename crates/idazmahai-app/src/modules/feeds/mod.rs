@@ -3,6 +3,7 @@
 //! own, and Weather a forecast instead of the table.
 
 mod f1;
+mod film_form;
 mod films;
 mod soccer;
 mod weather;
@@ -16,10 +17,12 @@ use gpui_kit::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Win
 use idazmahai_core::time::Timestamp;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::feeds::call::Source;
+use idazmahai_engine::form::Form;
 use idazmahai_engine::modules::feeds::updated;
 use idazmahai_engine::screen::Item;
 
 use super::ModuleUi;
+use crate::form::OwnInput;
 use crate::keys;
 use crate::shell::Shell;
 use crate::theme::*;
@@ -128,6 +131,12 @@ impl ModuleUi for Ui {
             "Weather" => Some(weather::panel(shell, item)),
             _ => None,
         }
+    }
+    fn input(&self, form: &Form, i: usize, window: &mut Window, cx: &mut Context<Shell>) -> Option<Rc<dyn OwnInput>> {
+        film_form::input(form, i, window, cx)
+    }
+    fn form_body(&self, shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
+        film_form::body(shell, cx)
     }
     fn locked(&self) {
         self.game.clear();
