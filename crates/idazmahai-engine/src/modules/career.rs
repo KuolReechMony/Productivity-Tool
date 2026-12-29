@@ -337,7 +337,15 @@ impl View for Career {
             Which::Applications => {
                 let ps = prospects(cx)?;
                 let mut v: Vec<JobApplicationData> = all(cx, archived)?;
-                v.sort_by_key(|a| (a.application_status.is_terminal(), std::cmp::Reverse(a.applied_at)));
+                // The furthest along first, as an offer waits for an answer; then the latest.
+                let left = |s: JobApplicationStatus| match s {
+                    JobApplicationStatus::Offer => 0,
+                    JobApplicationStatus::Interviewing => 1,
+                    JobApplicationStatus::Screening => 2,
+                    JobApplicationStatus::Applied => 3,
+                    _ => 4,
+                };
+                v.sort_by_key(|a| (left(a.application_status), std::cmp::Reverse(a.applied_at)));
                 Ok(v.iter().map(|a| app_item(a, ps.get(&a.job_prospect_id.id), &n, c)).collect())
             }
             Which::Positions => {
@@ -630,14 +638,14 @@ const P_TAGS: usize = 11;
 const P_RES: usize = 12;
 
 fn period_opts() -> Vec<Opt> {
-    vec![Opt::new("Annually", "per year"), Opt::new("Hourly", "per hour")]
+    vec![Opt::new("Annually", "Year"), Opt::new("Hourly", "Hour")]
 }
 
 fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     let d = p.as_ref().map(|p| p.data().clone());
     let g = |f: fn(&JobProspectData) -> Option<String>| d.as_ref().and_then(f);
     let mut f = Form::new(
-        d.as_ref().map_or("New job prospect".into(), |d| format!("Edit prospect — {}", d.role_title.as_str())),
+        d.as_ref().map_or("New prospect".into(), |d| format!("Edit prospect — {}", d.role_title.as_str())),
         "prospect",
         d.is_none(),
     )
@@ -686,6 +694,7 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     );
     if d.is_none() {
         f.fields[P_MODE] = f.fields[P_MODE].clone().prefill("Remote");
+        f.fields[P_PERIOD] = f.fields[P_PERIOD].clone().prefill("Annually");
     }
     let rules = [("JP1", P_LOC), ("JP2", P_PAY_MAX), ("R1", P_PAY_MAX), ("JP5", P_APPLY_BY), ("JP6", P_OPENS)];
     let f = f.limit(P_APPLY_BY, |p| match p.at(P_OPENS) {
@@ -932,6 +941,7 @@ fn accept_form(cx: &Ctx<'_>, a: JobApplication<idazmahai_core::career::Offer>) -
         None => (None, "Hybrid".into(), None, None),
     };
     let mut f = Form::new("Accept offer — new position", "position", true)
+        .save_label("Accept and save")
         .field(Field::new("Title", Kind::Text).req())
         .field(Field::new("Start", Kind::Date).req().prefill(cx.clock.today().to_string()))
         .field(Field::new("End", Kind::Date))

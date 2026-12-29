@@ -364,9 +364,12 @@ impl View for School {
                 let sessions: Vec<CourseSessionData> = all(cx, false)?;
                 let asg: Vec<AssignmentData> = all(cx, false)?;
                 let mut v: Vec<&Course> = cs.values().filter(|x| archived || x.meta.archived_at.is_none()).collect();
-                v.sort_by_key(|x| {
-                    (x.phase(c) == CoursePhase::Finished, std::cmp::Reverse(x.start), x.code.as_str().to_string())
-                });
+                let order = |p: CoursePhase| match p {
+                    CoursePhase::Running => 0,
+                    CoursePhase::Upcoming => 1,
+                    CoursePhase::Finished => 2,
+                };
+                v.sort_by_key(|x| (order(x.phase(c)), std::cmp::Reverse(x.start), x.code.as_str().to_string()));
                 Ok(v.into_iter()
                     .map(|co| {
                         let mut own: Vec<_> = asg.iter().filter(|a| a.course_id.id == co.meta.id).collect();
@@ -841,10 +844,7 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
                 .saved(g(|d| keys(&d.resources))),
         );
     if d.is_some() {
-        // Kind and title are set when the session is created.
-        for i in [0, 1, 3] {
-            f.fields[i] = f.fields[i].clone().read_only();
-        }
+        f.fields[0] = f.fields[0].clone().read_only();
     } else {
         let now = cx.clock.now_civil();
         let start = now
@@ -922,6 +922,10 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
         macro_rules! lists {
             ($s:expr) => {{
                 let mut s = $s;
+                if v.changed(1) || v.changed(3) {
+                    s = v.at(3, s.try_update(c, kind, title))?;
+                    out.push(("update", s.data().clone()));
+                }
                 if v.changed(2) {
                     s = v.at(2, s.set_location(c, loc))?;
                     out.push(("set_location", s.data().clone()));
