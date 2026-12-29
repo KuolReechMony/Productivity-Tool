@@ -918,7 +918,7 @@ fn film_details(db: &Db, net: &Net, job: &str) -> Outcome {
     if ok == 0 {
         return Err(errors.into_keys().next().unwrap_or_default());
     }
-    Ok(format!("details for {ok} films"))
+    Ok(format!("details for {ok} {}", if ok == 1 { "film" } else { "films" }))
 }
 
 /// True if the integration of `s` exists, is enabled and (if it needs one) has a key.

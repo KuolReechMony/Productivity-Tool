@@ -82,19 +82,19 @@ fn built_in_teams_sync_and_see_matches_and_f1() {
     // Built in, read-only: nothing to add or remove.
     assert!(t.ws.rows.len() > 50, "every built-in team is listed");
     assert_eq!(t.ws.actions(), [(Action::Sync, t.ws.actions()[0].1)]);
-    assert!(t.ws.rows.iter().all(|r| r.cells[3].text != "found"), "not matched to the provider yet");
+    assert!(t.ws.rows.iter().all(|r| r.cells[3].text != "Found"), "not matched to the provider yet");
     t.act(Action::Sync);
     t.ok();
     let state = |t: &T, list: &str, name: &str| {
         t.ws.rows.iter().find(|r| r.cells[0].text == list && r.title == name).map(|r| r.cells[3].text.clone())
     };
-    assert_eq!(state(&t, "Favourite", "Liverpool").as_deref(), Some("found"));
-    assert_eq!(state(&t, "England", "Chelsea FC").as_deref(), Some("found"), "\"FC\" doesn't matter");
-    assert_eq!(state(&t, "England", "Arsenal").as_deref(), Some("found"), "the men's team, not Arsenal Women");
-    assert_eq!(state(&t, "Spain", "Real Madrid").as_deref(), Some("found"));
-    assert_eq!(state(&t, "National", "USA").as_deref(), Some("found"), "USA is United States");
-    assert_eq!(state(&t, "National", "England").as_deref(), Some("not found yet"), "never the U21 side");
-    assert_eq!(state(&t, "England", "Brentford").as_deref(), Some("not found yet"));
+    assert_eq!(state(&t, "Favourite", "Liverpool").as_deref(), Some("Found"));
+    assert_eq!(state(&t, "England", "Chelsea FC").as_deref(), Some("Found"), "\"FC\" doesn't matter");
+    assert_eq!(state(&t, "England", "Arsenal").as_deref(), Some("Found"), "the men's team, not Arsenal Women");
+    assert_eq!(state(&t, "Spain", "Real Madrid").as_deref(), Some("Found"));
+    assert_eq!(state(&t, "National", "USA").as_deref(), Some("Found"), "USA is United States");
+    assert_eq!(state(&t, "National", "England").as_deref(), Some("Not found yet"), "never the U21 side");
+    assert_eq!(state(&t, "England", "Brentford").as_deref(), Some("Not found yet"));
     assert!(t.ws.messages.iter().any(|m| m.contains("not found at the provider") && m.contains("Brentford")));
 
     t.go(Module::Feeds, "Soccer");
@@ -111,7 +111,7 @@ fn built_in_teams_sync_and_see_matches_and_f1() {
         "this season: live and coming first, then finished, latest first; Burnley isn't listed and May is last season"
     );
     let live = t.ws.rows.iter().find(|r| r.status == "Live").expect("live match");
-    assert_eq!(live.cells[0].text, "63'");
+    assert_eq!((live.cells[0].text.as_str(), live.cells[4].text.as_str()), ("08:00", "63'"));
     assert_eq!(live.cells[2].text, "1 – 1");
     t.act(Action::CycleMatches);
     assert_eq!(t.ws.view().title_extra().as_deref(), Some("favourite"));
@@ -145,6 +145,14 @@ fn built_in_teams_sync_and_see_matches_and_f1() {
     ] {
         assert!(screen.contains(want), "details show {want}:\n{screen}");
     }
+
+    // Following tells what is next for a team, and how its last matches went.
+    t.go(Module::Feeds, "Following");
+    let ars = text(t.ws.rows.iter().find(|r| r.title == "Arsenal").unwrap());
+    assert!(ars.contains("none known yet") && ars.contains("D   0 – 0   Chelsea FC (away)"), "{ars}");
+    assert!(ars.contains("L   2 – 1   Liverpool (away)"), "{ars}");
+    let che = text(t.ws.rows.iter().find(|r| r.title == "Chelsea FC").unwrap());
+    assert!(che.contains("Against Liverpool (away)") && che.contains("Kickoff 2026-12-19 15:00"), "{che}");
 
     t.go(Module::Feeds, "F1");
     t.ws.set_http(Arc::new(http.clone()));
@@ -190,12 +198,15 @@ fn built_in_teams_sync_and_see_matches_and_f1() {
         [
             ("Today", "63'", "Real Madrid 1–1 Liverpool"),
             ("Sat 19 Dec", "15:00", "Liverpool – Chelsea FC"),
-            ("", "15:00", "Desert Night Grand Prix · Qualifying"),
+            ("Sat 19 Dec", "15:00", "Desert Night Grand Prix · Qualifying"),
             ("Sun 20 Dec", "15:00", "Desert Night Grand Prix · Race"),
         ]
     );
     assert_eq!(t.ws.rows[1].cells[3].text, "Premier League · Matchday 17", "the round, when the provider gives it");
-    assert!(t.ws.rows[2].details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Circuit" && !v.is_empty())));
+    // These replies name neither the track nor the country.
+    let details = &t.ws.rows[2].details;
+    assert!(details.iter().any(|d| matches!(d, Detail::Kv(k, _, _) if k == "Round")));
+    assert!(!details.iter().any(|d| matches!(d, Detail::Kv(k, v, _) if k == "Circuit" || v.contains('?'))));
 }
 
 #[test]
