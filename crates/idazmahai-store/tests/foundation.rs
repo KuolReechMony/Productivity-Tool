@@ -44,7 +44,7 @@ async fn primitives_round_trip() {
         c,
         s("Ana"),
         Some(Email::parse("ana@example.com").unwrap()),
-        Some((PhoneNumber::parse("+13125550100").unwrap(), Availability::parse("Mo-Fr 09:00-17:00").unwrap())),
+        Some((PhoneNumber::parse("+13125550100").unwrap(), Some(Availability::parse("Mo-Fr 09:00-17:00").unwrap()))),
     )
     .unwrap();
     let res = Resource::try_new(c, s("Docs"), url::Url::parse("https://example.com/x").unwrap(), None).unwrap();
@@ -389,7 +389,7 @@ fn contact(c: &dyn Clock, name: &str, email: Option<&str>, phone: Option<&str>) 
         c,
         s(name),
         email.map(|e| Email::parse(e).unwrap()),
-        phone.map(|p| (PhoneNumber::parse(p).unwrap(), Availability::parse("24/7").unwrap())),
+        phone.map(|p| (PhoneNumber::parse(p).unwrap(), None)),
     )
     .unwrap()
 }
@@ -432,11 +432,11 @@ async fn rule_rs1_resource_links_unique_after_normalisation() {
 // ── DB backstops (raw SQL bypassing Rust) ───────────────────────
 
 #[tokio::test]
-async fn rule_c1_db_rejects_phone_without_availability() {
+async fn rule_c1_db_rejects_hours_without_a_phone_number() {
     let t = store().await;
     let id = t.store.clock().new_id();
     let e = sqlx::query(
-        "INSERT INTO contacts (id, created_at, updated_at, name, phone_no) VALUES (?, 0, 0, 'x', '+13125550100')",
+        "INSERT INTO contacts (id, created_at, updated_at, name, phone_availability) VALUES (?, 0, 0, 'x', '24/7')",
     )
     .bind(id.0)
     .execute(t.store.raw_writer())

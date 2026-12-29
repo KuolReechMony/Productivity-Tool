@@ -3,6 +3,7 @@
 //! migration's checksum; a new migration adds its line here, and an edited one fails.
 
 use idazmahai_store::store::MIGRATOR;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 /// `(version, SHA-384 of the file, hex)` for every released migration.
 const RELEASED: &[(i64, &str)] = &[
@@ -22,6 +23,7 @@ const RELEASED: &[(i64, &str)] = &[
     (14, "f33fc19456aef7e3706ed78846019de22dca1af104410284b786a19bca3cbd8b5a054cd574ff3cdb2d293f2c6c4bd148"),
     (15, "a97c2a0ab9d8f782c18f4926f4469b367fba3f2b661440eb8f668897a386422f0a8cfa8c1fea391d18f2977e7ea6a01b"),
     (16, "07ea0ecf52fb6a277e022ff1ba691dc6079163b603466c58ea1521cd6b1c0afcb16f4e6b0df7bc9b31d706a80da67472"),
+    (17, "283118e9fc366f7cd998a857ed3146ec16714e13b4bd62a450df08b05c8d62db4e1d03bdc301c94835ede54ac21f7f05"),
 ];
 
 fn hex(b: &[u8]) -> String {
@@ -58,4 +60,36 @@ fn migrations_keep_lf_line_endings() {
             m.version
         );
     }
+}
+
+/// Migration 17 rebuilds the contacts: they and all that points at them stay, and foreign keys are
+/// on again after it.
+#[tokio::test]
+async fn contacts_and_their_uses_survive_the_new_hours_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = SqliteConnectOptions::new().filename(dir.path().join("x.db")).create_if_missing(true);
+    let db = SqlitePoolOptions::new().max_connections(1).connect_with(options.foreign_keys(true)).await.unwrap();
+    MIGRATOR.run_to(16, &db).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO contacts (id, created_at, updated_at, name, email, phone_no, phone_availability)
+           VALUES (zeroblob(16), 1, 2, 'Ana', 'ana@example.com', '+13125550100', '24/7');
+         INSERT INTO lent_items (id, created_at, updated_at, title, description, direction, contact_id, checked_out_at, tz)
+           VALUES (randomblob(16), 1, 2, 'Drill', 'Blue', 'LentOut', zeroblob(16), '2026-12-14T10:00:00', 'UTC');",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    MIGRATOR.run(&db).await.unwrap();
+    let kept: (String, String, String, i64) = sqlx::query_as(
+        "SELECT c.name, c.phone_no, c.phone_availability, (SELECT count(*) FROM lent_items l WHERE l.contact_id = c.id)
+         FROM contacts c",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(kept, ("Ana".into(), "+13125550100".into(), "24/7".into(), 1));
+    sqlx::raw_sql("UPDATE contacts SET phone_availability = NULL").execute(&db).await.unwrap();
+    let gone = sqlx::raw_sql("DELETE FROM contacts").execute(&db).await;
+    assert!(gone.unwrap_err().to_string().contains("FOREIGN KEY"), "foreign keys are on again");
+    assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&db).await.unwrap().is_empty());
 }

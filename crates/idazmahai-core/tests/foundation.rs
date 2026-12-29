@@ -187,15 +187,18 @@ fn rule_tg2_no_duplicate_refs() {
 }
 
 #[test]
-fn rule_c1_phone_and_availability_set_together() {
+fn rule_c1_hours_need_a_phone_number() {
     let c = clock();
-    let phone = (PhoneNumber::parse("+13125550100").unwrap(), Availability::parse("Mo-Fr 09:00-17:00").unwrap());
-    let ct = Contact::try_new(&c, s("Ana"), None, Some(phone)).unwrap();
+    let (phone, hours) =
+        (PhoneNumber::parse("+13125550100").unwrap(), Availability::parse("Mo-Fr 09:00-17:00").unwrap());
+    let ct = Contact::try_new(&c, s("Ana"), None, Some((phone.clone(), Some(hours.clone())))).unwrap();
     assert!(ct.phone_no().is_some() && ct.phone_availability().is_some());
+    let ct = ct.set_phone(&c, Some((phone.clone(), None))).unwrap();
+    assert!(ct.phone_no().is_some() && ct.phone_availability().is_none());
+    assert!(Contact::from_parts(ct.meta.clone(), s("Ana"), None, Some(phone), None).is_ok());
     let ct = ct.set_phone(&c, None).unwrap();
     assert!(ct.phone_no().is_none() && ct.phone_availability().is_none());
-    let bad =
-        Contact::from_parts(ct.meta.clone(), s("Ana"), None, Some(PhoneNumber::parse("+13125550100").unwrap()), None);
+    let bad = Contact::from_parts(ct.meta.clone(), s("Ana"), None, None, Some(hours));
     assert!(bad.unwrap_err().has_rule("C1"));
 }
 

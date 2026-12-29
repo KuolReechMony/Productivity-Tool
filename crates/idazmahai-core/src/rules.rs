@@ -247,7 +247,7 @@ pub const RULES: &[Rule] = &[
         id: "C1",
         area: "Contact",
         check: Check::Always,
-        text: "`phone_no.is_some() == phone_availability.is_some()`",
+        text: "`phone_availability.is_none() || phone_no.is_some()`: hours need a number, a number doesn't need hours.",
     },
     Rule { id: "C2", area: "Contact", check: Check::Always, text: "`name.to_lowercase()` is UNIQUE" },
     Rule { id: "C3", area: "Contact", check: Check::Always, text: "`email` is UNIQUE when `Some`" },

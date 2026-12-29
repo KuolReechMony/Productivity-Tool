@@ -170,7 +170,7 @@ pub fn check_no_duplicate_refs<T>(rule: &'static str, refs: &[crate::ids::Ref<T>
 // ───────────────────────────── Contact ─────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// A person. **C1** (phone + availability together) is kept by construction: the two phone fields are private and only set as a pair. **C2**–**C4** (unique name, email, phone) are store-enforced.
+/// A person. **C1** (availability only with a phone number) is kept by construction: the two phone fields are private and only set together. **C2**–**C4** (unique name, email, phone) are store-enforced.
 pub struct Contact {
     /// Record header.
     pub meta: Meta,
@@ -193,14 +193,14 @@ impl Record for Contact {
 }
 
 impl Contact {
-    /// **C1**: phone number and its availability are set together.
+    /// **C1**: availability is only given with a phone number.
     pub fn try_new(
         clock: &dyn Clock,
         name: NonEmptyString,
         email: Option<Email>,
-        phone: Option<(PhoneNumber, Availability)>,
+        phone: Option<(PhoneNumber, Option<Availability>)>,
     ) -> DomainResult<Self> {
-        let (phone_no, phone_availability) = phone.map_or((None, None), |(p, a)| (Some(p), Some(a)));
+        let (phone_no, phone_availability) = phone.map_or((None, None), |(p, a)| (Some(p), a));
         Ok(Self { meta: Meta::new(clock), name, email, phone_no, phone_availability })
     }
     /// Rebuilds from stored columns, checking **C1**.
@@ -211,8 +211,8 @@ impl Contact {
         phone_no: Option<PhoneNumber>,
         phone_availability: Option<Availability>,
     ) -> DomainResult<Self> {
-        if phone_no.is_some() != phone_availability.is_some() {
-            return Err(DomainError::rule("C1", "phone number and phone availability must be set together"));
+        if phone_availability.is_some() && phone_no.is_none() {
+            return Err(DomainError::rule("C1", "reachable hours need a phone number"));
         }
         Ok(Self { meta, name, email, phone_no, phone_availability })
     }
@@ -220,7 +220,7 @@ impl Contact {
     pub fn phone_no(&self) -> Option<&PhoneNumber> {
         self.phone_no.as_ref()
     }
-    /// When the contact can be phoned; always set together with the number (**C1**).
+    /// When the contact can be phoned, if known; only with a number (**C1**).
     pub fn phone_availability(&self) -> Option<&Availability> {
         self.phone_availability.as_ref()
     }
@@ -238,10 +238,14 @@ impl Contact {
         self.meta.touch(clock);
         Ok(self)
     }
-    /// Sets or clears the phone number and its availability together (**C1**).
-    pub fn set_phone(mut self, clock: &dyn Clock, phone: Option<(PhoneNumber, Availability)>) -> DomainResult<Self> {
+    /// Sets or clears the phone number, with its availability if known (**C1**).
+    pub fn set_phone(
+        mut self,
+        clock: &dyn Clock,
+        phone: Option<(PhoneNumber, Option<Availability>)>,
+    ) -> DomainResult<Self> {
         self.meta.ensure_active()?;
-        (self.phone_no, self.phone_availability) = phone.map_or((None, None), |(p, a)| (Some(p), Some(a)));
+        (self.phone_no, self.phone_availability) = phone.map_or((None, None), |(p, a)| (Some(p), a));
         self.meta.touch(clock);
         Ok(self)
     }
