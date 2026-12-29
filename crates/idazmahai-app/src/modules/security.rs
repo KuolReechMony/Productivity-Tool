@@ -244,6 +244,7 @@ impl Security {
                 drop(slot);
                 self.reveal(w, window, cx);
             }
+            "alt-c" if p.setup.is_some() => self.copy_setup(s, cx),
             "escape" => {
                 drop(slot);
                 self.close(s, window, cx);
@@ -261,6 +262,14 @@ impl Security {
                 let hide = x.hidden() && p.revealed != Some(*x);
                 l.update(cx, |l, cx| l.set_masked(hide, window, cx));
             }
+        }
+    }
+
+    fn copy_setup(&self, s: &mut Shell, cx: &mut Context<Shell>) {
+        if let Some((_, text)) = self.panel.borrow().as_ref().and_then(|p| p.setup.as_ref()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.expose_secret().to_string()));
+            s.ws.toast("copied: clear the clipboard once it is in the app", false);
+            cx.notify();
         }
     }
 
@@ -326,7 +335,6 @@ impl Security {
                         .child(div().font_family(MONO).text_color(accent()).child(n))
                         .child(div().font_weight(FontWeight::MEDIUM).child(what))
                 };
-                let copy = SecretString::from(text.expose_secret().to_string());
                 div().flex().gap_6().child(qr(squares.clone())).child(
                     div()
                         .flex_1()
@@ -352,14 +360,10 @@ impl Security {
                                         .text_size(px(12.))
                                         .child(in_fours(text.expose_secret())),
                                 )
-                                .child(button("copy-setup", "Copy", "", Btn::Plain).on_click(cx.listener(
-                                    move |s, _, _, cx| {
-                                        let text = copy.expose_secret().to_string();
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                        s.ws.toast("copied: clear the clipboard once it is in the app", false);
-                                        cx.notify();
-                                    },
-                                ))),
+                                .child(button("copy-setup", "Copy", "Alt+C", Btn::Plain).on_click({
+                                    let me = self.clone();
+                                    cx.listener(move |s, _, _, cx| me.copy_setup(s, cx))
+                                })),
                         )
                         .child(div().h_1())
                         .child(step("2", "Enter the six digits it shows"))

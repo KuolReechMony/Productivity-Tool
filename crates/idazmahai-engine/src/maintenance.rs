@@ -70,6 +70,47 @@ pub fn backup(paths: &Paths, config: &Config, clock: Arc<dyn Clock>) -> Result<P
     Ok(target)
 }
 
+/// A snapshot in the backups folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    /// When it was made: `2026-12-28 03:00`.
+    pub made: String,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+/// The snapshots there are, newest first.
+pub fn backups(paths: &Paths) -> Vec<Backup> {
+    let mut all: Vec<Backup> = std::fs::read_dir(paths.backups())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let name = e.file_name().into_string().ok()?;
+            let stamp = name.strip_prefix("idazmahai-")?.strip_suffix(".db")?;
+            let (day, time) = stamp.split_once('_')?;
+            let made = format!("{day} {}:{}", time.get(..2)?, time.get(2..4)?);
+            Some(Backup { made, size: e.metadata().ok()?.len() })
+        })
+        .collect();
+    all.sort_by(|a, b| b.made.cmp(&a.made));
+    all
+}
+
+/// Checks an open database: every page, and every link between records. The error is what is
+/// wrong with it.
+pub fn check(db: &Db) -> Result<()> {
+    let (pages, links) = db.block_on(async {
+        let mut c = db.store().read().await?;
+        let pages: String = sqlx::query_scalar("PRAGMA integrity_check").fetch_one(&mut *c).await?;
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check").fetch_one(&mut *c).await?;
+        anyhow::Ok((pages, links))
+    })?;
+    anyhow::ensure!(pages == "ok", "the database is damaged: {pages}");
+    anyhow::ensure!(links == 0, "{links} links between records are broken");
+    Ok(())
+}
+
 /// Keeps the newest `keep` `idazmahai-*.db` files in `dir` (names sort by time).
 fn prune(dir: &Path, keep: usize) -> Result<()> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
@@ -101,7 +142,7 @@ mod tests {
         assert!(doctor(&paths, &config, clock.clone()).unwrap().contains("No database yet"));
         assert!(backup(&paths, &config, clock.clone()).is_err());
         paths.ensure_data_dir().unwrap();
-        drop(Db::open(&paths.db(), clock.clone()).unwrap());
+        check(&Db::open(&paths.db(), clock.clone()).unwrap()).unwrap();
         let report = doctor(&paths, &config, clock.clone()).unwrap();
         let line = |k: &str| report.lines().find(|l| l.starts_with(k)).unwrap_or_default().to_string();
         assert!(line("integrity").ends_with("ok") && line("foreign keys").ends_with("ok"), "{report}");

@@ -32,6 +32,7 @@ use crate::feeds::jobs::{self, Outcome};
 use crate::feeds::worker::Worker;
 use crate::form::{Form, Opt, Out, plain};
 use crate::modules;
+use crate::options::{self, Allowed, Choice, Options};
 use crate::records::{self, Op};
 use crate::screen::{Act, Ask, Ctx, Flow, Item, Key, ModuleDef, Peek, Secret, View, store_msg};
 use crate::secret::{SecretKind, write_secret};
@@ -146,6 +147,12 @@ pub struct Workspace {
     peek: Option<(Peek, Timestamp)>,
     /// Which columns each table shows.
     pub columns: Columns,
+    /// The other choices of each module's settings.
+    pub options: Options,
+    /// The option whose new value is being asked for.
+    changing: Option<&'static str>,
+    /// Why the current list couldn't be loaded, if it couldn't.
+    pub load_error: Option<String>,
 }
 
 /// A vault result in plain words: storage errors and refusals alike.
@@ -227,6 +234,9 @@ impl Workspace {
             undo: None,
             peek: None,
             columns: Columns::default(),
+            options: Options::default(),
+            changing: None,
+            load_error: None,
             db,
         })
     }
@@ -237,7 +247,7 @@ impl Workspace {
 
     /// What views need to read and write.
     pub fn cx(&self) -> Ctx<'_> {
-        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref() }
+        Ctx { db: &self.db, clock: &*self.clock, net: self.net.as_ref(), options: &self.options }
     }
 
     /// The database.
@@ -359,6 +369,7 @@ impl Workspace {
 
     fn unlocked_with(&mut self, key: DataKey) {
         self.key = Some(key);
+        self.open_default_tabs();
         self.start_feeds();
         // Series instances due by now (G2); errors are shown but don't get in the way.
         if let Err(e) = self.db.write(async |tx| tx.generate_all().await) {
@@ -529,11 +540,12 @@ impl Workspace {
         self.left = modules::notifications::pending(&self.cx()).map_or(0, |v| v.len());
         let keep = self.selected().map(|i| i.id);
         let r = self.view().load(&self.cx(), self.show_archived);
-        self.all_rows = match r {
-            Ok(v) => v,
+        (self.all_rows, self.load_error) = match r {
+            Ok(v) => (v, None),
             Err(e) => {
-                self.toast(store_msg(&e), true);
-                vec![]
+                let m = store_msg(&e);
+                self.toast(m.clone(), true);
+                (vec![], Some(m))
             }
         };
         self.refilter();
@@ -645,7 +657,7 @@ impl Workspace {
         self.details = false;
         self.search.clear();
         self.status_filter = None;
-        self.sort = None;
+        self.sort = self.default_sort();
         self.reload();
     }
 
@@ -697,6 +709,70 @@ impl Workspace {
         if let Err(e) = self.columns.set(&table, &c, on) {
             self.toast(format!("{e:#}"), true);
         }
+    }
+
+    // ───────────────────────────── settings ─────────────────────────────
+
+    /// The current module's options, in order.
+    pub fn choices(&self) -> Vec<Choice> {
+        options::of(self.module())
+    }
+
+    /// The value of one of the current module's options.
+    pub fn choice_value(&self, c: &Choice) -> String {
+        self.options.value(self.module().module, c, &*self.clock)
+    }
+
+    /// Changes one of the current module's options: flips a switch, or asks for the new value.
+    pub fn change_choice(&mut self, key: &str) -> Next {
+        let Some(c) = self.choices().into_iter().find(|c| c.key == key) else { return Next::Done };
+        let now = self.choice_value(&c);
+        if matches!(c.allowed, Allowed::Switch(_)) {
+            self.set_choice(&c, if now == "yes" { "no" } else { "yes" });
+            return Next::Done;
+        }
+        self.changing = Some(c.key);
+        Next::Ask(c.ask(&now), None)
+    }
+
+    fn answer_option(&mut self, text: &str) {
+        let Some(c) = self.choices().into_iter().find(|c| Some(c.key) == self.changing) else { return };
+        match c.problem(text, &*self.clock) {
+            Some(m) => self.toast(m, true),
+            None => self.set_choice(&c, text),
+        }
+    }
+
+    fn set_choice(&mut self, c: &Choice, value: &str) {
+        let m = self.module().module;
+        match self.options.set(m, c, value) {
+            Ok(()) => self.toast(format!("✓ {} changed", c.name.to_lowercase()), false),
+            Err(e) => self.toast(format!("{e:#}"), true),
+        }
+        if c.key == options::SORT {
+            self.sort = self.default_sort();
+        }
+        self.reload();
+    }
+
+    /// Every module starts on the tab chosen in its settings.
+    fn open_default_tabs(&mut self) {
+        for (i, m) in self.modules.iter().enumerate() {
+            let tab = self.options.get(m.module, options::TAB);
+            if let Some(v) = tab.and_then(|t| m.views.iter().position(|v| v.name() == t)) {
+                self.subs[i] = v;
+            }
+        }
+        self.sort = self.default_sort();
+    }
+
+    fn default_sort(&self) -> Option<(usize, bool)> {
+        let name = self.options.get(self.module().module, options::SORT)?;
+        let v = self.view();
+        if v.side_list() || v.paged() {
+            return None;
+        }
+        v.columns().iter().position(|c| c.name == name).map(|i| (i, true))
     }
 
     /// Clears search and status filter.
@@ -760,6 +836,10 @@ impl Workspace {
     /// The answer to a question from [`Next::Ask`], about record `item`. There may be another
     /// question after it.
     pub fn answer(&mut self, tag: &'static str, item: Option<Id>, text: &str) -> Next {
+        if tag == options::TAG {
+            self.answer_option(text);
+            return Next::Done;
+        }
         let it = item.and_then(|id| self.rows.iter().find(|r| r.id == id).cloned());
         let a = self.view().answer(&self.cx(), tag, it.as_ref(), text);
         self.apply(a, item)

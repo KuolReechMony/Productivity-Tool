@@ -172,8 +172,8 @@ fn money() {
 fn career() {
     let mut t = fresh();
     t.go(Module::Career, "Prospects");
-    t.new_form(&[(0, "Rust developer"), (1, "Acme"), (2, "Backend role"), (4, "2026-12-16 09:00")]);
-    is(field(&t, 3), "2026-12-16", "any");
+    t.new_form(&[(0, "Rust developer"), (1, "Acme"), (2, "Backend role"), (3, "2026-12-16 09:00")]);
+    is(field(&t, 4), "2026-12-16", "any");
     t.save();
     t.done(Action::MarkReady);
     t.clock.advance(Span::new().days(5));
@@ -218,11 +218,11 @@ fn school() {
     t.set(4, "2027-01-31");
     t.save();
     t.go(Module::College, "Sessions");
-    t.new_form(&[(3, "2026-12-16 09:00")]);
-    is(field(&t, 3), "any", "any");
+    t.new_form(&[(4, "2026-12-16 09:00")]);
+    is(field(&t, 4), "any", "any");
     t.set(0, "CS101");
-    is(field(&t, 3), "2026-12-01", "2027-01-31");
-    is(field(&t, 4), "2026-12-16", "2027-01-31");
+    is(field(&t, 4), "2026-12-01", "2027-01-31");
+    is(field(&t, 5), "2026-12-16", "2027-01-31");
     t.ws.discard();
     t.go(Module::College, "Assignments");
     t.new_form(&[(0, "CS101"), (1, "Homework"), (3, "2026-12-10 09:00"), (4, "2026-12-20 17:00")]);
