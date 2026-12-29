@@ -24,6 +24,7 @@ const RELEASED: &[(i64, &str)] = &[
     (15, "a97c2a0ab9d8f782c18f4926f4469b367fba3f2b661440eb8f668897a386422f0a8cfa8c1fea391d18f2977e7ea6a01b"),
     (16, "07ea0ecf52fb6a277e022ff1ba691dc6079163b603466c58ea1521cd6b1c0afcb16f4e6b0df7bc9b31d706a80da67472"),
     (17, "283118e9fc366f7cd998a857ed3146ec16714e13b4bd62a450df08b05c8d62db4e1d03bdc301c94835ede54ac21f7f05"),
+    (18, "552a433fa7d8fdcee3f646274fd64b9f4892ab785f10596e735a243f3553109139d28717903fca557f211b6e2c1405ad"),
 ];
 
 fn hex(b: &[u8]) -> String {
@@ -91,5 +92,40 @@ async fn contacts_and_their_uses_survive_the_new_hours_rule() {
     sqlx::raw_sql("UPDATE contacts SET phone_availability = NULL").execute(&db).await.unwrap();
     let gone = sqlx::raw_sql("DELETE FROM contacts").execute(&db).await;
     assert!(gone.unwrap_err().to_string().contains("FOREIGN KEY"), "foreign keys are on again");
+    assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&db).await.unwrap().is_empty());
+}
+
+/// Migration 18 rebuilds the course sessions: they, their links and what made them stay.
+#[tokio::test]
+async fn sessions_survive_the_new_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = SqliteConnectOptions::new().filename(dir.path().join("x.db")).create_if_missing(true);
+    let db = SqlitePoolOptions::new().max_connections(1).connect_with(options.foreign_keys(true)).await.unwrap();
+    MIGRATOR.run_to(17, &db).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO courses (id, created_at, updated_at, code, title, term, start, \"end\")
+           VALUES (zeroblob(16), 1, 2, 'CS 1', 'Algorithms', 'Fall', '2026-12-01', '2027-01-31');
+         INSERT INTO resources (id, created_at, updated_at, title, link, link_norm)
+           VALUES (zeroblob(16), 1, 2, 'Slides', 'https://example.com', 'https://example.com');
+         INSERT INTO course_sessions (id, created_at, updated_at, course_id, kind, title, status, start, \"end\", tz, attended, notes)
+           VALUES (zeroblob(16), 1, 2, zeroblob(16), 'Tutorial', 'Heaps', 'Scheduled', '2026-12-02T10:00:00',
+             '2026-12-02T11:00:00', 'UTC', 1, 'Read ch. 3');
+         INSERT INTO course_session_resources VALUES (zeroblob(16), zeroblob(16), 0);",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    assert!(sqlx::raw_sql("UPDATE course_sessions SET kind = 'Recitation'").execute(&db).await.is_err());
+    MIGRATOR.run(&db).await.unwrap();
+    let kept: (String, String, i64, String, String, i64) = sqlx::query_as(
+        "SELECT kind, title, attended, notes, start, (SELECT count(*) FROM course_session_resources) FROM course_sessions",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let want = ("Tutorial".into(), "Heaps".into(), 1, "Read ch. 3".into(), "2026-12-02T10:00:00".into(), 1);
+    assert_eq!(kept, want);
+    sqlx::raw_sql("UPDATE course_sessions SET kind = 'Recitation'").execute(&db).await.unwrap();
+    assert!(sqlx::raw_sql("DELETE FROM courses").execute(&db).await.is_err(), "foreign keys are on again");
     assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&db).await.unwrap().is_empty());
 }

@@ -34,6 +34,7 @@ pub fn views() -> Vec<Box<dyn View>> {
     [Which::Open, Which::Today, Which::Done, Which::Cancelled, Which::All]
         .into_iter()
         .map(|w| Box::new(Tasks(w)) as Box<dyn View>)
+        .chain([super::recurring::tasks()])
         .collect()
 }
 
@@ -99,7 +100,7 @@ fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> 
         d.push(Detail::Attached("Blocks", blocks));
     }
     if t.series.is_some() {
-        d.push(kv("Series", "made by a recurring series"));
+        d.push(kv("Series", "made by a recurring task"));
     }
     if let Some(r) = &t.reopened_from
         && let Some(x) = all.get(&r.id)

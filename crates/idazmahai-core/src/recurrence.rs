@@ -393,7 +393,7 @@ impl Series {
     }
 
     /// **SE8**: the 0-based index of `d` among all occurrences since the anchor (generated and skipped).
-    fn index_of(&self, d: Date) -> u32 {
+    pub fn index_of(&self, d: Date) -> u32 {
         let mut n = 0;
         let mut x = self.anchor_date();
         while x < d {
@@ -425,6 +425,27 @@ impl Series {
             if d > until || !self.allowed(d) {
                 break;
             }
+            if !self.skipped.contains(&d) {
+                out.push(d);
+            }
+            x = d;
+        }
+        out
+    }
+
+    /// Whether there is an occurrence on or after `today`. Schedule mode only.
+    pub fn goes_on(&self, today: Date) -> bool {
+        self.mode == RepeatFrom::Schedule && !self.next_dates(today, 1).is_empty()
+    }
+
+    /// The first `n` occurrences on or after `from`, without skipped ones. Schedule mode only.
+    pub fn next_dates(&self, from: Date, n: usize) -> Vec<Date> {
+        let mut out = vec![];
+        let mut x = from.yesterday().unwrap_or(from);
+        while out.len() < n
+            && let Some(d) = self.pattern.next_after(x, self.anchor_date())
+            && self.allowed(d)
+        {
             if !self.skipped.contains(&d) {
                 out.push(d);
             }

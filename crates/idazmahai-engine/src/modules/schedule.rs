@@ -67,7 +67,7 @@ pub fn describe(s: &Series) -> Option<(SessionKind, String)> {
     let from = s.anchor.time();
     let to = s.offsets.duration.map_or(from, |d| from.wrapping_add(d.0));
     let days = match &s.pattern {
-        Repeat::Weekly { days, .. } => sorted(days).iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "),
+        Repeat::Weekly { days, .. } => day_names(days),
         p => how_often(p),
     };
     let rare = match &s.pattern {
@@ -95,11 +95,9 @@ fn sorted(days: &[Day]) -> Vec<Day> {
     Day::ALL.iter().filter(|d| days.contains(d)).copied().collect()
 }
 
-/// Adds the fields, the first at `at`; `now` are the series the course has.
-pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
-    debug_assert_eq!(f.fields.len(), at);
-    let repeats = [("1", "Every week"), ("2", "Every 2 weeks"), (ONCE, "Once")].map(|(k, l)| Opt::new(k, l));
-    let days = [
+/// The weekdays to choose from.
+pub fn day_opts() -> Vec<Opt> {
+    [
         (Day::Mon, "Monday"),
         (Day::Tue, "Tuesday"),
         (Day::Wed, "Wednesday"),
@@ -108,7 +106,19 @@ pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
         (Day::Sat, "Saturday"),
         (Day::Sun, "Sunday"),
     ]
-    .map(|(d, l)| Opt::new(d.as_str(), l));
+    .map(|(d, l)| Opt::new(d.as_str(), l))
+    .to_vec()
+}
+
+/// `Mon, Wed`.
+pub fn day_names(days: &[Day]) -> String {
+    sorted(days).iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// Adds the fields, the first at `at`; `now` are the series the course has.
+pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
+    debug_assert_eq!(f.fields.len(), at);
+    let repeats = [("1", "Every week"), ("2", "Every 2 weeks"), (ONCE, "Once")].map(|(k, l)| Opt::new(k, l));
     for n in 0..SLOTS {
         let s = now.get(n);
         let t = s.and_then(|s| serde_json::from_value::<SessionTemplate>(s.template.clone()).ok());
@@ -134,7 +144,7 @@ pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
                     .opts(repeats.to_vec())
                     .saved(Some(weeks.to_string())),
             )
-            .field(Field::new("Days", Kind::Multi).req().opts(days.to_vec()).saved(on))
+            .field(Field::new("Days", Kind::Multi).req().opts(day_opts()).saved(on))
             .field(Field::new("Date", Kind::Date).req())
             .field(Field::new("From", Kind::Time).req().saved(from.map(hm)))
             .field(Field::new("To", Kind::Time).req().saved(to.map(hm)))
@@ -258,7 +268,7 @@ impl Plan {
                 _ => None,
             };
             match (old, series) {
-                (Some(id), s) => tx.change_course_series(*id, self.from, s).await?,
+                (Some(id), s) => tx.change_series(*id, self.from, s).await?,
                 (None, Some(s)) => drop(tx.create_series(s).await?),
                 (None, None) => {}
             }

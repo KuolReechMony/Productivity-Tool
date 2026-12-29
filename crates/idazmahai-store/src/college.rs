@@ -526,6 +526,38 @@ impl<'s> WriteTx<'s> {
         Ok(())
     }
 
+    /// Restores a course with the sessions, assignments, requirements and series that were trashed
+    /// together with it.
+    pub async fn restore_course(&mut self, id: Id) -> StoreResult<()> {
+        const TOGETHER: i64 = 10_000_000;
+        let at = self.load::<Course>(id).await?.meta.trashed_at.map(to_micros);
+        let _: Course = self.restore(id).await?;
+        let Some(at) = at else { return Ok(()) };
+        for (table, col) in [
+            ("course_sessions", "course_id"),
+            ("assignments", "course_id"),
+            ("course_requirements", "course_id"),
+            ("series", "parent_id"),
+        ] {
+            let q = format!("SELECT id FROM {table} WHERE {col} = ? AND trashed_at BETWEEN ? AND ?");
+            let rows: Vec<uuid::Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(q.as_str()))
+                .bind(id.0)
+                .bind(at - TOGETHER)
+                .bind(at)
+                .fetch_all(self.conn())
+                .await?;
+            for child in rows.into_iter().map(Id) {
+                match table {
+                    "course_sessions" => drop(self.restore::<CourseSessionData>(child).await?),
+                    "assignments" => self.restore_assignment(child).await?,
+                    "course_requirements" => drop(self.restore::<CourseRequirementData>(child).await?),
+                    _ => drop(self.restore::<Series>(child).await?),
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Saves a new session: its course must be Active (**L4**) and contain the session dates (**CS1**).
     pub async fn create_session(&mut self, s: &CourseSession<Scheduled>) -> StoreResult<()> {
         let d = s.data();

@@ -9,7 +9,7 @@ use idazmahai_core::finance::{FinanceBudget, FinanceTransactionData};
 use idazmahai_core::recurrence::*;
 use idazmahai_core::rules::DomainError;
 use idazmahai_core::tasks::{TaskData, TaskStatus, TzName};
-use idazmahai_core::time::{Date, SpanVal, fmt_datetime, parse_datetime};
+use idazmahai_core::time::{Date, SpanVal, fmt_datetime, instant, parse_datetime};
 use idazmahai_core::{Id, Record, Ref};
 use serde::de::DeserializeOwned;
 use sqlx::SqliteConnection;
@@ -103,7 +103,7 @@ link_sql!(
 impl Repo for Series {
     const TABLE: &'static str = T;
     const TYPED_API: Option<&'static str> =
-        Some("create_series / skip_occurrence / stop_series / edit_future / change_course_series");
+        Some("create_series / skip_occurrence / stop_series / edit_future / change_series");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let r = row(v);
@@ -483,7 +483,7 @@ impl<'s> WriteTx<'s> {
             }
             RepeatFrom::Completion => {
                 let first = s.anchor_date();
-                if s.generated_until < first && !s.skipped.contains(&first) {
+                if s.generated_until < first && !s.skipped.contains(&first) && !self.instance_exists(&s, first).await? {
                     out.push(self.create_instance(&s, first).await?);
                 }
                 first.max(s.generated_until)
@@ -708,6 +708,14 @@ impl<'s> WriteTx<'s> {
             if e.has_rule("T5") || e.has_rule("T3") { Ok(()) } else { Err(e) }
         })?;
         self.save_raw("edit_future", &s, &old).await?;
+        // An instance that was edited on its own stays, so the new series makes no other for its date.
+        for i in self.instances_from(&s, from).await? {
+            let ours = new.pattern.matches(i.occurrence, new.anchor_date()) && !new.skipped.contains(&i.occurrence);
+            if !i.movable && ours {
+                new.skipped.push(i.occurrence);
+            }
+        }
+        new.skipped.sort();
         // The new series covers what the old one had generated from `from` onwards.
         new.generated_until = s.generated_until.max(new.generated_until);
         self.create_raw(&new).await?;
@@ -737,75 +745,164 @@ impl<'s> WriteTx<'s> {
         Ok(new.meta.id)
     }
 
-    /// Replaces a session or assignment series by `new` from `from` on ("this and following", with
-    /// new times, days and dates as well), or just ends it there. Untouched instances whose date
-    /// `new` still has are updated in place, so what was added to them stays; other untouched ones
-    /// are trashed. An instance that was edited on its own, attended, cancelled, handed in or
-    /// deleted, or a session that has begun, stays as it is, and `new` leaves its date out.
-    pub async fn change_course_series(&mut self, id: Id, from: Date, new: Option<&Series>) -> StoreResult<()> {
+    /// Replaces a task, event, session or assignment series by `new` from `from` on ("this and
+    /// following", with new times, days and dates as well), or just ends it there. Untouched
+    /// instances whose date `new` still has are updated in place, so what was added to them stays;
+    /// other untouched ones are trashed. An instance that was edited on its own, begun, finished,
+    /// cancelled or deleted stays as it is, and `new` leaves its date out. The old series is
+    /// archived when there is a new one.
+    pub async fn change_series(&mut self, id: Id, from: Date, new: Option<&Series>) -> StoreResult<()> {
         let s = self.series(id).await?;
-        let course = match new {
-            Some(n) if (n.target, n.parent_id) != (s.target, s.parent_id) => {
-                return Err(DomainError::rule("SE6", "a series stays with its course").into());
-            }
+        if !matches!(
+            s.target,
+            SeriesTarget::Task | SeriesTarget::Event | SeriesTarget::CourseSession | SeriesTarget::Assignment
+        ) {
+            return Err(DomainError::invalid("series", "can't be changed this way").into());
+        }
+        if new.is_some_and(|n| (n.target, n.parent_id) != (s.target, s.parent_id)) {
+            return Err(DomainError::rule("SE6", "a series stays with its course").into());
+        }
+        let mut new = new.cloned();
+        let course = match &new {
             Some(n) => self.series_course(n).await?,
             None => None,
         };
-        let mut new = new.cloned().zip(course);
-        let (mut reused, mut dropped, mut kept) = (vec![], vec![], vec![]);
+        let chained = new.as_ref().is_some_and(|n| n.mode == RepeatFrom::Completion);
+        let (mut reused, mut dropped, mut kept, mut linked) = (vec![], vec![], vec![], vec![]);
         for i in self.instances_from(&s, from).await? {
-            let on = new.as_ref().is_some_and(|(n, _)| {
-                let until = |e: SeriesEnd| !matches!(e, SeriesEnd::Until(d) if i.occurrence > d);
-                n.pattern.matches(i.occurrence, n.anchor_date()) && until(n.end)
+            let on = new.as_ref().is_some_and(|n| {
+                let ends = matches!(n.end, SeriesEnd::Until(d) if i.occurrence > d);
+                n.pattern.matches(i.occurrence, n.anchor_date()) && !ends
             });
             if !i.movable || self.has_begun(&s, i.id).await? {
-                kept.push(i.occurrence);
-            } else if on && !s.skipped.contains(&i.occurrence) {
+                // The next task comes when this one is finished, so it has to know the new series.
+                if chained && self.is_open_task(i.id).await? {
+                    linked.push(i);
+                } else {
+                    kept.push(i.occurrence);
+                }
+            } else if on && !s.skipped.contains(&i.occurrence) && !(chained && !reused.is_empty()) {
                 reused.push(i);
             } else {
                 dropped.push(i.id);
             }
         }
-        if let Some((n, course)) = &mut new {
+        if let Some(n) = &mut new {
             kept.extend(s.skipped.iter().copied());
             kept.extend(n.skipped.iter().copied());
             kept.retain(|d| n.pattern.matches(*d, n.anchor_date()));
             kept.sort();
             kept.dedup();
             n.skipped = kept;
+            if let Some(last) = linked.iter().map(|i| i.occurrence).max() {
+                n.generated_until = n.generated_until.max(last).max(n.anchor_date());
+            }
             n.validate(self.clock())?;
-            n.check_template(self.clock(), Some(course))?;
+            n.check_template(self.clock(), course.as_ref())?;
             self.create_raw(n).await?;
         }
         for i in dropped {
             self.trash_instance(&s, i).await?;
         }
-        if let Some((n, course)) = &new {
+        if let Some(n) = &new {
             for i in reused {
-                self.move_course_instance(n, course, i.id, i.occurrence).await?;
+                match &course {
+                    Some(c) => self.move_course_instance(n, c, i.id, i.occurrence).await?,
+                    None => self.move_instance(n, i.id, i.occurrence).await?,
+                }
+            }
+            for i in linked {
+                let before: TaskData = self.load(i.id).await?;
+                let mut after = before.clone();
+                let link = SeriesLink { series_id: Ref::new(n.meta.id), occurrence: i.occurrence, detached: true };
+                after.series = Some(link);
+                self.save_raw("edit_future", &before, &after).await?;
             }
         }
         if from > s.anchor_date() {
             let after = s.clone().try_stop(self.clock(), from)?;
             self.save_raw("stop", &s, &after).await?;
-        } else {
-            let _: Series = self.trash(id).await?;
         }
-        if let Some((n, _)) = &new {
+        if let Some(n) = &new {
+            let _: Series = self.archive(id).await?;
             self.generate_series(n.meta.id).await?;
+        } else if from <= s.anchor_date() {
+            let _: Series = self.trash(id).await?;
         }
         Ok(())
     }
 
-    /// Whether this is a session that has started, or is over.
-    async fn has_begun(&mut self, s: &Series, id: Id) -> StoreResult<bool> {
-        if s.target != SeriesTarget::CourseSession {
-            return Ok(false);
+    /// Leaves out occurrence `d`: its untouched instance goes to the trash, or is never made.
+    pub async fn skip_date(&mut self, id: Id, d: Date) -> StoreResult<()> {
+        let s = self.series(id).await?;
+        if let Some(i) = self.instances_from(&s, d).await?.into_iter().find(|i| i.occurrence == d) {
+            if !i.movable || self.has_begun(&s, i.id).await? {
+                return Err(DomainError::rule("SE4", "that one was begun or changed already: cancel it instead").into());
+            }
+            self.trash_instance(&s, i.id).await?;
         }
-        let d = CourseSessionData::get(self.conn(), id)
-            .await?
-            .ok_or(StoreError::NotFound { record_type: "CourseSession", id })?;
-        Ok(d.start.to_zoned(d.tz.tz()).is_ok_and(|z| z.timestamp() <= self.clock().now()))
+        let after = s.clone().try_record_purged(self.clock(), d)?;
+        self.save_raw("skip_occurrence", &s, &after).await
+    }
+
+    /// Takes [`WriteTx::skip_date`] back; an instance that is still in the trash comes back.
+    pub async fn unskip_date(&mut self, id: Id, d: Date) -> StoreResult<()> {
+        let s = self.series(id).await?;
+        self.unskip_occurrence(id, d).await?;
+        if let Some(i) = self.instances_from(&s, d).await?.into_iter().find(|i| i.occurrence == d) {
+            match s.target {
+                SeriesTarget::Task => {
+                    if self.load::<TaskData>(i.id).await?.meta.trashed_at.is_some() {
+                        let _: TaskData = self.restore(i.id).await?;
+                    }
+                }
+                SeriesTarget::Event => {
+                    if self.load::<EventData>(i.id).await?.meta.trashed_at.is_some() {
+                        let _: EventData = self.restore(i.id).await?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Trashes a task or event series that has ended. What it made stays.
+    pub async fn trash_ended_series(&mut self, id: Id) -> StoreResult<()> {
+        let s = self.series(id).await?;
+        let mut on = s.goes_on(self.clock().today());
+        if s.mode == RepeatFrom::Completion {
+            for i in self.instances_from(&s, s.anchor_date()).await? {
+                on |= self.is_open_task(i.id).await?;
+            }
+        }
+        if on && s.meta.is_active() {
+            return Err(DomainError::invalid("series", "it still repeats: stop it first").into());
+        }
+        let _: Series = self.trash(id).await?;
+        Ok(())
+    }
+
+    /// A task that isn't finished, cancelled or in the trash.
+    async fn is_open_task(&mut self, id: Id) -> StoreResult<bool> {
+        let t: TaskData = self.load(id).await?;
+        Ok(t.meta.is_active() && t.status.is_open())
+    }
+
+    /// Whether this is an event or session that has started, or is over.
+    async fn has_begun(&mut self, s: &Series, id: Id) -> StoreResult<bool> {
+        let (start, tz) = match s.target {
+            SeriesTarget::CourseSession => {
+                let d: CourseSessionData = self.load(id).await?;
+                (d.start, d.tz)
+            }
+            SeriesTarget::Event => {
+                let d: EventData = self.load(id).await?;
+                (d.start, d.tz)
+            }
+            _ => return Ok(false),
+        };
+        Ok(instant(start, &tz.tz()) <= self.clock().now())
     }
 
     /// Gives an untouched session or assignment what the series `new` would make for `d`.
@@ -902,6 +999,9 @@ impl<'s> WriteTx<'s> {
     /// transaction, so later series edits don't recreate it. Called by `purge`.
     pub(crate) async fn record_purged_occurrence(&mut self, series: Id, occurrence: &str) -> StoreResult<()> {
         let Some(s) = Series::get(self.conn(), series).await? else { return Ok(()) };
+        if !s.meta.is_active() {
+            return Ok(());
+        }
         let d = date(T, occurrence)?;
         let after = s.clone().try_record_purged(self.clock(), d)?;
         if after != s {

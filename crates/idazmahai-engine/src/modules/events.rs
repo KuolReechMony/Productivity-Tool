@@ -138,6 +138,7 @@ pub fn views() -> Vec<Box<dyn View>> {
     [Which::Upcoming, Which::Today, Which::Past, Which::Cancelled, Which::Calendar]
         .into_iter()
         .map(|which| Box::new(Events { which, week: Week::default() }) as Box<dyn View>)
+        .chain([super::recurring::events()])
         .collect()
 }
 

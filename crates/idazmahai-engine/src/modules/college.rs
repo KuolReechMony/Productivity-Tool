@@ -675,7 +675,7 @@ impl View for School {
                 };
                 let next = l.occurrence.tomorrow().unwrap_or(l.occurrence);
                 Act::from(
-                    cx.db.write(async |tx| tx.change_course_series(l.series_id.id, next, None).await),
+                    cx.db.write(async |tx| tx.change_series(l.series_id.id, next, None).await),
                     "stopped repeating; the later ones are in the trash",
                 )
             }
@@ -1274,7 +1274,7 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
             let old = old.meta.id;
             return Some(save(move |tx| {
                 Box::pin(async move {
-                    tx.change_course_series(old, from, Some(&s)).await?;
+                    tx.change_series(old, from, Some(&s)).await?;
                     Ok(Some(id))
                 })
             }));

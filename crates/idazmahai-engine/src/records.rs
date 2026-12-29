@@ -12,6 +12,7 @@ use idazmahai_core::finance::{
 use idazmahai_core::inventory::{Asset, Document, LentItemData};
 use idazmahai_core::nutrition::Recipe;
 use idazmahai_core::primitives::{Contact, Location, Resource, Tag};
+use idazmahai_core::recurrence::{Series, SeriesTarget};
 use idazmahai_core::tasks::TaskData;
 use idazmahai_core::wikis::Wiki;
 use idazmahai_core::{DomainError, Id, Record};
@@ -61,6 +62,8 @@ macro_rules! registry {
                 ("FinanceTransaction", Op::Trash) => return tx.trash_transaction(id).await.map(|_| ()),
                 ("FinanceTransaction", Op::Purge) => return tx.purge_transaction(id).await,
                 ("Course", Op::Trash) => return tx.trash_course_with_children(id).await,
+                ("Course", Op::Restore) => return tx.restore_course(id).await,
+                ("Series", Op::Trash) => return tx.trash_ended_series(id).await,
                 ("Assignment", Op::Restore) => return tx.restore_assignment(id).await,
                 _ => {}
             }
@@ -89,6 +92,9 @@ macro_rules! registry {
                     }
                 }
             )*
+            // The series of a course goes with the course.
+            let own = [SeriesTarget::Task, SeriesTarget::Event].map(|t| t.as_str());
+            out.retain(|t| t.record != Series::RECORD_TYPE || t.saved["target"].as_str().is_some_and(|x| own.contains(&x)));
             out.sort_by_key(|t| std::cmp::Reverse(t.at));
             Ok(out)
         }
@@ -121,6 +127,7 @@ registry! {
     Location => |v| v.name.as_str().into();
     Tag => |v| v.name.as_str().into();
     Contact => |v| v.name.as_str().into();
+    Series => |v| v.template.get("title").and_then(|t| t.as_str()).unwrap_or("sessions").into();
     Resource => |v| v.title.as_str().into();
 }
 

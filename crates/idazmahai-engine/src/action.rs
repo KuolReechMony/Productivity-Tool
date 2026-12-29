@@ -113,8 +113,12 @@ pub enum Action {
     Grade,
     /// Make a task from an assignment.
     MakeTask,
-    /// No more assignments after this one, where they repeat.
+    /// No more of something that repeats: a task, an event or an assignment.
     StopRepeating,
+    /// Leave out one date of something that repeats.
+    SkipDate,
+    /// Take a skipped date back.
+    UnskipDate,
     /// A course requirement was acquired.
     Acquire,
     /// A course requirement isn't needed.
