@@ -184,7 +184,7 @@ fn latest(f: &AccountFigures) -> impl Iterator<Item = Div> + '_ {
             .border_color(line())
             .text_size(px(12.))
             .child(div().flex_1().min_w_0().truncate().child(what.clone()))
-            .child(div().flex_none().font_family(MONO).text_color(dim()).child(when.clone()))
+            .child(div().flex_none().font_family(MONO).text_color(dim()).child(dates(when)))
             .child(div().flex_none().font_family(MONO).text_color(tone(*t)).child(amount.clone()))
     })
 }

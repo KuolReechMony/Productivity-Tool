@@ -8,6 +8,7 @@ use idazmahai_core::settings::Module;
 use idazmahai_core::time::Span;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::modules::finance::account_figures;
+use idazmahai_engine::options;
 use idazmahai_engine::screen::Detail;
 
 #[test]
@@ -63,11 +64,11 @@ fn wrong(t: &common::T, i: usize) -> String {
 
 /// The number of things attached under `kind` to the selected row.
 fn attached(t: &common::T, kind: &str) -> usize {
-    let d = &t.ws.selected().unwrap().details;
-    d.iter().find_map(|d| matches!(d, Detail::Attached(k, _) if *k == kind).then_some(d)).map_or(0, |d| match d {
-        Detail::Attached(_, v) => v.len(),
+    let one = |d: &Detail| match d {
+        Detail::Attached(k, v) if *k == kind => v.len(),
         _ => 0,
-    })
+    };
+    t.ws.selected().unwrap().details.iter().map(one).sum()
 }
 
 fn offered(t: &common::T) -> Vec<Action> {
@@ -104,7 +105,7 @@ fn money_says_what_is_wrong_while_typing() {
     assert_eq!(wrong(&t, 5), "enter the amount received in USD");
     t.set(5, "542.50");
     t.save();
-    assert_eq!((t.cell(0, 2), t.cell(0, 4)), ("500.00 EUR".into(), "Reserve → Dollars".into()));
+    assert_eq!((t.cell(0, 2), t.cell(0, 4)), ("500.00 EUR", "Reserve → Dollars"));
     // Income only needs the account it goes into, and is counted in its currency.
     t.create(&[(0, "Income"), (1, "Refund"), (2, "20"), (4, "Dollars (USD)")]);
     t.select("Refund");
@@ -117,6 +118,25 @@ fn money_says_what_is_wrong_while_typing() {
     t.set(5, "yes");
     t.set(6, "December (2026-12-01 – 2026-12-31)");
     assert_eq!(wrong(&t, 6), "the next budget must start after this one ends");
+}
+
+#[test]
+fn money_uses_the_chosen_currency() {
+    let mut t = fresh();
+    let i = t.ws.modules.iter().position(|m| m.module == Module::Finance).unwrap();
+    let currency = options::of(&t.ws.modules[i]).into_iter().find(|c| c.key == "currency").unwrap();
+    t.go(Module::Finance, "Accounts");
+    t.create(&[(0, "Cash"), (1, "Wallet"), (2, "Pocket money")]);
+    assert_eq!(t.cell(0, 2), "EUR");
+    t.ws.options.set(Module::Finance, &currency, "usd").unwrap();
+    t.create(&[(0, "Cash"), (1, "Dollars"), (2, "Travel")]);
+    assert_eq!(t.cell(t.ws.cursor, 2), "USD");
+    t.go(Module::Finance, "Budgets");
+    t.create(&[(0, "Trip"), (1, "Trip"), (2, "300")]);
+    assert_eq!(t.cell(0, 1), "300.00 USD");
+    t.go(Module::Finance, "Transactions");
+    t.create(&[(1, "Coffee"), (2, "3"), (3, "Wallet")]);
+    assert_eq!(t.cell(0, 2), "-3.00 EUR", "an account's own currency comes first");
 }
 
 #[test]
@@ -142,7 +162,7 @@ fn money_offers_what_a_record_can_do_next() {
     t.accept();
     t.ok();
     t.go(Module::Finance, "Budgets");
-    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 3)), ("Over", "-2.00 EUR".into()));
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 3)), ("Over", "-2.00 EUR"));
     assert_eq!((t.ws.rows[0].cells[2].share, attached(&t, "Transactions")), (Some(1.0), 1));
     t.go(Module::Finance, "Transactions");
     t.select("Coffee");
@@ -152,7 +172,7 @@ fn money_offers_what_a_record_can_do_next() {
     t.select("Coffee");
     assert_eq!((t.ws.selected().unwrap().status.as_str(), offered(&t).len()), ("Reversed", 0));
     t.go(Module::Finance, "Budgets");
-    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 2)), ("Active", "0.00 EUR".into()));
+    assert_eq!((t.ws.rows[0].status.as_str(), t.cell(0, 2)), ("Active", "0.00 EUR"));
 }
 
 #[test]
@@ -179,7 +199,7 @@ fn money_subscription_dates_and_payments() {
     t.save();
     assert_eq!(t.cell(0, 2), "2027-01-14");
     t.done(Action::Pause);
-    assert_eq!((t.cell(0, 2), offered(&t)), ("—".into(), vec![Action::Resume, Action::Cancel]));
+    assert_eq!((t.cell(0, 2), offered(&t)), ("—", vec![Action::Resume, Action::Cancel]));
 }
 
 #[test]
@@ -201,7 +221,7 @@ fn money_account_figures_follow_its_transactions() {
     let latest: Vec<_> = f.latest.iter().map(|x| (x.0.as_str(), x.2.as_str())).collect();
     assert_eq!(latest, [("Rent", "-600.00 EUR"), ("Pay", "+1,500.00 EUR")], "what is planned isn't there yet");
     t.go(Module::Finance, "Institutes");
-    assert_eq!((t.cell(0, 2), attached(&t, "Accounts")), ("1".into(), 1));
+    assert_eq!((t.cell(0, 2), attached(&t, "Accounts")), ("1", 1));
 }
 
 #[test]

@@ -9,8 +9,9 @@ use idazmahai_core::finance::{
     NewAccount, NewSubscription, NewTransaction, NotCancelled, Subscription, SubscriptionData, SubscriptionStatus,
     balance,
 };
+use idazmahai_core::settings::Module;
 use idazmahai_core::time::{Clock, Date};
-use idazmahai_core::types::{CurrencyCode, Last4, Money, NonEmptyString, RoutingNumber};
+use idazmahai_core::types::{CurrencyCode, Last4, Money, NonEmptyString, RoutingNumber, parse_currency};
 use idazmahai_core::{DomainError, DomainResult, Id, Ref};
 use idazmahai_store::StoreResult;
 
@@ -18,6 +19,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Peers, Vals, plain, save, split_camel};
 use crate::limits::{At, Limits};
+use crate::options::{Allowed, Choice};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -1058,6 +1060,7 @@ fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
             is(p, FinanceTransactionType::Transfer) && matches!((of(3), of(4)), (Some(a), Some(b)) if a != b)
         })
         .show_if(8, move |p| is(p, FinanceTransactionType::Expense));
+    let default_cur = main_currency(cx)?;
     let budget_cur: HashMap<Id, CurrencyCode> = budgets.iter().map(|(k, b)| (*k, b.money.currency())).collect();
     let f = f.limit(6, move |p| {
         let mut l = Limits::any();
@@ -1079,7 +1082,7 @@ fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
         let to_cur = to.and_then(|i| cur.get(&i).copied());
         // The amount is in the currency of the account it leaves, or goes into if it is income.
         let own_cur = from_cur.or(to_cur);
-        let amount = read_amount(v, 2, own_cur);
+        let amount = read_amount(v, 2, own_cur.or(default_cur));
         check_amount(v, 2, amount, own_cur.map(|c| (c, "account")));
         let money_to = read_amount(v, 5, to_cur);
         check_amount(v, 5, money_to, to_cur.map(|c| (c, "account")));
@@ -1216,7 +1219,7 @@ fn account_form(cx: &Ctx<'_>, a: Option<FinanceAccount>) -> StoreResult<Form> {
         f.fields[3] = f.fields[3].clone().read_only();
     } else {
         f.fields[0] = f.fields[0].clone().prefill("Checking");
-        f.fields[5] = f.fields[5].clone().prefill("EUR");
+        f.fields[5] = f.fields[5].clone().prefill(main_currency(cx)?.map_or("EUR", |c| c.code()));
         let review = cx.clock.today().checked_add(jiff::Span::new().months(3)).unwrap_or(cx.clock.today());
         f.fields[7] = f.fields[7].clone().prefill(review.to_string());
     }
@@ -1290,13 +1293,30 @@ fn account_form(cx: &Ctx<'_>, a: Option<FinanceAccount>) -> StoreResult<Form> {
     }))
 }
 
-/// The currency most accounts use (for amounts typed without one).
+/// The module's own settings.
+pub fn options() -> Vec<Choice> {
+    vec![Choice::new(
+        CURRENCY,
+        "Default currency",
+        "For new accounts, and for amounts typed without one when no account is chosen. Empty means the one most of your accounts use.",
+        Allowed::Typed(Kind::Currency),
+    )]
+}
+
+/// Key of the default currency in the module's settings.
+const CURRENCY: &str = "currency";
+
+/// The currency for amounts typed without one: the one chosen in the settings, or else the one
+/// most accounts use.
 fn main_currency(cx: &Ctx<'_>) -> StoreResult<Option<CurrencyCode>> {
-    let mut n: HashMap<CurrencyCode, usize> = HashMap::new();
-    for a in all::<FinanceAccount>(cx, false)? {
-        *n.entry(a.currency).or_default() += 1;
+    if let Some(c) = cx.options.get(Module::Finance, CURRENCY).and_then(|s| parse_currency(s).ok()) {
+        return Ok(Some(c));
     }
-    Ok(n.into_iter().max_by_key(|(_, k)| *k).map(|(c, _)| c))
+    let mut accounts: Vec<FinanceAccount> = all(cx, false)?;
+    accounts.sort_by_key(|a| a.meta.created_at);
+    // Of two used as often, the one that was there first.
+    let used = |c: CurrencyCode| accounts.iter().filter(|a| a.currency == c).count();
+    Ok(accounts.iter().rev().map(|a| a.currency).max_by_key(|c| used(*c)))
 }
 
 fn budget_form(cx: &Ctx<'_>, b: Option<FinanceBudget>) -> StoreResult<Form> {
@@ -1432,6 +1452,7 @@ fn sub_form(cx: &Ctx<'_>, s: Option<AnySubscription>) -> StoreResult<Form> {
     let g = |f: fn(&SubscriptionData) -> Option<String>| d.as_ref().and_then(f);
     let accounts = Accounts::load(cx)?;
     let cur: HashMap<Id, CurrencyCode> = accounts.0.iter().map(|(k, a)| (*k, a.currency)).collect();
+    let default_cur = main_currency(cx)?;
     let budget_cur: HashMap<Id, CurrencyCode> =
         all::<FinanceBudget>(cx, true)?.into_iter().map(|b| (b.meta.id, b.money.currency())).collect();
     let mut f = Form::new(
@@ -1491,7 +1512,7 @@ fn sub_form(cx: &Ctx<'_>, s: Option<AnySubscription>) -> StoreResult<Form> {
         let (title, desc) = (v.text(0), v.text(1));
         let account = v.id(3);
         let own_cur = account.and_then(|a| cur.get(&a).copied());
-        let m = read_amount(v, 2, own_cur);
+        let m = read_amount(v, 2, own_cur.or(default_cur));
         check_amount(v, 2, m, own_cur.map(|c| (c, "account")));
         let budget = v.raw(4).and_then(|_| v.id(4));
         if let (Some(m), Some(b)) = (m, budget.and_then(|b| budget_cur.get(&b)))
