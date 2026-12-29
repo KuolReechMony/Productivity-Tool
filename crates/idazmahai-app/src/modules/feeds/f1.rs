@@ -58,7 +58,9 @@ pub fn panel(shell: &Shell, (w, results): &Card) -> AnyElement {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(w.name.as_str().to_string()),
             )
-            .child(div().text_size(px(12.)).text_color(dim()).child(place(w)))
+            .children(
+                Some(place(w)).filter(|p| !p.is_empty()).map(|p| div().text_size(px(12.)).text_color(dim()).child(p)),
+            )
             .into_any_element(),
     ];
     let next = w.sessions.iter().find(|s| s.start > now).map(|s| s.kind);
