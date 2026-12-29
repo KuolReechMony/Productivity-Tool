@@ -1,6 +1,13 @@
 //! The Stats sub-view that every module except Notifications has (the last sub-view).
 //! Its rows are the module's statistics; its chart compares the selected one, or every one
-//! picked, across up to three periods (`this month; last month`, `jan..jun; jan..today`, …).
+//! picked, over two different periods, A and B (`this month` and `last month`, `jan..mar` and
+//! `apr..may`, …), which may differ in length and overlap.
+//!
+//! A period has to suit the statistic: it can't start before the first record the statistic
+//! counts, nor end after today unless the statistic also counts what is scheduled. A period
+//! given as a word (`this month`, `last 30d`, `2026`) is cut to the days that count; one given
+//! as dates (`2026-01-01..2026-03-31`) is refused with the reason instead. Statistics it
+//! doesn't suit say why and have no value.
 //!
 //! Each statistic is computed from the records (and, for edits and activity, the change log)
 //! when the view loads; nothing is cached or stored.
@@ -10,7 +17,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use idazmahai_core::Id;
-use idazmahai_core::time::{Clock, Timestamp, instant};
+use idazmahai_core::time::{Clock, Date, DateTime, Time, Timestamp, instant};
 use idazmahai_store::StoreResult;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -19,14 +26,102 @@ use crate::action::Action;
 use crate::charts::Chart;
 use crate::screen::*;
 
-/// At most this many periods are compared.
-pub const MAX_PERIODS: usize = 3;
+/// Periods to offer by name, as [`Stats::set`] takes them; any two dates work as well
+/// (`2026-01-01..2026-03-31`).
+pub const PRESETS: [&str; 4] = ["this month", "last month", "this year", "last 30d"];
 
-/// A time window: `from` (inclusive) to `to` (exclusive), with the words it was given as.
+/// Which of the two compared periods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The first.
+    A,
+    /// The second.
+    B,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Side::A => Side::B,
+            Side::B => Side::A,
+        }
+    }
+}
+
+/// The whole days a period names, before it is held against a statistic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Days {
+    first: Date,
+    last: Date,
+    /// Whether each end was given as a date, so is taken literally; a period word is cut to the
+    /// days that count.
+    exact: (bool, bool),
+}
+
+impl Days {
+    fn parse(text: &str, now: DateTime) -> Result<Self, String> {
+        let b = crate::input::parse_period(text, now).map_err(|e| e.to_string())?;
+        let t = text.trim().to_lowercase();
+        let last = match b.to.time() == Time::midnight() {
+            true => b.to.date().yesterday().map_err(|e| e.to_string())?,
+            false => b.to.date(),
+        };
+        let (a, z) = t.split_once("..").or_else(|| t.split_once(" to ")).unwrap_or((&t, &t));
+        Ok(Self { first: b.from.date(), last, exact: (is_day(a), is_day(z)) })
+    }
+    fn same(&self, o: &Self) -> bool {
+        (self.first, self.last) == (o.first, o.last)
+    }
+}
+
+/// Whether a period word is one written-out day (`2026-03-05`, `03-05`).
+fn is_day(word: &str) -> bool {
+    let w = word.trim();
+    w.parse::<Date>().is_ok()
+        || w.split_once('-').is_some_and(|(m, d)| m.len() <= 2 && m.parse::<u8>().is_ok() && d.parse::<u8>().is_ok())
+}
+
+/// Which days a statistic can be asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reach {
+    /// The day of the first record it counts, if there is any.
+    since: Option<Date>,
+    /// It counts what is scheduled after today too.
+    ahead: bool,
+}
+
+const NOTHING: &str = "nothing has been recorded yet";
+const FUTURE: &str = "can't end after today";
+const SAME: &str = "covers the same days as the other period";
+
+fn too_early(since: Date) -> String {
+    format!("nothing was recorded before {since}")
+}
+
+impl Reach {
+    /// The days of `d` this statistic covers, or why it can't.
+    fn fit(&self, d: Days, today: Date) -> Result<(Date, Date), String> {
+        let since = self.since.ok_or(NOTHING)?;
+        let (mut first, mut last) = (d.first, d.last);
+        if last > today && !self.ahead {
+            if d.exact.1 || first > today {
+                return Err(FUTURE.into());
+            }
+            last = today;
+        }
+        if first < since {
+            if d.exact.0 || last < since {
+                return Err(too_early(since));
+            }
+            first = since;
+        }
+        Ok((first, last))
+    }
+}
+
+/// A time window to compute a statistic for: `from` (inclusive) to `to` (exclusive).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Period {
-    /// What the user typed (`jan..jun`).
-    pub label: String,
     /// Start.
     pub from: Timestamp,
     /// End (exclusive).
@@ -34,10 +129,10 @@ pub struct Period {
 }
 
 impl Period {
-    /// Parses `spec` (see [`crate::input::parse_period`]) in the clock's time zone.
-    pub fn parse(spec: &str, c: &dyn Clock) -> anyhow::Result<Self> {
-        let b = crate::input::parse_period(spec, c.now_civil())?;
-        Ok(Self { label: spec.trim().to_string(), from: instant(b.from, &c.tz()), to: instant(b.to, &c.tz()) })
+    /// The whole days `first` to `last` in the clock's time zone.
+    pub fn days(first: Date, last: Date, c: &dyn Clock) -> Self {
+        let start = |d: Date| instant(d.to_datetime(Time::midnight()), &c.tz());
+        Self { from: start(first), to: start(last.tomorrow().unwrap_or(last)) }
     }
     /// True if `t` falls in the period.
     pub fn has(&self, t: Timestamp) -> bool {
@@ -116,6 +211,7 @@ pub struct Stat {
     pub about: &'static str,
     /// How it is computed.
     pub compute: Compute,
+    reach: Reach,
 }
 
 impl Stat {
@@ -125,20 +221,68 @@ impl Stat {
         about: &'static str,
         f: impl Fn(&Ctx<'_>, &Period) -> StoreResult<Val> + 'static,
     ) -> Self {
-        Self { name, about, compute: Box::new(f) }
+        Self { name, about, compute: Box::new(f), reach: Reach { since: None, ahead: false } }
+    }
+    /// The first record it counts was on this day (`None`: there is none yet).
+    pub fn since(mut self, day: Option<Date>) -> Self {
+        self.reach.since = day;
+        self
+    }
+    /// It also counts what is scheduled after today.
+    pub fn ahead(mut self) -> Self {
+        self.reach.ahead = true;
+        self
     }
 }
 
 /// A module's statistics, with its records loaded.
 pub type Defs = fn(&Ctx<'_>) -> StoreResult<Vec<Stat>>;
 
-/// The values of the compared statistics.
+/// A statistic's value over one of the periods.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measure {
+    /// The first day counted.
+    pub first: Date,
+    /// The last day counted.
+    pub last: Date,
+    /// The value.
+    pub value: Val,
+}
+
+impl Measure {
+    /// How many days were counted.
+    pub fn days(&self) -> i64 {
+        i64::from((self.last - self.first).get_days()) + 1
+    }
+}
+
+/// One statistic over periods A and B: what was measured, or why the period doesn't suit it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compared {
+    /// The statistic.
+    pub name: &'static str,
+    /// Its value for A and B, or the reason there is none.
+    pub sides: [Result<Measure, String>; 2],
+}
+
+impl Compared {
+    /// Both sides have a value but cover different numbers of days: show the days beside each.
+    pub fn uneven(&self) -> bool {
+        matches!(&self.sides, [Ok(a), Ok(b)] if a.days() != b.days())
+    }
+    /// The larger [`Val::size`], for scaling the bars.
+    pub fn max(&self) -> f64 {
+        self.sides.iter().flatten().filter_map(|m| m.value.size()).fold(0.0, f64::max)
+    }
+}
+
+/// The compared statistics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
-    /// The periods' labels, in order.
-    pub periods: Vec<String>,
-    /// `(statistic, value per period)`.
-    pub rows: Vec<(String, Vec<Val>)>,
+    /// Periods A and B as typed.
+    pub periods: [String; 2],
+    /// The picked statistics, or the selected one.
+    pub rows: Vec<Compared>,
     /// How many are picked (0: the selected one is shown).
     pub picked: usize,
 }
@@ -146,21 +290,12 @@ pub struct Comparison {
 /// The Stats sub-view of one module.
 pub struct Stats {
     defs: Defs,
-    /// The periods as typed; parsed again at every load, so `this month` stays current.
-    specs: RefCell<Vec<String>>,
+    /// Periods A and B as typed; parsed again at every load, so `this month` stays current.
+    specs: RefCell<[String; 2]>,
     /// Picked statistics, in the order they were picked.
     picked: RefCell<Vec<&'static str>>,
-    /// Every statistic's values at the last load.
-    table: RefCell<Vec<(&'static str, Vec<Val>)>>,
-    /// The parsed periods' labels at the last load.
-    labels: RefCell<Vec<String>>,
-}
-
-impl Comparison {
-    /// The largest [`Val::size`] in row `i`, for scaling its bars.
-    pub fn max(&self, i: usize) -> f64 {
-        self.rows.get(i).map_or(0.0, |(_, v)| v.iter().filter_map(Val::size).fold(0.0, f64::max))
-    }
+    /// Every statistic at the last load.
+    table: RefCell<Vec<(Reach, Compared)>>,
 }
 
 impl Stats {
@@ -168,12 +303,100 @@ impl Stats {
     pub fn new(defs: Defs) -> Self {
         Self {
             defs,
-            specs: RefCell::new(vec!["this month".into(), "last month".into()]),
+            specs: RefCell::new(["this month".into(), "last month".into()]),
             picked: RefCell::default(),
             table: RefCell::default(),
-            labels: RefCell::default(),
         }
     }
+
+    /// Periods A and B as typed.
+    pub fn periods(&self) -> [String; 2] {
+        self.specs.borrow().clone()
+    }
+
+    /// The statistics on show: the picked ones, or the selected one.
+    fn shown(&self, selected: Option<&Item>) -> Vec<(Reach, Compared)> {
+        let (picked, table) = (self.picked.borrow(), self.table.borrow());
+        if picked.is_empty() {
+            table.iter().filter(|(_, c)| selected.is_some_and(|i| i.title == c.name)).cloned().collect()
+        } else {
+            picked.iter().filter_map(|p| table.iter().find(|(_, c)| c.name == *p)).cloned().collect()
+        }
+    }
+
+    /// Whether `days` can be compared with `other` for at least one statistic on show; if not,
+    /// why. The statistics it doesn't suit say so themselves.
+    fn usable(&self, days: Days, other: Option<Days>, sel: Option<&Item>, today: Date) -> Result<(), String> {
+        if other.is_some_and(|o| o.same(&days)) {
+            return Err(SAME.into());
+        }
+        let mut why = None;
+        for (reach, _) in self.shown(sel) {
+            match reach.fit(days, today) {
+                Ok(fit) if other.is_some_and(|o| reach.fit(o, today) == Ok(fit)) => {
+                    why.get_or_insert(SAME.to_string());
+                }
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    why.get_or_insert(e);
+                }
+            }
+        }
+        why.map_or(Ok(()), Err)
+    }
+
+    /// Whether `text` can be period `side` beside the other one, for the statistics on show;
+    /// if not, why.
+    pub fn check(&self, side: Side, text: &str, selected: Option<&Item>, c: &dyn Clock) -> Result<(), String> {
+        let now = c.now_civil();
+        let other = Days::parse(&self.specs.borrow()[side.other() as usize], now).ok();
+        self.usable(Days::parse(text, now)?, other, selected, now.date())
+    }
+
+    /// Sets period `side`, if [`Stats::check`] agrees. Load the view again to see the values.
+    pub fn set(&self, side: Side, text: &str, selected: Option<&Item>, c: &dyn Clock) -> Result<(), String> {
+        self.check(side, text, selected, c)?;
+        self.specs.borrow_mut()[side as usize] = text.trim().to_string();
+        Ok(())
+    }
+
+    /// Why `day` can't be picked for period `side`; `None` if it can. Without `start` the day
+    /// is the period's first; with it, the last of a period from `start`.
+    pub fn day_problem(
+        &self,
+        side: Side,
+        start: Option<Date>,
+        day: Date,
+        selected: Option<&Item>,
+        c: &dyn Clock,
+    ) -> Option<String> {
+        if start.is_some_and(|s| day < s) {
+            return Some("must be on or after the first day".into());
+        }
+        let days = Days { first: start.unwrap_or(day), last: day, exact: (true, true) };
+        // One day alone may be the other period too; a first day can still grow into another.
+        let other = start.and_then(|_| Days::parse(&self.specs.borrow()[side.other() as usize], c.now_civil()).ok());
+        self.usable(days, other, selected, c.today()).err()
+    }
+}
+
+/// `s` over both periods.
+fn compare(cx: &Ctx<'_>, s: &Stat, days: &[Result<Days, String>; 2]) -> StoreResult<Compared> {
+    let today = cx.clock.today();
+    let fit = |d: &Result<Days, String>| d.clone().and_then(|d| s.reach.fit(d, today));
+    let (a, mut b) = (fit(&days[0]), fit(&days[1]));
+    if a.is_ok() && a == b {
+        b = Err(SAME.into());
+    }
+    let measure = |f: Result<(Date, Date), String>| -> StoreResult<Result<Measure, String>> {
+        Ok(match f {
+            Ok((first, last)) => {
+                Ok(Measure { first, last, value: (s.compute)(cx, &Period::days(first, last, cx.clock))? })
+            }
+            Err(e) => Err(e),
+        })
+    };
+    Ok(Compared { name: s.name, sides: [measure(a)?, measure(b)?] })
 }
 
 /// A stable row id for a statistic's name.
@@ -190,28 +413,36 @@ impl View for Stats {
         vec![always("Statistic", W::Flex(16)), always("Value", W::Fixed(16))]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
-        let periods: Vec<Period> = self.specs.borrow().iter().filter_map(|s| Period::parse(s, cx.clock).ok()).collect();
-        let stats = (self.defs)(cx)?;
+        let now = cx.clock.now_civil();
+        let days = self.specs.borrow().each_ref().map(|t| Days::parse(t, now));
         let mut table = vec![];
         let mut items = vec![];
-        for s in &stats {
-            let vals = periods.iter().map(|p| (s.compute)(cx, p)).collect::<StoreResult<Vec<Val>>>()?;
+        for s in (self.defs)(cx)? {
+            let c = compare(cx, &s, &days)?;
             let picked = self.picked.borrow().contains(&s.name);
+            let mut details = vec![Detail::Text(s.about.to_string())];
+            for (side, m) in ["A", "B"].iter().zip(&c.sides) {
+                if let Err(why) = m {
+                    details.push(Detail::Kv(format!("Period {side}"), why.clone(), Tone::Warn));
+                }
+            }
             items.push(Item {
                 id: stat_id(s.name),
                 record: "",
                 glyph: if picked { ("●", Tone::Ok) } else { ("·", Tone::Dim) },
-                cells: vec![Cell::text(s.name), Cell::text(vals.first().map(Val::text).unwrap_or_default())],
+                cells: vec![Cell::text(s.name), Cell::text(c.sides[0].as_ref().map_or("—".into(), |m| m.value.text()))],
                 status: String::new(),
                 title: s.name.to_string(),
-                details: vec![Detail::Text(s.about.to_string())],
+                details,
                 archived: false,
             });
-            table.push((s.name, vals));
+            table.push((s.reach, c));
         }
-        *self.labels.borrow_mut() = periods.into_iter().map(|p| p.label).collect();
         *self.table.borrow_mut() = table;
         Ok(items)
+    }
+    fn stats(&self) -> Option<&Stats> {
+        Some(self)
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         vec![
@@ -230,28 +461,17 @@ impl View for Stats {
         true
     }
     fn chart(&self, it: &Item) -> Option<Chart> {
-        let picked = self.picked.borrow();
-        let table = self.table.borrow();
-        let rows: Vec<(String, Vec<Val>)> = if picked.is_empty() {
-            table.iter().filter(|(n, _)| *n == it.title).map(|(n, v)| (n.to_string(), v.clone())).collect()
-        } else {
-            picked
-                .iter()
-                .filter_map(|p| table.iter().find(|(n, _)| n == p))
-                .map(|(n, v)| (n.to_string(), v.clone()))
-                .collect()
-        };
         Some(Chart::Comparison(Rc::new(Comparison {
-            periods: self.labels.borrow().clone(),
-            rows,
-            picked: picked.len(),
+            periods: self.periods(),
+            rows: self.shown(Some(it)).into_iter().map(|(_, c)| c).collect(),
+            picked: self.picked.borrow().len(),
         })))
     }
     fn act(&self, _cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         match action {
             Action::PickStat => {
                 let Some(it) = it else { return Act::Unhandled };
-                let Some(name) = self.table.borrow().iter().map(|(n, _)| *n).find(|n| *n == it.title) else {
+                let Some(name) = self.table.borrow().iter().map(|(_, c)| c.name).find(|n| *n == it.title) else {
                     return Act::Unhandled;
                 };
                 let mut p = self.picked.borrow_mut();
@@ -267,31 +487,31 @@ impl View for Stats {
                 Act::Ok("no stats picked: the selected one is shown".into())
             }
             Action::SetPeriods => Act::Ask(
-                Ask::new(format!("periods (up to {MAX_PERIODS}, separated by ;)"), crate::form::Kind::Text, "periods")
+                Ask::new("two periods, separated by ;", crate::form::Kind::Text, "periods")
                     .prefill(self.specs.borrow().join("; ")),
             ),
             _ => Act::Unhandled,
         }
     }
-    fn answer(&self, cx: &Ctx<'_>, tag: &'static str, _it: Option<&Item>, text: &str) -> Act {
+    fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
         if tag != "periods" {
             return Act::Unhandled;
         }
-        let specs: Vec<String> = text.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        if specs.is_empty() {
-            return Act::Err("give at least one period, e.g. this month".into());
+        let parts: Vec<&str> = text.split(';').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let [a, b] = parts[..] else {
+            return Act::Err("give two periods, e.g. this month; last month".into());
+        };
+        let now = cx.clock.now_civil();
+        let both = Days::parse(a, now).map_err(|e| format!("{a}: {e}")).and_then(|da| {
+            let db = Days::parse(b, now).map_err(|e| format!("{b}: {e}"))?;
+            self.usable(da, None, it, now.date()).map_err(|e| format!("{a}: {e}"))?;
+            self.usable(db, Some(da), it, now.date()).map_err(|e| format!("{b}: {e}"))
+        });
+        if let Err(e) = both {
+            return Act::Err(e);
         }
-        if specs.len() > MAX_PERIODS {
-            return Act::Err(format!("at most {MAX_PERIODS} periods"));
-        }
-        for s in &specs {
-            if let Err(e) = Period::parse(s, cx.clock) {
-                return Act::Err(format!("{s}: {e}"));
-            }
-        }
-        let msg = format!("comparing {}", specs.join(" · "));
-        *self.specs.borrow_mut() = specs;
-        Act::Ok(msg)
+        *self.specs.borrow_mut() = [a.to_string(), b.to_string()];
+        Act::Ok(format!("comparing {a} · {b}"))
     }
 }
 

@@ -9,6 +9,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Out, START_OF_DAY, Vals, save};
 use crate::input::fmt_span;
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -238,6 +239,18 @@ fn form(cx: &Ctx<'_>, e: Option<AnyEvent>) -> StoreResult<Form> {
         f.fields[START] = f.fields[START].clone().prefill(dt(start));
         f.fields[END] = f.fields[END].clone().prefill(dt(end));
     }
+    let fixed = d.as_ref().and_then(|d| match d.status {
+        EventStatus::Cancelled => Some("reinstate the event before rescheduling it"),
+        _ if d.attended => Some("unmark it as attended before rescheduling it"),
+        _ => None,
+    });
+    let f = f.limit(START, move |_| fixed.map_or(Limits::any(), Limits::fixed)).limit(END, move |p| {
+        match (fixed, p.at(START)) {
+            (Some(why), _) => Limits::fixed(why),
+            (None, Some(s)) => Limits::any().after(At::Moment(s), "must be after the start"),
+            (None, None) => Limits::any(),
+        }
+    });
     Ok(f.rules(&[("E1", END), ("E6", START), ("E5", START)]).plan(c, move |v| plan(v, e.as_ref())))
 }
 

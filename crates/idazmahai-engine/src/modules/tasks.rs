@@ -12,6 +12,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Out, Vals, save};
 use crate::input::{fmt_span, parse_date, parse_datetime};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -264,9 +265,15 @@ impl View for Tasks {
                 other => Err(idazmahai_core::DomainError::wrong_state(other.status(), "cancel")),
             }),
             Action::Wait => Act::Ask(Ask::new("waiting on", Kind::Text, "wait")),
-            Action::MarkReviewed => Act::Ask(Ask::new("next review date (empty = none)", Kind::Date, "review")),
-            Action::Reopen => Act::Ask(Ask::new("due date of the reopened task", Kind::DateTime, "reopen")),
-            Action::Duplicate => Act::Ask(Ask::new("due date of the copy", Kind::DateTime, "duplicate")),
+            Action::MarkReviewed => Act::Ask(
+                Ask::new("next review date (empty = none)", Kind::Date, "review").limits(review_limits(cx, id)),
+            ),
+            Action::Reopen => {
+                Act::Ask(Ask::new("due date of the reopened task", Kind::DateTime, "reopen").limits(future()))
+            }
+            Action::Duplicate => {
+                Act::Ask(Ask::new("due date of the copy", Kind::DateTime, "duplicate").limits(future()))
+            }
             _ => Act::Unhandled,
         }
     }
@@ -334,6 +341,20 @@ impl View for Tasks {
             }
             _ => Act::Unhandled,
         }
+    }
+}
+
+/// A new due date has to be ahead.
+fn future() -> Limits {
+    Limits::any().after(At::Now, "must be in the future")
+}
+
+/// The next review of a task: from today to its due date.
+fn review_limits(cx: &Ctx<'_>, id: Id) -> Limits {
+    let l = Limits::any().from(At::Today, "must be today or later");
+    match get::<TaskData>(cx, id) {
+        Ok(Some(t)) => l.until(At::Day(t.due_date.date()), "must be on or before the due date"),
+        _ => l,
     }
 }
 
@@ -412,6 +433,44 @@ fn form(cx: &Ctx<'_>, t: Option<AnyTask>) -> StoreResult<Form> {
         f = f.field(x);
     }
     let f = f.rules(&[("T3", REVIEW), ("T4", REVIEW), ("T5", DUE), ("T11", AVAIL), ("T14", EST), ("T7", DEPS)]);
+    let finished = d.as_ref().is_some_and(|d| matches!(d.status, TaskStatus::Done | TaskStatus::Cancelled));
+    let started = d.as_ref().is_some_and(|d| d.status != TaskStatus::Todo);
+    let is_new = d.is_none();
+    const FINISHED: &str = "can't change a finished task (reopen it as a new one instead)";
+    let f = f
+        .limit(DUE, move |p| match is_new {
+            _ if finished => Limits::fixed(FINISHED),
+            true => future(),
+            false => {
+                let mut l = Limits::any();
+                if let Some(a) = p.at(AVAIL) {
+                    l = l.after(At::Moment(a), "must be after the available-from date");
+                }
+                if let Some(r) = p.date(REVIEW) {
+                    l = l.from(At::Day(r), "must be on or after the review date");
+                }
+                l
+            }
+        })
+        .limit(AVAIL, move |p| match p.at(DUE) {
+            _ if finished => Limits::fixed(FINISHED),
+            _ if started => Limits::fixed("can only change before the task is started"),
+            Some(due) => Limits::any().before(At::Moment(due), "must be before the due date"),
+            None => Limits::any(),
+        })
+        .limit(REVIEW, move |p| {
+            if finished {
+                return Limits::fixed(FINISHED);
+            }
+            let mut l = Limits::any();
+            if p.fresh {
+                l = l.from(At::Today, "must be today or later");
+            }
+            match p.date(DUE) {
+                Some(due) => l.until(At::Day(due), "must be on or before the due date"),
+                None => l,
+            }
+        });
     Ok(f.plan(c, move |v| plan(v, t.as_ref(), &graph)))
 }
 

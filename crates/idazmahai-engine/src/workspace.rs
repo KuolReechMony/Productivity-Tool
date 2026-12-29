@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use idazmahai_core::auth::LOCKOUT_AFTER;
 use idazmahai_core::settings::Module;
-use idazmahai_core::time::Clock;
+use idazmahai_core::time::{Clock, Date, SignedDuration, Timestamp};
 use idazmahai_core::{DomainResult, Id};
 use idazmahai_vault::{DataKey, TotpEnrollment, Vault, check_new_password, check_recovery_key};
 use secrecy::{ExposeSecret, SecretString};
@@ -33,11 +33,14 @@ use crate::feeds::worker::Worker;
 use crate::form::{Form, Opt, Out, plain};
 use crate::modules;
 use crate::records::{self, Op};
-use crate::screen::{Act, Ask, Ctx, Flow, Item, Key, ModuleDef, View, store_msg};
+use crate::screen::{Act, Ask, Ctx, Flow, Item, Key, ModuleDef, Peek, Secret, View, store_msg};
 use crate::secret::{SecretKind, write_secret};
+use crate::stats::Side;
 
 /// How long [`Action::UndoTrash`] can undo a trash.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(30);
+/// How long a peek at a secret stays open without input.
+pub const PEEK_WINDOW: SignedDuration = SignedDuration::from_secs(15);
 /// How many history entries of the selected record are loaded.
 const HISTORY: i64 = 6;
 
@@ -139,6 +142,8 @@ pub struct Workspace {
     /// All messages of this session.
     pub messages: Vec<String>,
     undo: Option<Undo>,
+    /// The open secret and the last input since.
+    peek: Option<(Peek, Timestamp)>,
     /// Which columns each table shows.
     pub columns: Columns,
 }
@@ -220,6 +225,7 @@ impl Workspace {
             toast: None,
             messages: vec![],
             undo: None,
+            peek: None,
             columns: Columns::default(),
             db,
         })
@@ -265,8 +271,13 @@ impl Workspace {
     }
 
     /// The actions the current view offers for the selected row, with their labels.
+    /// A secret's actions are offered only while it is open ([`Workspace::peek`]).
     pub fn actions(&self) -> Vec<(Action, &'static str)> {
-        self.view().actions_for(self.selected())
+        let secret = self.selected().and_then(|i| self.view().secret(i));
+        match self.peeked() {
+            Some(p) if secret == Some(p.secret) => p.actions.clone(),
+            _ => self.view().actions_for(self.selected()),
+        }
     }
 
     /// Shows a message (and keeps it in [`Workspace::messages`]).
@@ -367,7 +378,58 @@ impl Workspace {
         self.net = None;
         self.worker = None;
         self.enrollment = None;
+        self.peek = None;
         true
+    }
+
+    // ───────────────────────────── secrets ─────────────────────────────
+
+    /// Shows the state and actions of one secret on the Security list, and closes any other. It
+    /// closes by itself after [`PEEK_WINDOW`] without input, on leaving the list and on lock.
+    /// The same as [`Action::Open`] on its row.
+    pub fn peek(&mut self, secret: Secret) -> Result<(), String> {
+        self.peek = None;
+        if !self.unlocked() {
+            return Err("unlock first".into());
+        }
+        let Some(i) = self.rows.iter().position(|r| self.view().secret(r) == Some(secret)) else {
+            return Err("open Me → Security first".into());
+        };
+        self.select_row(i);
+        let p = modules::account::peek(&self.cx(), secret).map_err(|e| store_msg(&e))?;
+        self.peek = p.map(|p| (p, self.clock.now()));
+        Ok(())
+    }
+
+    /// The open secret, or `None` if there is none or its time is up. Ask at least once a second
+    /// while one is showing, so that it disappears on time.
+    pub fn peeked(&self) -> Option<&Peek> {
+        let (p, since) = self.peek.as_ref()?;
+        let idle = self.clock.now().duration_since(*since);
+        (self.unlocked() && !idle.is_negative() && idle < PEEK_WINDOW).then_some(p)
+    }
+
+    /// There was input: the open secret stays for another [`PEEK_WINDOW`].
+    pub fn keep_peek(&mut self) {
+        let open = self.peeked().is_some();
+        let now = self.clock.now();
+        match &mut self.peek {
+            Some((_, since)) if open => *since = now,
+            p => *p = None,
+        }
+    }
+
+    /// Hides the open secret.
+    pub fn close_peek(&mut self) {
+        self.peek = None;
+    }
+
+    /// Something about the secrets changed: an open one shows its new state.
+    fn refresh_peek(&mut self) {
+        if let Some(s) = self.peeked().map(|p| p.secret) {
+            let p = modules::account::peek(&self.cx(), s).ok().flatten();
+            self.peek = p.map(|p| (p, self.clock.now()));
+        }
     }
 
     /// Changes the password (with a code when two-factor is on).
@@ -381,6 +443,7 @@ impl Workspace {
         check_password_pair(new, Some(again))?;
         flat(self.db.block_on(self.account().change_password(old, new, code)))?;
         self.reload();
+        self.refresh_peek();
         Ok(())
     }
 
@@ -416,6 +479,7 @@ impl Workspace {
         let codes = flat(self.db.block_on(self.account().confirm_totp(key, en, code.trim())))?;
         self.needs_code = true;
         self.reload();
+        self.refresh_peek();
         Ok(lines(&codes))
     }
 
@@ -430,6 +494,7 @@ impl Workspace {
         flat(self.db.block_on(self.account().disable_totp(pass, code.trim())))?;
         self.needs_code = false;
         self.reload();
+        self.refresh_peek();
         Ok(())
     }
 
@@ -438,12 +503,16 @@ impl Workspace {
     pub fn new_recovery_codes(&mut self, code: &str) -> Result<SecretString, String> {
         self.check_flow(&Flow::NewRecoveryCodes)?;
         let key = self.key.as_ref().ok_or("unlock first")?;
-        Ok(lines(&flat(self.db.block_on(self.account().new_recovery_codes(key, code.trim())))?))
+        let codes = flat(self.db.block_on(self.account().new_recovery_codes(key, code.trim())))?;
+        self.refresh_peek();
+        Ok(lines(&codes))
     }
 
     /// Replaces the 24-word recovery key and returns it, to be shown once.
     pub fn new_recovery_key(&mut self, pass: &SecretString, code: Option<&str>) -> Result<SecretString, String> {
-        flat(self.db.block_on(self.account().new_recovery_key(pass, code)))
+        let phrase = flat(self.db.block_on(self.account().new_recovery_key(pass, code)))?;
+        self.refresh_peek();
+        Ok(phrase)
     }
 
     /// Saves a recovery secret to a new private file.
@@ -570,6 +639,7 @@ impl Workspace {
     }
 
     fn reset_list(&mut self) {
+        self.peek = None;
         self.cursor = 0;
         self.details = false;
         self.search.clear();
@@ -672,6 +742,13 @@ impl Workspace {
             Action::Unarchive => self.lifecycle(Op::Unarchive),
             Action::UndoTrash => self.undo_trash(),
             _ => {
+                if let Some(s) = it.as_ref().and_then(|i| self.view().secret(i)) {
+                    if self.peeked().is_none_or(|p| p.secret != s) {
+                        self.toast(format!("open \"{}\" first", s.name()), true);
+                        return Next::Done;
+                    }
+                    self.keep_peek();
+                }
                 let a = self.view().act(&self.cx(), action, it.as_ref());
                 return self.apply(a, it.map(|i| i.id));
             }
@@ -704,6 +781,11 @@ impl Workspace {
             Act::Sub(s) => self.set_sub(s),
             Act::Sync(only) => self.sync_now(only),
             Act::Open { module, view, id } => self.open_record(module, view, id),
+            Act::Peek(s) => {
+                if let Err(m) = self.peek(s) {
+                    self.toast(m, true);
+                }
+            }
             Act::Flow(f) => match self.check_flow(&f) {
                 Ok(()) => return Next::Flow(f),
                 Err(m) => self.toast(m, true),
@@ -825,6 +907,7 @@ impl Workspace {
     /// Returns false, with the reason in [`Workspace::toast`], if it can't be saved.
     pub fn save(&mut self) -> bool {
         let Some(f) = &self.form else { return false };
+        let is_new = f.is_new;
         let (out, problems, _) = f.run(&*self.clock);
         let save = match out {
             Some(Out::Save(s)) => s,
@@ -845,7 +928,8 @@ impl Workspace {
         match self.db.write(async |tx| save(tx).await) {
             Ok(id) => {
                 self.form = None;
-                self.toast("✓ saved", false);
+                let note = id.filter(|_| is_new).and_then(|id| self.view().created(&self.cx(), id));
+                self.toast(note.map_or("✓ saved".into(), |n| format!("✓ saved ({n})")), false);
                 self.reload();
                 if let Some(id) = id {
                     self.select(id);
@@ -885,7 +969,47 @@ impl Workspace {
         Ok(opt)
     }
 
+    // ──────────────────────────── statistics ────────────────────────────
+
+    /// The two compared periods of the current Stats view, as typed.
+    pub fn periods(&self) -> Option<[String; 2]> {
+        self.view().stats().map(|s| s.periods())
+    }
+
+    /// Why `text` can't be period `side` for the statistics shown (the picked ones, or the
+    /// selected one); `None` if it can. Call it while the user types.
+    pub fn check_period(&self, side: Side, text: &str) -> Option<String> {
+        self.view().stats()?.check(side, text, self.selected(), &*self.clock).err()
+    }
+
+    /// Sets one of the two periods: a preset ([`crate::stats::PRESETS`]), any other period
+    /// word, or `2026-01-01..2026-03-31`.
+    pub fn set_period(&mut self, side: Side, text: &str) -> Result<(), String> {
+        let s = self.view().stats().ok_or("open a Stats view first")?;
+        s.set(side, text, self.selected(), &*self.clock)?;
+        self.reload();
+        Ok(())
+    }
+
+    /// Why `day` can't be picked while choosing period `side` in a calendar; `None` if it can.
+    /// `start` is the first day once that is chosen, and `day` is then the last one.
+    pub fn period_day_problem(&self, side: Side, start: Option<Date>, day: Date) -> Option<String> {
+        self.view().stats()?.day_problem(side, start, day, self.selected(), &*self.clock)
+    }
+
     // ────────────────────────────── feeds ──────────────────────────────
+
+    /// Looks films up by title, for a form field with
+    /// [`film_search`](crate::form::Field::film_search). Stage a hit's `imdb_id`. It waits for the provider, so
+    /// keep it off a window's drawing thread.
+    pub fn search_films(&self, title: &str) -> Result<Vec<crate::feeds::omdb::Hit>, String> {
+        match self.net.as_ref().filter(|_| jobs::ready(&self.db, Source::Films)) {
+            Some(net) => jobs::search_films(&self.db, net, title.trim()),
+            None => {
+                Err("to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161".into())
+            }
+        }
+    }
 
     /// Sets up the integrations, lists and jobs (first run), network access and, when
     /// enabled, the background sync worker. Called once the data key is known.

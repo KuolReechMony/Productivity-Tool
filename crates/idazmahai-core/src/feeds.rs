@@ -3,8 +3,6 @@
 //! Fetched records are caches (carry a [`SourceRef`], no Meta, not in the change log).
 //! User-curated records (tracking lists, film entries, weather locations) are normal records.
 
-use std::marker::PhantomData;
-
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -939,7 +937,8 @@ impl Film {
 }
 
 str_enum! {
-    /// Film entry status.
+    /// Whether a film has been watched. The stored names stay as they are; [`FilmEntryStatus::label`]
+    /// is what to show.
     pub enum FilmEntryStatus {
         /// Not watched yet.
         Watchlist,
@@ -958,13 +957,14 @@ pub struct Viewing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// The user's entry for a film: on the watchlist or watched.
-pub struct FilmEntryData {
+/// The user's entry for a film. There is one kind of entry, and [`FilmEntry::status`] says whether
+/// it has been watched; logging and removing viewings moves it.
+pub struct FilmEntry {
     /// Record header.
     pub meta: Meta,
     /// IMDb id; one entry per film (**FE1**).
     pub imdb_id: NonEmptyString,
-    /// Watchlist or Watched (Watched exactly when there are viewings, **FE2**).
+    /// To watch, or watched: watched exactly when there are viewings (**FE2**).
     pub status: FilmEntryStatus,
     /// When it was added.
     pub added_at: Timestamp,
@@ -977,13 +977,13 @@ pub struct FilmEntryData {
     /// Tags (no duplicates, **TG2**).
     pub tags: Vec<Ref<Tag>>,
 }
-impl_record!(FilmEntryData, "FilmEntry");
+impl_record!(FilmEntry, "FilmEntry");
 
 fn rating_ok(r: Option<u8>) -> bool {
     r.is_none_or(|r| (1..=10).contains(&r))
 }
 
-impl FilmEntryData {
+impl FilmEntry {
     /// FE1 (format; uniqueness is a DB constraint), FE2, FE3.
     pub fn validate(&self, clock: &dyn Clock) -> DomainResult<()> {
         let mut c = Checks::new();
@@ -1010,75 +1010,67 @@ impl FilmEntryData {
     }
 }
 
-/// Typestate of a film entry.
-pub trait FilmState {
-    /// The stored status for this state.
-    const STATUS: FilmEntryStatus;
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// On the watchlist (no viewings).
-pub struct OnWatchlist;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Watched at least once.
-pub struct Watched;
-impl FilmState for OnWatchlist {
-    const STATUS: FilmEntryStatus = FilmEntryStatus::Watchlist;
-}
-impl FilmState for Watched {
-    const STATUS: FilmEntryStatus = FilmEntryStatus::Watched;
+impl FilmEntryStatus {
+    /// The status in plain words: `To watch` or `Watched`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Watchlist => "To watch",
+            Self::Watched => "Watched",
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-/// A film entry in state `S`.
-pub struct FilmEntry<S: FilmState> {
-    data: FilmEntryData,
-    _s: PhantomData<S>,
-}
-
-impl<S: FilmState> FilmEntry<S> {
-    fn wrap(data: FilmEntryData) -> Self {
-        Self { data, _s: PhantomData }
-    }
-    /// The stored record.
-    pub fn data(&self) -> &FilmEntryData {
-        &self.data
-    }
-    /// Unwraps the stored record.
-    pub fn into_data(self) -> FilmEntryData {
-        self.data
-    }
-    fn to<T: FilmState>(self, clock: &dyn Clock, f: impl FnOnce(&mut FilmEntryData)) -> DomainResult<FilmEntry<T>> {
-        self.data.meta.ensure_active()?;
-        let mut d = self.data;
-        f(&mut d);
-        d.status = T::STATUS;
-        d.meta.touch(clock);
-        d.validate(clock)?;
-        Ok(FilmEntry::wrap(d))
-    }
-    fn new(
+impl FilmEntry {
+    fn build(
         clock: &dyn Clock,
         imdb_id: NonEmptyString,
         viewings: Vec<Viewing>,
         rating: Option<u8>,
     ) -> DomainResult<Self> {
         let meta = Meta::new(clock);
-        let d = FilmEntryData {
+        let mut d = Self {
             added_at: meta.created_at,
             meta,
             imdb_id,
-            status: S::STATUS,
+            status: FilmEntryStatus::Watchlist,
             viewings,
             my_rating: rating,
             notes: None,
             tags: vec![],
         };
+        d.set_status();
         d.validate(clock)?;
-        Ok(Self::wrap(d))
+        Ok(d)
+    }
+    /// **FE2**: the status follows the viewings.
+    fn set_status(&mut self) {
+        self.status = if self.viewings.is_empty() { FilmEntryStatus::Watchlist } else { FilmEntryStatus::Watched };
+    }
+    fn edit(self, clock: &dyn Clock, f: impl FnOnce(&mut Self)) -> DomainResult<Self> {
+        self.meta.ensure_active()?;
+        let mut d = self;
+        f(&mut d);
+        d.set_status();
+        d.meta.touch(clock);
+        d.validate(clock)?;
+        Ok(d)
+    }
+    /// A film to watch.
+    pub fn try_new(clock: &dyn Clock, imdb_id: NonEmptyString) -> DomainResult<Self> {
+        Self::build(clock, imdb_id, vec![], None)
+    }
+    /// A film already watched on `on`.
+    pub fn try_new_watched(
+        clock: &dyn Clock,
+        imdb_id: NonEmptyString,
+        on: Date,
+        rating: Option<u8>,
+    ) -> DomainResult<Self> {
+        Self::build(clock, imdb_id, vec![Viewing { on, rating }], rating)
     }
     /// `log_watched(on, rating)`: first viewing or a rewatch.
-    pub fn try_log_watched(self, clock: &dyn Clock, on: Date, rating: Option<u8>) -> DomainResult<FilmEntry<Watched>> {
-        self.to(clock, |d| {
+    pub fn try_log_watched(self, clock: &dyn Clock, on: Date, rating: Option<u8>) -> DomainResult<Self> {
+        self.edit(clock, |d| {
             d.viewings.push(Viewing { on, rating });
             d.viewings.sort_by_key(|v| v.on);
             if rating.is_some() {
@@ -1086,76 +1078,26 @@ impl<S: FilmState> FilmEntry<S> {
             }
         })
     }
+    /// `remove_last_viewing()`: back to "to watch" when none remain.
+    pub fn try_remove_last_viewing(self, clock: &dyn Clock) -> DomainResult<Self> {
+        if self.viewings.is_empty() {
+            return Err(DomainError::rule("FE2", "there is no viewing to remove"));
+        }
+        self.edit(clock, |d| {
+            d.viewings.pop();
+        })
+    }
     /// Sets the notes.
     pub fn try_set_notes(self, clock: &dyn Clock, notes: Option<Markdown>) -> DomainResult<Self> {
-        self.to(clock, |d| d.notes = notes)
+        self.edit(clock, |d| d.notes = notes)
     }
     /// Sets the user's rating (1–10, **FE3**).
     pub fn try_set_rating(self, clock: &dyn Clock, rating: Option<u8>) -> DomainResult<Self> {
-        self.to(clock, |d| d.my_rating = rating)
+        self.edit(clock, |d| d.my_rating = rating)
     }
     /// Sets the tags.
     pub fn try_set_tags(self, clock: &dyn Clock, tags: Vec<Ref<Tag>>) -> DomainResult<Self> {
-        self.to(clock, |d| d.tags = tags)
-    }
-}
-
-impl FilmEntry<OnWatchlist> {
-    /// `add_to_watchlist(imdb_id)`.
-    pub fn try_add_to_watchlist(clock: &dyn Clock, imdb_id: NonEmptyString) -> DomainResult<Self> {
-        Self::new(clock, imdb_id, vec![], None)
-    }
-}
-
-impl FilmEntry<Watched> {
-    /// `log_watched_directly(imdb_id, on, rating)` for films never on the watchlist.
-    pub fn try_log_watched_directly(
-        clock: &dyn Clock,
-        imdb_id: NonEmptyString,
-        on: Date,
-        rating: Option<u8>,
-    ) -> DomainResult<Self> {
-        Self::new(clock, imdb_id, vec![Viewing { on, rating }], rating)
-    }
-    /// `remove_last_viewing()`: back to the watchlist when none remain.
-    pub fn try_remove_last_viewing(self, clock: &dyn Clock) -> DomainResult<AnyFilmEntry> {
-        if self.data.viewings.len() > 1 {
-            return self
-                .to::<Watched>(clock, |d| {
-                    d.viewings.pop();
-                })
-                .map(AnyFilmEntry::Watched);
-        }
-        self.to::<OnWatchlist>(clock, |d| {
-            d.viewings.pop();
-        })
-        .map(AnyFilmEntry::Watchlist)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-/// A film entry in whichever state it is stored in.
-pub enum AnyFilmEntry {
-    /// On the watchlist.
-    Watchlist(FilmEntry<OnWatchlist>),
-    /// Watched.
-    Watched(FilmEntry<Watched>),
-}
-
-impl AnyFilmEntry {
-    /// Wraps a loaded record in its state.
-    pub fn from_data(d: FilmEntryData) -> Self {
-        match d.status {
-            FilmEntryStatus::Watchlist => Self::Watchlist(FilmEntry::wrap(d)),
-            FilmEntryStatus::Watched => Self::Watched(FilmEntry::wrap(d)),
-        }
-    }
-    /// The stored record.
-    pub fn data(&self) -> &FilmEntryData {
-        match self {
-            Self::Watchlist(x) => x.data(),
-            Self::Watched(x) => x.data(),
-        }
+        self.edit(clock, |d| d.tags = tags)
     }
 }
 

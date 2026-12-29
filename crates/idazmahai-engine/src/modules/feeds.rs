@@ -1,22 +1,22 @@
-//! Feeds: Soccer · F1 · Watchlist · Watched (Following and Weather
+//! Feeds: Soccer · F1 · Calendar · Films (Following and Weather
 //! are in their own files).
 //!
 //! Soccer and F1 are fetched caches (keys in Me → Integrations), read from the
 //! database so they work offline: Soccer lists this season's matches (all, the
-//! favourite's, the others'), F1 this season's weekends with their stored results. The film
-//! lists are your own records and work offline: add a film by title or IMDb id, log a viewing,
+//! favourite's, the others'), F1 this season's weekends with their stored results. Films is
+//! your own list and works offline: add a film by title or IMDb id, log a viewing,
 //! remove the last one, or edit the rating, notes and tags.
 
 use std::cell::Cell as Slot;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use idazmahai_core::feeds::{
-    AnyFilmEntry, F1Session, F1SessionKind, F1Weekend, F1WeekendStatus, FilmEntry, FilmEntryData, FilmEntryStatus,
-    Match, MatchStatus, ResultKind, SessionResults, TrackingListKind, Watched,
+    F1Session, F1SessionKind, F1Weekend, F1WeekendStatus, FilmEntry, FilmEntryStatus, Match, MatchStatus, ResultKind,
+    SessionResults, TrackingListKind,
 };
 use idazmahai_core::time::{Clock, Date, Timestamp};
 use idazmahai_core::types::NonEmptyString;
-use idazmahai_core::{DomainError, DomainResult, Id};
+use idazmahai_core::{DomainResult, Id};
 use idazmahai_store::StoreResult;
 use idazmahai_store::queries::{
     competition_names, f1_weekend_ids, film_titles, match_ids, matches_with_details, team_short_names,
@@ -26,7 +26,8 @@ use super::match_view::{TeamName, is_over, match_item, team_names};
 
 use super::common::*;
 use crate::action::Action;
-use crate::form::{Creates, Field, Form, Kind, split_camel};
+use crate::form::{Creates, Field, Form, Kind, Opt, save, split_camel};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -35,8 +36,7 @@ enum Which {
     Soccer,
     F1,
     Calendar,
-    Watchlist,
-    Watched,
+    Films,
 }
 
 /// One Feeds sub-view.
@@ -44,8 +44,6 @@ pub struct Feeds {
     which: Which,
     /// Logging a viewing: its date, kept while asking for the rating.
     watched_on: Slot<Option<Date>>,
-    /// Film search results offered in the picker.
-    hits: std::cell::RefCell<Vec<crate::feeds::omdb::Hit>>,
     /// Soccer: which matches are listed.
     filter: Slot<MatchFilter>,
 }
@@ -110,20 +108,14 @@ fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
 /// The Feeds sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
     let v = |w| {
-        Box::new(Feeds {
-            which: w,
-            watched_on: Slot::new(None),
-            hits: Default::default(),
-            filter: Slot::new(MatchFilter::All),
-        }) as Box<dyn View>
+        Box::new(Feeds { which: w, watched_on: Slot::new(None), filter: Slot::new(MatchFilter::All) }) as Box<dyn View>
     };
     vec![
         v(Which::Soccer),
         Box::new(super::following::Following),
         v(Which::F1),
         v(Which::Calendar),
-        v(Which::Watchlist),
-        v(Which::Watched),
+        v(Which::Films),
         Box::new(super::weather::Weather::default()),
     ]
 }
@@ -338,7 +330,7 @@ fn weekend_details(w: &F1Weekend, results: &[SessionResults], c: &dyn Clock) -> 
     d
 }
 
-fn film_item(e: &FilmEntryData, titles: &HashMap<String, FilmRow>, n: &Names, c: &dyn Clock) -> Item {
+fn film_item(e: &FilmEntry, titles: &HashMap<String, FilmRow>, n: &Names, c: &dyn Clock) -> Item {
     let cached = titles.get(e.imdb_id.as_str());
     let title = cached.map(|t| t.1.clone()).unwrap_or_else(|| e.imdb_id.as_str().to_string());
     let year = cached.and_then(|t| t.2).map(|y| y.to_string()).unwrap_or_default();
@@ -379,19 +371,16 @@ fn film_item(e: &FilmEntryData, titles: &HashMap<String, FilmRow>, n: &Names, c:
         glyph: if e.status == FilmEntryStatus::Watched { ("✓", Tone::Ok) } else { ("◌", Tone::Fg) },
         cells: vec![
             Cell::text(title.clone()),
+            Cell::text(e.status.label()).tone(if e.status == FilmEntryStatus::Watched { Tone::Ok } else { Tone::Fg }),
             Cell::text(year).dim(),
             Cell::text(runtime).dim(),
             Cell::keyed(
                 e.my_rating.map(|r| format!("{r}/10")).unwrap_or_default(),
-                Key::Num(e.my_rating.unwrap_or(0) as f64),
+                e.my_rating.map_or(Key::None, |r| Key::Num(f64::from(r))),
             ),
-            Cell::keyed(
-                last.map(|d| d.to_string()).unwrap_or_else(|| ts(c, e.added_at)[..10].to_string()),
-                last.map_or(Key::Num(e.added_at.as_second() as f64), date_key),
-            )
-            .dim(),
+            Cell::keyed(last.map(|d| d.to_string()).unwrap_or_default(), last.map_or(Key::None, date_key)).dim(),
         ],
-        status: format!("{:?}", e.status),
+        status: e.status.label().into(),
         title,
         details: d,
         archived: e.meta.archived_at.is_some(),
@@ -404,8 +393,7 @@ impl View for Feeds {
             Which::Soccer => "Soccer",
             Which::F1 => "F1",
             Which::Calendar => "Calendar",
-            Which::Watchlist => "Watchlist",
-            Which::Watched => "Watched",
+            Which::Films => "Films",
         }
     }
     fn columns(&self) -> Vec<Col> {
@@ -432,12 +420,13 @@ impl View for Feeds {
                 on("Competition", W::Flex(14)),
                 off("Where", W::Flex(12)),
             ],
-            Which::Watchlist | Which::Watched => vec![
+            Which::Films => vec![
                 always("Title", W::Flex(16)),
+                always("Status", W::Fixed(8)),
                 on("Year", W::Fixed(4)),
-                on("Time", W::Fixed(5)),
-                always("My rating", W::Fixed(5)),
-                on(if self.which == Which::Watched { "Watched" } else { "Added" }, W::Fixed(10)),
+                on("Length", W::Fixed(6)),
+                always("My rating", W::Fixed(9)),
+                on("Last watched", W::Fixed(12)),
             ],
         }
     }
@@ -517,58 +506,78 @@ impl View for Feeds {
                     .collect())
             }
             Which::Calendar => calendar(cx),
-            Which::Watchlist | Which::Watched => {
+            Which::Films => {
                 let n = Names::load(cx)?;
                 let titles: HashMap<String, _> =
                     cx.db.read(async |conn| film_titles(conn).await)?.into_iter().map(|t| (t.0.clone(), t)).collect();
-                let want =
-                    if self.which == Which::Watched { FilmEntryStatus::Watched } else { FilmEntryStatus::Watchlist };
-                let mut v: Vec<FilmEntryData> =
-                    all::<FilmEntryData>(cx, archived)?.into_iter().filter(|e| e.status == want).collect();
-                match want {
-                    FilmEntryStatus::Watched => v.sort_by_key(|e| std::cmp::Reverse(e.viewings.last().map(|x| x.on))),
-                    FilmEntryStatus::Watchlist => v.sort_by_key(|e| std::cmp::Reverse(e.added_at)),
-                }
+                // What is still to watch first (the newest first), then the latest watched.
+                let mut v = all::<FilmEntry>(cx, archived)?;
+                v.sort_by_key(|e| {
+                    let last = e.viewings.last().map(|x| x.on);
+                    (last.is_some(), std::cmp::Reverse((last, e.added_at)))
+                });
                 Ok(v.iter().map(|e| film_item(e, &titles, &n, c)).collect())
             }
         }
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         match self.which {
-            Which::Watchlist => {
-                vec![(Action::New, "add film"), (Action::LogWatched, "watched it"), (Action::Sync, "sync")]
-            }
-            Which::Watched => {
-                vec![
-                    (Action::New, "add film"),
-                    (Action::LogWatched, "watched again"),
-                    (Action::RemoveLastViewing, "remove last viewing"),
-                    (Action::Sync, "sync"),
-                ]
-            }
+            Which::Films => vec![
+                (Action::New, "add film"),
+                (Action::LogWatched, "watched it"),
+                (Action::RemoveLastViewing, "remove last viewing"),
+                (Action::Sync, "sync"),
+            ],
             Which::Calendar => vec![(Action::Filter, "soccer or F1 only"), (Action::Sync, "sync")],
             Which::Soccer => vec![(Action::CycleMatches, "all / favourite / others"), (Action::Sync, "sync")],
             _ => vec![(Action::Sync, "sync")],
         }
     }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        let mut v = self.actions();
+        if self.which == Which::Films {
+            let watched = it.is_some_and(|i| i.status == FilmEntryStatus::Watched.label());
+            v.retain(|(a, _)| match a {
+                Action::LogWatched => it.is_some(),
+                Action::RemoveLastViewing => watched,
+                _ => true,
+            });
+            for (a, label) in &mut v {
+                if *a == Action::LogWatched && watched {
+                    *label = "watched again";
+                }
+            }
+        }
+        v
+    }
     fn empty(&self) -> &'static str {
         match self.which {
-            Which::Watchlist => "watchlist empty: add a film by title (needs an OMDb key) or IMDb id",
-            Which::Watched => "nothing watched yet: log a viewing of a watchlist film, or add one here",
+            Which::Films => "no films yet: add one by title (needs an OMDb key), IMDb id or link",
             Which::F1 => "no F1 calendar yet: set the BigBallsData F1 key in Me → Integrations, then sync",
             Which::Calendar => "nothing coming up: set the Soccer or F1 key in Me → Integrations, then sync",
             _ => NO_PROVIDER,
         }
     }
     fn lifecycle(&self) -> bool {
-        matches!(self.which, Which::Watchlist | Which::Watched)
+        self.which == Which::Films
     }
     fn title_extra(&self) -> Option<String> {
         (self.which == Which::Soccer).then(|| self.filter.get().label().to_string())
     }
-    fn new_form(&self, _cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
-        // New asks for a title or IMDb id instead (see `act`).
-        Ok(None)
+    fn new_form(&self, cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
+        if self.which == Which::Films { film_new_form(cx).map(Some) } else { Ok(None) }
+    }
+    fn created(&self, cx: &Ctx<'_>, id: Id) -> Option<String> {
+        if self.which != Which::Films {
+            return None;
+        }
+        let film = get::<FilmEntry>(cx, id).ok().flatten()?;
+        use crate::feeds::{call::Source, jobs};
+        let Some(net) = cx.net.filter(|_| jobs::ready(cx.db, Source::Films)) else {
+            return Some("title and year appear once OMDb is set up".into());
+        };
+        let r = jobs::fetch_film(cx.db, net, "films.details", film.imdb_id.as_str());
+        r.err().map(|e| format!("details later: {e}"))
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
         if !self.lifecycle() {
@@ -586,7 +595,7 @@ impl View for Feeds {
                     Which::F1 => Source::F1,
                     // The calendar shows both sports, so it refreshes both.
                     Which::Calendar => return Act::Sync(None),
-                    Which::Watchlist | Which::Watched => Source::Films,
+                    Which::Films => Source::Films,
                 };
                 return Act::Sync(Some(src));
             }
@@ -595,60 +604,25 @@ impl View for Feeds {
                 self.filter.set(f);
                 return Act::Ok(format!("showing {}", f.label()));
             }
-            Action::New if self.lifecycle() => {
-                return Act::Ask(Ask::new("film title, IMDb id or imdb.com link", Kind::Text, "film_q"));
-            }
             _ => {}
         }
         let (Some(it), true) = (it, self.lifecycle()) else { return Act::Unhandled };
         let c = cx.clock;
         match action {
             Action::LogWatched => {
-                Act::Ask(Ask::new("watched on", Kind::Date, "watched").prefill(c.today().to_string()))
+                let l = Limits::any().not_future(At::Today);
+                Act::Ask(Ask::new("watched on", Kind::Date, "watched").prefill(c.today().to_string()).limits(l))
             }
-            Action::RemoveLastViewing => film_step(cx, it.id, "remove_last_viewing", |e| match e {
-                AnyFilmEntry::Watched(e) => Ok(e.try_remove_last_viewing(c)?.data().clone()),
-                AnyFilmEntry::Watchlist(_) => Err(DomainError::invalid("film", "no viewings to remove")),
-            }),
+            Action::RemoveLastViewing => film_step(cx, it.id, "remove_last_viewing", |e| e.try_remove_last_viewing(c)),
             _ => Act::Unhandled,
         }
     }
     fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
-        let watched = self.which == Which::Watched;
-        match tag {
-            "film_q" => {
-                let t = text.trim();
-                let id = t.split('/').find(|p| p.starts_with("tt")).unwrap_or(t);
-                if idazmahai_core::feeds::is_imdb_id(id) {
-                    return add_film(cx, id, watched);
-                }
-                let Some(net) = cx.net.filter(|_| crate::feeds::jobs::ready(cx.db, crate::feeds::call::Source::Films))
-                else {
-                    return Act::Err(
-                        "to search by title add an OMDb key (Me → Integrations); or paste an IMDb id like tt0111161"
-                            .into(),
-                    );
-                };
-                return match crate::feeds::jobs::search_films(cx.db, net, t) {
-                    Ok(h) if h.is_empty() => Act::Err(format!("no film called \"{t}\"")),
-                    Ok(h) => {
-                        let opts = h
-                            .iter()
-                            .map(|x| crate::form::Opt::new(x.imdb_id.clone(), format!("{} ({})", x.title, x.year)))
-                            .collect();
-                        *self.hits.borrow_mut() = h;
-                        Act::Ask(Ask::new("film", Kind::Choice, "film_pick").opts(opts))
-                    }
-                    Err(e) => Act::Err(e),
-                };
-            }
-            "film_pick" => return add_film(cx, text.trim(), watched),
-            _ => {}
-        }
         let Some(it) = it else { return Act::Unhandled };
         let c = cx.clock;
         match tag {
             "watched" => match crate::input::parse_date(text, c.now_civil()) {
+                Ok(d) if d > c.today() => Act::Err("can't be in the future".into()),
                 Ok(d) => {
                     self.watched_on.set(Some(d));
                     Act::Ask(Ask::new("your rating 1–10 (empty = none)", Kind::Int, "rating"))
@@ -661,41 +635,81 @@ impl View for Feeds {
                     Ok(r) => r,
                     Err(e) => return Act::Err(e),
                 };
-                film_step(cx, it.id, "log_watched", |e| match e {
-                    AnyFilmEntry::Watchlist(e) => Ok(e.try_log_watched(c, on, rating)?.into_data()),
-                    AnyFilmEntry::Watched(e) => Ok(e.try_log_watched(c, on, rating)?.into_data()),
-                })
+                film_step(cx, it.id, "log_watched", |e| e.try_log_watched(c, on, rating))
             }
             _ => Act::Unhandled,
         }
     }
 }
 
-/// Adds a film by IMDb id (to the watchlist, or as watched today) and fetches its details
-/// when OMDb is set up.
-fn add_film(cx: &Ctx<'_>, imdb: &str, watched: bool) -> Act {
-    let c = cx.clock;
-    let Ok(id) = NonEmptyString::parse(imdb) else { return Act::Err("empty IMDb id".into()) };
-    let entry = if watched {
-        FilmEntry::<Watched>::try_log_watched_directly(c, id, c.today(), None).map(FilmEntry::into_data)
-    } else {
-        FilmEntry::try_add_to_watchlist(c, id).map(FilmEntry::into_data)
-    };
-    let entry = match entry {
-        Ok(e) => e,
-        Err(e) => return Act::Err(crate::form::plain(&e)),
-    };
-    if let Err(e) = cx.db.write(async |tx| tx.create_film_entry(&entry).await) {
-        return Act::Err(store_msg(&e));
-    }
-    let note = match cx.net.filter(|_| crate::feeds::jobs::ready(cx.db, crate::feeds::call::Source::Films)) {
-        Some(net) => match crate::feeds::jobs::fetch_film(cx.db, net, "films.details", imdb) {
-            Ok(()) => String::new(),
-            Err(e) => format!(" (details later: {e})"),
-        },
-        None => " (title and year appear once OMDb is set up)".into(),
-    };
-    Act::Ok(format!("{} {imdb}{note}", if watched { "logged" } else { "added" }))
+/// The IMDb id in `text`: the id itself or an imdb.com link.
+fn imdb_id(text: &str) -> Option<&str> {
+    let t = text.trim();
+    let id = t.split(['/', '?']).find(|p| p.starts_with("tt")).unwrap_or(t);
+    idazmahai_core::feeds::is_imdb_id(id).then_some(id)
+}
+
+const FILM: usize = 0;
+const STATUS: usize = 1;
+const ON: usize = 2;
+const RATING: usize = 3;
+const NOTES: usize = 4;
+const TAGS: usize = 5;
+
+/// The form for adding a film, to watch or already watched. The date and rating belong to a
+/// viewing, so they count only when the status is Watched.
+fn film_new_form(cx: &Ctx<'_>) -> StoreResult<Form> {
+    let have: HashSet<String> =
+        all::<FilmEntry>(cx, true)?.into_iter().map(|e| e.imdb_id.as_str().to_string()).collect();
+    let statuses = FilmEntryStatus::ALL.iter().map(|s| Opt::new(s.as_str(), s.label())).collect();
+    let mut film = Field::new("Film", Kind::Text).req();
+    film.film_search = true;
+    let f = Form::new("New film", "film", true)
+        .field(film)
+        .field(Field::new("Status", Kind::Choice).req().opts(statuses).prefill(FilmEntryStatus::Watchlist.as_str()))
+        .field(Field::new("Watched on", Kind::Date).prefill(cx.clock.today().to_string()))
+        .field(Field::new("My rating 1–10", Kind::Int))
+        .field(Field::new("Notes", Kind::Long))
+        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag));
+    let f = f.limit(ON, |_| Limits::any().not_future(At::Today));
+    Ok(f.rules(&[("FE1", FILM), ("FE2", ON), ("FE3", RATING)]).plan(cx.clock, move |v| {
+        let c = v.clock;
+        let id = v.raw(FILM).and_then(|t| {
+            let id = imdb_id(t);
+            match id {
+                None => v.problem(Some(FILM), "pick a film from the search, or give its IMDb id or link"),
+                Some(i) if have.contains(i) => v.problem(Some(FILM), "this film is already in your list"),
+                _ => {}
+            }
+            id
+        });
+        let watched = v.choice_as(STATUS, FilmEntryStatus::parse)? == FilmEntryStatus::Watched;
+        let (mut on, mut stars) = (None, None);
+        if watched {
+            on = v.date(ON);
+            if v.raw(ON).is_none() {
+                v.problem(Some(ON), "say when you watched it");
+            }
+            stars = v.raw(RATING).and_then(|s| rating(s).map_err(|e| v.problem(Some(RATING), e)).ok().flatten());
+        }
+        let notes = v.markdown(NOTES);
+        let tags = refs(v.ids(TAGS));
+        v.stop()?;
+        let id = v.ok(Some(FILM), NonEmptyString::parse(id?))?;
+        let mut e = match on {
+            Some(on) => v.ok(None, FilmEntry::try_new_watched(c, id, on, stars))?,
+            None => v.ok(None, FilmEntry::try_new(c, id))?,
+        };
+        e.notes = notes;
+        e.tags = tags;
+        let id = e.meta.id;
+        Some(save(move |tx| {
+            Box::pin(async move {
+                tx.create_film_entry(&e).await?;
+                Ok(Some(id))
+            })
+        }))
+    }))
 }
 
 fn rating(s: &str) -> Result<Option<u8>, String> {
@@ -708,23 +722,16 @@ fn rating(s: &str) -> Result<Option<u8>, String> {
     }
 }
 
-fn film_step(
-    cx: &Ctx<'_>,
-    id: Id,
-    action: &'static str,
-    f: impl FnOnce(AnyFilmEntry) -> DomainResult<FilmEntryData>,
-) -> Act {
+fn film_step(cx: &Ctx<'_>, id: Id, action: &'static str, f: impl FnOnce(FilmEntry) -> DomainResult<FilmEntry>) -> Act {
     let r = cx.db.write(async |tx| {
-        let e = tx.load_film_entry(id).await?;
-        let before = e.data().clone();
-        let after = f(e)?;
+        let before = tx.load_film_entry(id).await?;
+        let after = f(before.clone())?;
         tx.save_film_entry(action, &before, &after).await
     });
     Act::from(r, action.replace('_', " "))
 }
 
-fn film_edit_form(cx: &Ctx<'_>, e: AnyFilmEntry, title: &str) -> StoreResult<Form> {
-    let d = e.data().clone();
+fn film_edit_form(cx: &Ctx<'_>, d: FilmEntry, title: &str) -> StoreResult<Form> {
     let f = Form::new(format!("Edit film — {title}"), "film", false)
         .field(Field::new("Rating 1–10", Kind::Int).saved(d.my_rating.map(|r| r.to_string())))
         .field(Field::new("Notes", Kind::Long).saved(d.notes.as_ref().map(|n| n.as_str())))
@@ -735,30 +742,20 @@ fn film_edit_form(cx: &Ctx<'_>, e: AnyFilmEntry, title: &str) -> StoreResult<For
         let notes = v.markdown(1);
         let tags = refs(v.ids(2));
         v.stop()?;
-        let before = e.data().clone();
-        let mut out: Vec<(&'static str, FilmEntryData)> = vec![];
-        macro_rules! go {
-            ($x:expr) => {{
-                let mut x = $x;
-                if v.changed(0) {
-                    x = v.at(0, x.try_set_rating(c, r))?;
-                    out.push(("set_rating", x.data().clone()));
-                }
-                if v.changed(1) {
-                    x = v.at(1, x.try_set_notes(c, notes.clone()))?;
-                    out.push(("set_notes", x.data().clone()));
-                }
-                if v.changed(2) {
-                    x = v.at(2, x.try_set_tags(c, tags.clone()))?;
-                    out.push(("set_tags", x.data().clone()));
-                }
-                let _ = x;
-            }};
+        let mut x = d.clone();
+        let mut out = vec![];
+        if v.changed(0) {
+            x = v.at(0, x.try_set_rating(c, r))?;
+            out.push(("set_rating", x.clone()));
         }
-        match e.clone() {
-            AnyFilmEntry::Watchlist(x) => go!(x),
-            AnyFilmEntry::Watched(x) => go!(x),
+        if v.changed(1) {
+            x = v.at(1, x.try_set_notes(c, notes))?;
+            out.push(("set_notes", x.clone()));
         }
-        Some(save_steps!(before.clone(), out, before.meta.id, save_film_entry))
+        if v.changed(2) {
+            x = v.at(2, x.try_set_tags(c, tags))?;
+            out.push(("set_tags", x));
+        }
+        Some(save_steps!(d.clone(), out, d.meta.id, save_film_entry))
     }))
 }

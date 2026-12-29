@@ -9,7 +9,7 @@ use idazmahai_core::college::{
     NewAssignment, NewCourseSession, RequirementKind, RequirementStatus, SessionKind, SessionStatus,
 };
 use idazmahai_core::inventory::Asset;
-use idazmahai_core::time::Clock;
+use idazmahai_core::time::{Clock, Date};
 use idazmahai_core::types::Percent;
 use idazmahai_core::{DomainError, DomainResult, Id, Ref};
 use idazmahai_store::StoreResult;
@@ -18,6 +18,7 @@ use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, START_OF_DAY, plain, save, split_camel};
 use crate::input::fmt_span;
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -419,14 +420,18 @@ impl View for School {
             }),
             (Which::Assignments, Action::Extend) => {
                 let due = get::<AssignmentData>(cx, id).ok().flatten().map(|a| dt(a.due)).unwrap_or_default();
-                Act::Ask(Ask::new("new due date", Kind::DateTime, "extend").prefill(due))
+                Act::Ask(Ask::new("new due date", Kind::DateTime, "extend").prefill(due).limits(extend_limits(cx, id)))
             }
             (Which::Assignments, Action::Grade) => {
                 Act::Ask(Ask::new("grade in % (empty = clear)", Kind::Percent, "grade"))
             }
             (Which::Assignments, Action::MakeTask) => {
                 let due = get::<AssignmentData>(cx, id).ok().flatten().map(|a| dt(a.due)).unwrap_or_default();
-                Act::Ask(Ask::new("task due", Kind::DateTime, "task").prefill(due))
+                Act::Ask(
+                    Ask::new("task due", Kind::DateTime, "task")
+                        .prefill(due)
+                        .limits(Limits::any().after(At::Now, "must be in the future")),
+                )
             }
             (Which::Requirements, Action::Acquire) => match opts::<Asset>(cx, |a| a.title.as_str().to_string()) {
                 Ok(o) if !o.is_empty() => {
@@ -509,6 +514,14 @@ impl View for School {
             }
             _ => Act::Unhandled,
         }
+    }
+}
+
+/// An extension moves the due date later.
+fn extend_limits(cx: &Ctx<'_>, id: Id) -> Limits {
+    match get::<AssignmentData>(cx, id) {
+        Ok(Some(a)) => Limits::any().after(At::Moment(a.due), "must be later than the current due date"),
+        _ => Limits::any(),
     }
 }
 
@@ -596,6 +609,10 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
         f.fields[3] = f.fields[3].clone().prefill(t.to_string());
         f.fields[4] = f.fields[4].clone().prefill(t.checked_add(jiff::Span::new().months(4)).unwrap_or(t).to_string());
     }
+    let f = f.limit(4, |p| match p.date(3) {
+        Some(s) => Limits::any().from(At::Day(s), "must be on or after the start"),
+        None => Limits::any(),
+    });
     Ok(f.rules(&[("CO1", 4)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (code, title, term) = (v.text(0), v.text(1), v.text(2));
@@ -709,6 +726,28 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
         f.fields[4] =
             f.fields[4].clone().prefill(dt(start.checked_add(jiff::Span::new().minutes(90)).unwrap_or(start)));
     }
+    let fixed = d.as_ref().and_then(|d| match d.status {
+        SessionStatus::Cancelled => Some("reinstate the session before rescheduling it"),
+        _ if d.attended => Some("unmark it as attended before rescheduling it"),
+        _ => None,
+    });
+    for i in [3, 4] {
+        let dates: HashMap<Id, (Date, Date)> = cs.iter().map(|(id, c)| (*id, (c.start, c.end))).collect();
+        f = f.limit(i, move |p| {
+            if let Some(why) = fixed {
+                return Limits::fixed(why);
+            }
+            let mut l = Limits::any();
+            if let Some((a, b)) = p.id(0).and_then(|c| dates.get(&c)) {
+                let why = format!("the course runs from {a} to {b}");
+                l = l.from(At::Day(*a), why.clone()).until(At::Day(*b), why);
+            }
+            match p.at(3) {
+                Some(s) if i == 4 => l.after(At::Moment(s), "must be after the start"),
+                _ => l,
+            }
+        });
+    }
     Ok(f.rules(&[("CS1", 3), ("CS2", 4), ("E1", 4)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let course = v.id(0).and_then(|i| {
@@ -820,6 +859,25 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         let due = now.date().checked_add(jiff::Span::new().days(7)).unwrap_or(now.date()).to_datetime(END_OF_DAY);
         f.fields[4] = f.fields[4].clone().prefill(dt(due));
     }
+    let fixed = d.as_ref().and_then(|d| match d.status {
+        AssignmentStatus::Pending => None,
+        AssignmentStatus::Submitted => Some("unsubmit it to change a submitted assignment"),
+        AssignmentStatus::Excused => Some("unexcuse it to change an excused assignment"),
+    });
+    let was_due = d.as_ref().map(|d| d.due);
+    let f = f.limit(3, move |_| fixed.map_or(Limits::any(), Limits::fixed)).limit(4, move |p| {
+        if let Some(why) = fixed {
+            return Limits::fixed(why);
+        }
+        let mut l = Limits::any();
+        if let Some(o) = p.at(3) {
+            l = l.after(At::Moment(o), "must be after it opens");
+        }
+        match was_due {
+            Some(due) => l.from(At::Moment(due), "can only move later (an extension)"),
+            None => l,
+        }
+    });
     Ok(f.rules(&[("AG1", 4), ("AG2", 4), ("AG4", 4), ("AG5", 5), ("opens_at", 3)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let course = v.id(0).and_then(|i| cs.get(&i).cloned());

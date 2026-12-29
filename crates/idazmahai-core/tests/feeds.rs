@@ -347,30 +347,33 @@ fn rule_f1_2_results_schedule() {
 #[test]
 fn rule_fe1_imdb_id_format() {
     let c = c();
-    assert!(FilmEntry::try_add_to_watchlist(&c, s("tt123")).unwrap_err().has_rule("FE1"));
-    assert!(FilmEntry::try_add_to_watchlist(&c, s("nm0000001")).unwrap_err().has_rule("FE1"));
-    assert!(FilmEntry::try_add_to_watchlist(&c, s("tt0111161")).is_ok());
+    assert!(FilmEntry::try_new(&c, s("tt123")).unwrap_err().has_rule("FE1"));
+    assert!(FilmEntry::try_new(&c, s("nm0000001")).unwrap_err().has_rule("FE1"));
+    assert!(FilmEntry::try_new(&c, s("tt0111161")).is_ok());
 }
 
 #[test]
 fn rule_fe2_watched_iff_viewings() {
     let c = c();
-    let w = FilmEntry::try_add_to_watchlist(&c, s("tt0111161")).unwrap();
+    let w = FilmEntry::try_new(&c, s("tt0111161")).unwrap();
     assert!(w.clone().try_log_watched(&c, date(2026, 12, 13), Some(9)).unwrap_err().has_rule("FE2"), "future viewing");
     let seen = w.try_log_watched(&c, date(2026, 12, 10), Some(9)).unwrap();
-    assert_eq!(seen.data().status, FilmEntryStatus::Watched);
+    assert_eq!(seen.status, FilmEntryStatus::Watched);
     let again = seen.try_log_watched(&c, date(2026, 12, 11), Some(10)).unwrap();
-    assert_eq!((again.data().viewings.len(), again.data().my_rating), (2, Some(10)));
-    let AnyFilmEntry::Watched(one) = again.try_remove_last_viewing(&c).unwrap() else { panic!() };
-    assert!(matches!(one.try_remove_last_viewing(&c).unwrap(), AnyFilmEntry::Watchlist(_)));
-    let direct = FilmEntry::try_log_watched_directly(&c, s("tt0068646"), date(2026, 12, 1), None).unwrap();
-    assert_eq!(direct.data().days_to_watch(), Some(-11));
+    assert_eq!((again.viewings.len(), again.my_rating), (2, Some(10)));
+    let one = again.try_remove_last_viewing(&c).unwrap();
+    assert_eq!(one.status, FilmEntryStatus::Watched);
+    let none = one.try_remove_last_viewing(&c).unwrap();
+    assert_eq!((none.status, none.status.label()), (FilmEntryStatus::Watchlist, "To watch"));
+    assert!(none.try_remove_last_viewing(&c).unwrap_err().has_rule("FE2"), "nothing left to remove");
+    let direct = FilmEntry::try_new_watched(&c, s("tt0068646"), date(2026, 12, 1), None).unwrap();
+    assert_eq!(direct.days_to_watch(), Some(-11));
 }
 
 #[test]
 fn rule_fe3_ratings_one_to_ten() {
     let c = c();
-    let w = FilmEntry::try_add_to_watchlist(&c, s("tt0111161")).unwrap();
+    let w = FilmEntry::try_new(&c, s("tt0111161")).unwrap();
     assert!(w.clone().try_set_rating(&c, Some(11)).unwrap_err().has_rule("FE3"));
     assert!(w.try_log_watched(&c, date(2026, 12, 10), Some(0)).unwrap_err().has_rule("FE3"));
 }

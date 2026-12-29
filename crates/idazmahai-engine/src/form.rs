@@ -16,6 +16,7 @@ use idazmahai_store::{StoreResult, WriteTx};
 use rust_decimal::Decimal;
 
 use crate::input::{DateMode, fmt_dt, parse_date_in, parse_datetime_in, parse_period, parse_span};
+use crate::limits::Limits;
 
 /// The future a [`SaveFn`] returns; resolves to the id to select afterwards.
 pub type SaveFut<'a> = Pin<Box<dyn Future<Output = StoreResult<Option<Id>>> + 'a>>;
@@ -206,6 +207,9 @@ pub struct Field {
     pub range: Option<RangeRole>,
     /// The user has typed into this field (a pre-filled default hasn't been touched).
     pub touched: bool,
+    /// The text can be looked up in the film provider's catalogue
+    /// ([`crate::workspace::Workspace::search_films`]); stage the chosen hit's id.
+    pub film_search: bool,
 }
 
 /// A field's part in a from/to pair of dates or date-times.
@@ -248,6 +252,7 @@ impl Field {
             read_only: false,
             range: None,
             touched: false,
+            film_search: false,
         }
     }
     /// Marks the field required.
@@ -322,6 +327,44 @@ pub fn display_value(kind: Kind, opts: &[Opt], v: Option<&str>) -> String {
 /// The plan function of a form.
 pub type PlanFn = Box<dyn Fn(&mut Vals<'_>) -> Option<Out>>;
 
+/// What a field's limits may look at (see [`Form::limit`]): the form's other values.
+pub struct Peers<'a> {
+    fields: &'a [Field],
+    dates: &'a [(usize, DateTime)],
+    now: DateTime,
+    /// The field was typed into or is being picked now, or the record is new. False when only
+    /// another field changed, so that a saved value that was right in its day stays right.
+    pub fresh: bool,
+    /// The fields asked about, so that changing one of them checks this one again.
+    seen: std::cell::RefCell<Vec<usize>>,
+}
+
+impl Peers<'_> {
+    /// The date-time in field `i`, if there is a readable one.
+    pub fn at(&self, i: usize) -> Option<DateTime> {
+        self.seen.borrow_mut().push(i);
+        let read = self.dates.iter().find(|(f, _)| *f == i).map(|d| d.1);
+        // The plan may not read a field that can't change.
+        read.or_else(|| read_date(self.fields, i, self.now))
+    }
+    /// The date in field `i`, if there is a readable one.
+    pub fn date(&self, i: usize) -> Option<Date> {
+        self.at(i).map(|d| d.date())
+    }
+    /// The chosen key of field `i`.
+    pub fn choice(&self, i: usize) -> Option<&str> {
+        self.seen.borrow_mut().push(i);
+        self.fields[i].value()
+    }
+    /// The id chosen in field `i`.
+    pub fn id(&self, i: usize) -> Option<Id> {
+        self.choice(i)?.parse::<uuid::Uuid>().ok().map(Id)
+    }
+}
+
+/// Works out the dates a field may hold from the other fields.
+type LimitFn = Box<dyn Fn(&Peers<'_>) -> Limits>;
+
 /// A problem found by the dry run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -343,11 +386,16 @@ pub struct Vals<'a> {
     pub problems: Vec<Problem>,
     /// Allowed-but-notable messages.
     pub warnings: Vec<String>,
+    /// The dates read so far.
+    dates: Dates,
 }
+
+/// Date and date-time fields that hold a readable value: `(field, value)`, dates at midnight.
+type Dates = Vec<(usize, DateTime)>;
 
 impl<'a> Vals<'a> {
     fn new(fields: &'a [Field], clock: &'a dyn Clock, rules: &'a [(&'static str, usize)]) -> Self {
-        Self { fields, clock, rules, problems: vec![], warnings: vec![] }
+        Self { fields, clock, rules, problems: vec![], warnings: vec![], dates: vec![] }
     }
 
     /// Records a problem on field `i` (or the whole form).
@@ -407,13 +455,17 @@ impl<'a> Vals<'a> {
     pub fn datetime(&mut self, i: usize, default: Time) -> Option<DateTime> {
         let now = self.clock.now_civil();
         let mode = date_mode(self.fields, i, now);
-        self.parse(i, |s| parse_datetime_in(s, now, default, mode).map_err(|e| e.to_string()))
+        let v = self.parse(i, |s| parse_datetime_in(s, now, default, mode).map_err(|e| e.to_string()));
+        self.dates.extend(v.map(|d| (i, d)));
+        v
     }
     /// Date.
     pub fn date(&mut self, i: usize) -> Option<Date> {
         let now = self.clock.now_civil();
         let mode = date_mode(self.fields, i, now);
-        self.parse(i, |s| parse_date_in(s, now, mode).map_err(|e| e.to_string()))
+        let v = self.parse(i, |s| parse_date_in(s, now, mode).map_err(|e| e.to_string()));
+        self.dates.extend(v.map(|d| (i, d.to_datetime(Time::midnight()))));
+        v
     }
     /// Time of day.
     pub fn time(&mut self, i: usize) -> Option<Time> {
@@ -597,16 +649,17 @@ fn staged(fields: &[Field], i: usize, value: &str, now: DateTime) -> Vec<Field> 
 
 /// The start and end of the from/to pair in fields `s` and `e`, if both parse.
 fn range_bounds(fields: &[Field], s: usize, e: usize, now: DateTime) -> Option<(DateTime, DateTime)> {
-    let read = |i: usize| {
-        let f = &fields[i];
-        let v = f.value()?;
-        let mode = date_mode(fields, i, now);
-        match f.kind {
-            Kind::Date => parse_date_in(v, now, mode).ok().map(|d| d.to_datetime(Time::midnight())),
-            _ => parse_datetime_in(v, now, START_OF_DAY, mode).ok(),
-        }
-    };
-    Some((read(s)?, read(e)?))
+    Some((read_date(fields, s, now)?, read_date(fields, e, now)?))
+}
+
+/// The date or date-time in field `i`, if it reads as one.
+fn read_date(fields: &[Field], i: usize, now: DateTime) -> Option<DateTime> {
+    let v = fields[i].value()?;
+    let mode = date_mode(fields, i, now);
+    match fields[i].kind {
+        Kind::Date => parse_date_in(v, now, mode).ok().map(|d| d.to_datetime(Time::midnight())),
+        _ => parse_datetime_in(v, now, START_OF_DAY, mode).ok(),
+    }
 }
 
 /// A whole range typed into `f`, the start of a from/to pair, as `(start, end)` text: for
@@ -653,6 +706,9 @@ pub struct Form {
     pub is_new: bool,
     rules: Vec<(&'static str, usize)>,
     plan: PlanFn,
+    limits: Vec<(usize, LimitFn)>,
+    /// The dates read by the last dry run.
+    dates: Dates,
     /// Problems from the last dry run.
     pub problems: Vec<Problem>,
     /// Warnings from the last dry run.
@@ -672,6 +728,8 @@ impl Form {
             is_new,
             rules: vec![],
             plan: Box::new(|_| None),
+            limits: vec![],
+            dates: vec![],
             problems: vec![],
             warnings: vec![],
             no_change: false,
@@ -694,6 +752,13 @@ impl Form {
         self.rules = r.to_vec();
         self
     }
+    /// Limits the dates of field `i`: `f` gets the other fields' values, so the limits move with
+    /// them. A calendar asks [`Form::day_problem`]; typed text outside the limits is a problem
+    /// of the field like any other.
+    pub fn limit(mut self, i: usize, f: impl Fn(&Peers<'_>) -> Limits + 'static) -> Self {
+        self.limits.push((i, Box::new(f)));
+        self
+    }
     /// Sets the plan, runs the first dry run and selects the first editable field.
     pub fn plan(mut self, clock: &dyn Clock, p: impl Fn(&mut Vals<'_>) -> Option<Out> + 'static) -> Self {
         self.plan = Box::new(p);
@@ -704,21 +769,72 @@ impl Form {
 
     /// Runs the dry run and returns its outcome.
     pub fn run(&self, clock: &dyn Clock) -> (Option<Out>, Vec<Problem>, Vec<String>) {
-        self.run_on(&self.fields, clock)
+        let (out, problems, warnings, _) = self.run_on(&self.fields, clock);
+        (out, problems, warnings)
     }
 
-    fn run_on(&self, fields: &[Field], clock: &dyn Clock) -> (Option<Out>, Vec<Problem>, Vec<String>) {
+    fn run_on(&self, fields: &[Field], clock: &dyn Clock) -> (Option<Out>, Vec<Problem>, Vec<String>, Dates) {
         let mut v = Vals::new(fields, clock, &self.rules);
-        let out = (self.plan)(&mut v);
+        let mut out = (self.plan)(&mut v);
+        // The plan stops at the first unreadable or missing field, so the limits are checked
+        // here as well; for a date outside them, their reason is the one shown.
+        let mut outside = vec![];
+        for (i, f) in &self.limits {
+            let (i, field) = (*i, &fields[*i]);
+            if field.read_only {
+                continue;
+            }
+            let Some((_, at)) = v.dates.iter().find(|d| d.0 == i) else { continue };
+            let fresh = self.is_new || field.changed();
+            let peers = Peers { fields, dates: &v.dates, now: clock.now_civil(), fresh, seen: Default::default() };
+            let limits = f(&peers);
+            if !fresh && !peers.seen.borrow().iter().any(|&p| fields[p].changed()) {
+                continue;
+            }
+            if let Some(message) = limits.problem(field.kind, *at, clock) {
+                outside.push(Problem { field: Some(i), message });
+            }
+        }
+        if !outside.is_empty() {
+            v.problems.retain(|p| !outside.iter().any(|o| o.field == p.field));
+            v.problems.append(&mut outside);
+            out = None;
+        }
         if out.is_none() && v.problems.is_empty() {
             v.problem(None, "can't be saved");
         }
-        (out, v.problems, v.warnings)
+        (out, v.problems, v.warnings, v.dates)
+    }
+
+    /// Why `day` can't be picked for date field `i`, given the other fields; `None` if it can.
+    /// A calendar asks this for every day it shows and greys out the ones with a reason. On a
+    /// date-time field a day can be picked when some time on it is allowed; the time itself is
+    /// checked like typed text ([`Form::preview`]).
+    pub fn day_problem(&self, i: usize, day: Date, clock: &dyn Clock) -> Option<String> {
+        let field = self.fields.get(i)?;
+        if !matches!(field.kind, Kind::Date | Kind::DateTime) {
+            return None;
+        }
+        if field.read_only {
+            return Some("can't be changed here".into());
+        }
+        let peers = Peers {
+            fields: &self.fields,
+            dates: &self.dates,
+            now: clock.now_civil(),
+            fresh: true,
+            seen: Default::default(),
+        };
+        self.limits
+            .iter()
+            .filter(|(f, _)| *f == i)
+            .find_map(|(_, limits)| limits(&peers).day_problem(field.kind, day, clock))
     }
 
     /// Re-runs the dry run and refreshes problems and warnings.
     pub fn revalidate(&mut self, clock: &dyn Clock) {
-        let (out, p, w) = self.run(clock);
+        let (out, p, w, dates) = self.run_on(&self.fields, clock);
+        self.dates = dates;
         self.no_change = matches!(out, Some(Out::NoChange));
         self.problems = p;
         self.warnings = w;
@@ -755,7 +871,7 @@ impl Form {
     /// rules about several fields are checked too.
     pub fn preview(&self, i: usize, value: &str, clock: &dyn Clock) -> Preview {
         let fields = staged(&self.fields, i, value, clock.now_civil());
-        let (_, problems, warnings) = self.run_on(&fields, clock);
+        let (_, problems, warnings, _) = self.run_on(&fields, clock);
         Preview { problems, warnings }
     }
 

@@ -8,7 +8,7 @@ use idazmahai_core::settings::Module;
 use idazmahai_core::time::Span;
 use idazmahai_engine::action::Action;
 use idazmahai_engine::data::Db;
-use idazmahai_engine::screen::Flow;
+use idazmahai_engine::screen::{Flow, Secret};
 use idazmahai_engine::secret::{SecretKind, qr_squares};
 use idazmahai_engine::workspace::{Access, RecoverWith, Workspace, check_password_pair, check_username};
 use secrecy::ExposeSecret;
@@ -73,6 +73,9 @@ fn recovery_key_and_password_change() {
 fn two_factor_from_start_to_end() {
     let mut t = fresh();
     t.go(Module::Account, "Security");
+    assert!(t.act(Action::EnableTwoFactor).is_none());
+    assert!(t.refused().contains("first"), "only what is open can be changed");
+    t.ws.peek(Secret::TwoFactor).unwrap();
     assert!(t.act(Action::DisableTwoFactor).is_none(), "off already");
     assert!(t.refused().contains("already off"));
     assert!(matches!(t.act(Action::EnableTwoFactor), Some(Flow::EnableTwoFactor)));
@@ -96,6 +99,7 @@ fn two_factor_from_start_to_end() {
     let codes: Vec<&str> = codes.expose_secret().lines().collect();
     assert_eq!(codes.len(), 10);
     assert!(t.act(Action::EnableTwoFactor).is_none(), "on already");
+    assert!(t.ws.peeked().unwrap().lines[0].1.starts_with("on since"), "an open row shows its new state");
 
     t.ws.lock();
     t.clock.advance(Span::new().minutes(1));
@@ -106,11 +110,76 @@ fn two_factor_from_start_to_end() {
     let new = pw("battery staple");
     t.ws.recover(RecoverWith::Code, &pw(codes[0]), &new, &new).unwrap();
     t.clock.advance(Span::new().minutes(1));
-    assert_eq!(t.ws.new_recovery_codes(&code()).unwrap().expose_secret().lines().count(), 10);
+    t.go(Module::Account, "Security");
+    t.ws.peek(Secret::RecoveryCodes).unwrap();
+    assert_eq!(t.ws.peeked().unwrap().lines, [("Unused", "9 of 10".to_string())]);
+    let replaced = t.ws.new_recovery_codes(&code()).unwrap();
+    assert_eq!(replaced.expose_secret().lines().count(), 10);
+    assert_eq!(t.ws.peeked().unwrap().lines, [("Unused", "10 of 10".to_string())]);
+    // The old codes stop working; a new one works.
+    t.ws.lock();
+    assert!(t.ws.recover(RecoverWith::Code, &pw(codes[1]), &new, &new).is_err());
+    t.ws.recover(RecoverWith::Code, &pw(replaced.expose_secret().lines().next().unwrap()), &new, &new).unwrap();
     t.clock.advance(Span::new().minutes(1));
     t.ws.disable_two_factor(&new, &code()).unwrap();
     t.ws.lock();
     t.ws.unlock(&new, None).unwrap();
+}
+
+#[test]
+fn a_new_recovery_key_is_shown_once_and_cancels_the_old_one() {
+    let mut t = fresh();
+    let (old, new) = (pw(&t.phrase), pw("battery staple"));
+    assert!(t.ws.new_recovery_key(&pw("wrong password"), None).is_err());
+    let made = t.ws.new_recovery_key(&pw(PASS), None).unwrap();
+    assert_eq!(made.expose_secret().split_whitespace().count(), 24);
+    t.go(Module::Account, "Security");
+    t.ws.peek(Secret::RecoveryKey).unwrap();
+    let word = made.expose_secret().split_whitespace().next().unwrap().to_string();
+    assert!(!format!("{:?}", t.ws.peeked()).contains(&word), "only when it was made");
+    assert!(!t.ws.messages.iter().any(|m| m.contains(&word)));
+    t.ws.lock();
+    assert!(t.ws.recover(RecoverWith::Key, &old, &new, &new).is_err(), "cancelled");
+    t.ws.recover(RecoverWith::Key, &made, &new, &new).unwrap();
+}
+
+#[test]
+fn security_shows_names_and_one_open_row_for_a_moment() {
+    let mut t = fresh();
+    assert!(t.ws.peek(Secret::Password).is_err(), "only on the Security list");
+    t.go(Module::Account, "Security");
+    assert_eq!(t.titles(), ["Password", "Two-factor", "Recovery codes", "Recovery key"]);
+    let row = &t.ws.rows[1];
+    assert!(row.cells.len() == 1 && row.details.is_empty() && row.status.is_empty(), "no state: {row:?}");
+    t.ws.select_row(0);
+    assert_eq!(t.ws.actions(), [(Action::Open, "peek")]);
+    t.done(Action::Open);
+    assert_eq!(t.ws.peeked().unwrap().secret, Secret::Password);
+    assert_eq!(t.ws.actions(), [(Action::ChangePassword, "change password")]);
+    // Another row closes the first, and the first row's actions go with it.
+    t.ws.peek(Secret::TwoFactor).unwrap();
+    assert_eq!((t.ws.peeked().unwrap().secret, t.ws.cursor), (Secret::TwoFactor, 1));
+    assert_eq!(t.ws.peeked().unwrap().lines, [("Two-factor", "off".to_string())]);
+    t.ws.select_row(0);
+    assert_eq!(t.ws.actions(), [(Action::Open, "peek")]);
+    // 15 seconds without input.
+    t.clock.advance(Span::new().seconds(14));
+    t.ws.keep_peek();
+    t.clock.advance(Span::new().seconds(14));
+    assert!(t.ws.peeked().is_some());
+    t.clock.advance(Span::new().seconds(1));
+    assert!(t.ws.peeked().is_none());
+    t.ws.keep_peek();
+    assert!(t.ws.peeked().is_none(), "too late to keep it");
+    // Leaving the tab, and locking.
+    t.ws.peek(Secret::RecoveryKey).unwrap();
+    t.go(Module::Account, "Tags");
+    assert!(t.ws.peeked().is_none());
+    t.go(Module::Account, "Security");
+    t.ws.peek(Secret::RecoveryKey).unwrap();
+    t.ws.lock();
+    t.ws.unlock(&pw(PASS), None).unwrap();
+    assert!(t.ws.peeked().is_none());
 }
 
 #[test]

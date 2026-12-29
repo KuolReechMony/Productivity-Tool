@@ -235,24 +235,19 @@ fn weather_for_a_place_with_coordinates() {
 #[test]
 fn films_by_title_with_omdb() {
     let (mut t, http) = fresh();
-    t.go(Module::Feeds, "Watchlist");
-    t.act(Action::New);
-    t.answer("matrix");
-    assert!(t.ws.toast.as_ref().unwrap().1, "searching by title needs a key");
-    t.act(Action::New);
-    t.answer("tt0111161");
-    t.ok();
+    t.go(Module::Feeds, "Films");
+    assert!(t.ws.search_films("matrix").is_err(), "searching by title needs a key");
+    t.create(&[(0, "tt0111161")]);
     assert_eq!(t.ws.rows.len(), 1, "an IMDb id works without a key");
     set_key(&mut t, "OMDb", "omdb1234");
     let url = http.seen.lock().unwrap().last().unwrap().0.clone();
     assert!(url.contains("apikey=omdb1234"), "OMDb takes the key in the query");
-    t.go(Module::Feeds, "Watchlist");
-    t.act(Action::New);
-    t.answer("matrix");
-    t.accept();
+    t.go(Module::Feeds, "Films");
+    let hit = t.ws.search_films("matrix").unwrap().remove(0);
+    t.create(&[(0, &hit.imdb_id)]);
     t.ok();
     let m = t.ws.rows.iter().find(|r| r.title == "The Matrix").expect("title from OMDb");
-    assert_eq!(m.cells[1].text, "1999");
+    assert_eq!(m.cells[2].text, "1999");
 }
 
 #[test]

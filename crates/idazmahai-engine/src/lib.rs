@@ -7,6 +7,7 @@
 //! - [`action`]: what the user can do, by name.
 //! - [`screen`]: what a module's view provides; [`modules`]: the views themselves.
 //! - [`form`] and [`picker`]: edit forms with a check per field, calendar and list pickers.
+//! - [`limits`]: which dates a field may hold, and why not the others.
 //! - [`columns`]: which columns each table shows.
 //! - [`stats`], [`charts`] and [`icon`]: statistics, and what drawings and icons stand for.
 //! - [`records`]: trash, restore, purge, archive and history for every record type.
@@ -30,6 +31,7 @@ pub mod feeds;
 pub mod form;
 pub mod icon;
 pub mod input;
+pub mod limits;
 pub mod maintenance;
 pub mod modules;
 pub mod paths;
