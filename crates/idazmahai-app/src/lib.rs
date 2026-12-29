@@ -5,12 +5,14 @@
 //! - [`access`]: sign up, log in, reset, the recovery key.
 //! - [`table`], [`details`], [`form`], [`column_settings`]: the parts of a module's screen.
 //! - [`stats`]: a module's Stats tab.
+//! - [`app_settings`]: what affects the whole app.
 //! - [`modules`]: where a module differs from the shared screen.
 //! - [`keys`], [`palette`]: keys and commands. [`theme`], [`widgets`], [`assets`]: how it looks.
 
 #![warn(missing_docs)]
 
 pub mod access;
+pub mod app_settings;
 pub mod assets;
 pub mod column_settings;
 pub mod details;
@@ -19,6 +21,7 @@ pub mod keys;
 pub mod modules;
 pub mod palette;
 pub mod shell;
+pub mod states;
 pub mod stats;
 pub mod table;
 pub mod theme;

@@ -15,6 +15,8 @@
 //! - [`feeds`]: soccer, F1, films and weather, and the background sync.
 //! - [`data`]: a synchronous facade over the async store.
 //! - [`input`]: parsing typed dates, durations and periods.
+//! - [`columns`] and [`options`]: what the user chose in each module's settings.
+//! - [`find`]: every record by title.
 //! - [`paths`], [`config`], [`clock`]: where data lives, `config.toml`, the system clock.
 //! - [`maintenance`]: the database check (`doctor`) and backups.
 
@@ -28,12 +30,14 @@ pub mod columns;
 pub mod config;
 pub mod data;
 pub mod feeds;
+pub mod find;
 pub mod form;
 pub mod icon;
 pub mod input;
 pub mod limits;
 pub mod maintenance;
 pub mod modules;
+pub mod options;
 pub mod paths;
 pub mod picker;
 pub mod records;

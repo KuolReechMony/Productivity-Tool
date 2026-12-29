@@ -22,6 +22,8 @@ pub struct Ctx<'a> {
     pub clock: &'a dyn Clock,
     /// Network access for provider searches (`None` while locked).
     pub net: Option<&'a crate::feeds::call::Net>,
+    /// What the user chose in the modules' settings.
+    pub options: &'a crate::options::Options,
 }
 
 /// Semantic colour.
