@@ -209,3 +209,23 @@ fn an_assignment_counts_its_tasks_and_a_requirement_its_belonging() {
     t.select("Token");
     assert_eq!((t.ws.selected().unwrap().status.as_str(), attached(&t, "Belongings")), ("Acquired", 0));
 }
+
+#[test]
+fn the_current_term_fills_in_and_comes_first() {
+    let mut t = fresh();
+    t.go(Module::College, "Courses");
+    t.create(&[(0, "AA 1"), (1, "Old"), (2, "2026 Spring")]);
+    t.create(&[(0, "CS 1"), (1, "New"), (2, "2026 Fall")]);
+    let module = t.ws.module();
+    let term = idazmahai_engine::options::of(module).into_iter().find(|c| c.key == "term").unwrap();
+    let clock = t.clock.clone();
+    assert_eq!(t.ws.options.value(Module::College, &term, &*clock), "", "none until it is set");
+    t.ws.options.set(Module::College, &term, "2026 fall").unwrap();
+    t.new_form(&[]);
+    assert_eq!(t.value(2), "2026 fall");
+    t.ws.discard();
+    t.go(Module::College, "Assignments");
+    t.new_form(&[]);
+    let first = &t.ws.form.as_ref().unwrap().fields[0].opts[0].label;
+    assert_eq!(first, "CS 1 New (2026 Fall)");
+}
