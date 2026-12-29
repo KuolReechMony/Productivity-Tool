@@ -13,6 +13,7 @@ use rust_decimal::Decimal;
 use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, Field, Form, Kind, Out, Vals, save};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -179,9 +180,11 @@ impl View for Recipes {
                 self.scale.set(0);
                 Act::Ok(format!("serves {} (as written)", r.servings))
             }
-            Action::LogCooked => {
-                Act::Ask(Ask::new("cooked when", Kind::DateTime, "cooked").prefill(dt(cx.clock.now_civil())))
-            }
+            Action::LogCooked => Act::Ask(
+                Ask::new("cooked when", Kind::DateTime, "cooked")
+                    .prefill(dt(cx.clock.now_civil()))
+                    .limits(Limits::any().not_future(At::Now)),
+            ),
             _ => Act::Unhandled,
         }
     }

@@ -235,7 +235,7 @@ impl JobProspectData {
         c.finish()
     }
     /// When the prospect last became ReadyToApply (**JA2**).
-    fn ready_since(&self) -> Option<DateTime> {
+    pub fn ready_since(&self) -> Option<DateTime> {
         self.status_log.iter().rev().find(|e| e.status == JobProspectStatus::ReadyToApply).map(|e| e.on)
     }
 }

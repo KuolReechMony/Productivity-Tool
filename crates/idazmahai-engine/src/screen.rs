@@ -3,14 +3,16 @@
 //! [`crate::workspace::Workspace`] does the rest (navigation, sorting, filtering, search, trash).
 
 use idazmahai_core::Id;
-use idazmahai_core::time::Clock;
+use idazmahai_core::time::{Clock, Date, Time};
 use idazmahai_store::StoreResult;
 
 use crate::action::Action;
 use crate::charts::Chart;
 use crate::data::Db;
-use crate::form::{Form, Kind, Opt};
+use crate::form::{END_OF_DAY, Form, Kind, Opt};
 use crate::icon::Icon;
+use crate::input::{parse_date, parse_datetime};
+use crate::limits::Limits;
 
 /// What a view needs to read or write.
 pub struct Ctx<'a> {
@@ -183,12 +185,22 @@ pub struct Ask {
     pub tag: &'static str,
     /// Hide what is typed (API keys).
     pub masked: bool,
+    /// The dates that may be answered.
+    pub limits: Limits,
 }
 
 impl Ask {
     /// A plain text question.
     pub fn new(label: impl Into<String>, kind: Kind, tag: &'static str) -> Self {
-        Self { label: label.into(), kind, opts: vec![], prefill: String::new(), tag, masked: false }
+        Self {
+            label: label.into(),
+            kind,
+            opts: vec![],
+            prefill: String::new(),
+            tag,
+            masked: false,
+            limits: Limits::any(),
+        }
     }
     /// With initial text.
     pub fn prefill(mut self, s: impl Into<String>) -> Self {
@@ -201,10 +213,29 @@ impl Ask {
         self
     }
     /// What is wrong with `text` as it is typed (`next week` where a number goes), in plain
-    /// words. `None` if it reads well or is empty; rules that depend on the record are checked
-    /// when the answer is given.
+    /// words. `None` if it reads well or is empty. Dates are held against the question's limits
+    /// too; other rules that depend on the record are checked when the answer is given.
     pub fn check(&self, text: &str, clock: &dyn Clock) -> Option<String> {
-        crate::form::check_text(self.kind, text, clock)
+        crate::form::check_text(self.kind, text, clock).or_else(|| {
+            let now = clock.now_civil();
+            let at = match self.kind {
+                Kind::Date => parse_date(text, now).ok()?.to_datetime(Time::midnight()),
+                Kind::DateTime => parse_datetime(text, now, END_OF_DAY).ok()?,
+                _ => return None,
+            };
+            self.limits.problem(self.kind, at, clock)
+        })
+    }
+    /// Limits the dates that may be answered.
+    pub fn limits(mut self, l: Limits) -> Self {
+        self.limits = l;
+        self
+    }
+    /// Why `day` can't be picked as the answer; `None` if it can (see [`Form::day_problem`]).
+    pub fn day_problem(&self, day: Date, clock: &dyn Clock) -> Option<String> {
+        matches!(self.kind, Kind::Date | Kind::DateTime)
+            .then(|| self.limits.day_problem(self.kind, day, clock))
+            .flatten()
     }
     /// With options.
     pub fn opts(mut self, o: Vec<Opt>) -> Self {
@@ -241,6 +272,47 @@ pub enum Act {
     },
     /// Something the user must fill in or confirm first.
     Flow(Flow),
+    /// Show one secret's state and actions for a moment.
+    Peek(Secret),
+}
+
+/// What the Security list names. One at a time can be peeked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Secret {
+    /// The password.
+    Password,
+    /// Two-factor login.
+    TwoFactor,
+    /// The one-time recovery codes that come with two-factor.
+    RecoveryCodes,
+    /// The 24-word recovery key.
+    RecoveryKey,
+}
+
+impl Secret {
+    /// Every one, in the order listed.
+    pub const ALL: [Secret; 4] = [Secret::Password, Secret::TwoFactor, Secret::RecoveryCodes, Secret::RecoveryKey];
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Secret::Password => "Password",
+            Secret::TwoFactor => "Two-factor",
+            Secret::RecoveryCodes => "Recovery codes",
+            Secret::RecoveryKey => "Recovery key",
+        }
+    }
+}
+
+/// What a peek at a [`Secret`] shows: facts about it and what can be done, never the secret
+/// itself. A recovery key and recovery codes can't be shown again; only replaced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peek {
+    /// What is open.
+    pub secret: Secret,
+    /// Label and value, one line each.
+    pub lines: Vec<(&'static str, String)>,
+    /// What can be done with it now.
+    pub actions: Vec<(Action, &'static str)>,
 }
 
 /// Things that need several answers or a confirmation. The interface collects those and then
@@ -299,6 +371,11 @@ pub trait View {
     fn new_form(&self, _cx: &Ctx<'_>) -> StoreResult<Option<Form>> {
         Ok(None)
     }
+    /// A new record was saved from [`View::new_form`]: anything left to do for it, and a note
+    /// for the user if there is something to say.
+    fn created(&self, _cx: &Ctx<'_>, _id: Id) -> Option<String> {
+        None
+    }
     /// The form for editing a record.
     fn edit_form(&self, _cx: &Ctx<'_>, _it: &Item) -> StoreResult<Option<Form>> {
         Ok(None)
@@ -328,6 +405,15 @@ pub trait View {
     /// ([`View::actions`]); Notifications offers those of the row's own module.
     fn actions_for(&self, _it: Option<&Item>) -> Vec<(Action, &'static str)> {
         self.actions()
+    }
+    /// The secret a row stands for (Security). Its state and actions stay out of the row and of
+    /// [`View::actions_for`]; [`crate::workspace::Workspace::peek`] shows them.
+    fn secret(&self, _it: &Item) -> Option<Secret> {
+        None
+    }
+    /// The statistics behind this view, for choosing the compared periods.
+    fn stats(&self) -> Option<&crate::stats::Stats> {
+        None
     }
     /// The rows are a list beside [`View::chart`], which shows the selected one (Stats: the
     /// list of statistics beside the comparison).

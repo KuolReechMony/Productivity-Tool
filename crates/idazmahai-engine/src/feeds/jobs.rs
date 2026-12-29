@@ -900,8 +900,8 @@ fn film_details(db: &Db, net: &Net, job: &str) -> Outcome {
         .into_iter()
         .map(|t| t.0)
         .collect();
-    let entries: Vec<idazmahai_core::feeds::FilmEntryData> =
-        db.read(async |c| live::<idazmahai_core::feeds::FilmEntryData>(c, true).await).map_err(err)?;
+    let entries: Vec<idazmahai_core::feeds::FilmEntry> =
+        db.read(async |c| live::<idazmahai_core::feeds::FilmEntry>(c, true).await).map_err(err)?;
     let missing: Vec<String> =
         entries.iter().map(|e| e.imdb_id.as_str().to_string()).filter(|i| !have.contains(i)).take(20).collect();
     if missing.is_empty() {

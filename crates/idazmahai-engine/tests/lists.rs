@@ -17,7 +17,7 @@ use idazmahai_engine::charts::Chart;
 use idazmahai_engine::data::Db;
 use idazmahai_engine::feeds::http::Recorded;
 use idazmahai_engine::screen::Flow;
-use idazmahai_engine::stats::Comparison;
+use idazmahai_engine::stats::{Comparison, Side};
 use idazmahai_store::queries::{EventView, TaskView};
 use jiff::ToSpan;
 use jiff::civil::{Date, DateTime, date};
@@ -238,16 +238,23 @@ fn statistics_over_any_periods() {
         t.select(stat);
         let c = compared(&t);
         assert_eq!(c.periods, ["jan..jun", "jan..today"]);
-        assert_eq!(c.rows[0].0, stat);
-        assert_eq!(c.rows[0].1.iter().map(|v| v.text()).collect::<Vec<_>>(), want);
-        assert_eq!(c.max(0).to_string(), want[1]);
+        let row = &c.rows[0];
+        assert_eq!(row.name, stat);
+        assert_eq!(row.sides.each_ref().map(|m| m.as_ref().unwrap().value.text()), want);
+        assert_eq!(row.max().to_string(), want[1]);
+        // Cut to the first record and today; the lengths differ, so both are shown.
+        let days =
+            row.sides.each_ref().map(|m| m.as_ref().map(|m| (m.first.to_string(), m.last.to_string(), m.days())));
+        assert_eq!(days[0], Ok(("2026-01-10".into(), "2026-06-30".into(), 172)));
+        assert_eq!(days[1], Ok(("2026-01-10".into(), "2026-12-17".into(), 342)));
+        assert!(row.uneven());
     }
-    for bad in ["jan; feb; mar; apr", "jan..someday"] {
+    for bad in ["jan", "jan; feb; mar", "jan..someday; feb", "this month; 12-01..12-31", "2025; feb"] {
         t.act(Action::SetPeriods);
         t.answer(bad);
         t.refused();
     }
-    assert_eq!(compared(&t).periods.len(), 2, "the old periods stay");
+    assert_eq!(compared(&t).periods, ["jan..jun", "jan..today"], "the old periods stay");
     t.ws.toast = None;
     for s in ["Completed", "Created"] {
         t.select(s);
@@ -255,9 +262,69 @@ fn statistics_over_any_periods() {
     }
     t.select("Cancelled");
     let c = compared(&t);
-    assert_eq!((c.picked, c.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>()), (2, vec!["Completed", "Created"]));
+    assert_eq!((c.picked, c.rows.iter().map(|r| r.name).collect::<Vec<_>>()), (2, vec!["Completed", "Created"]));
     t.done(Action::ClearPicks);
     assert_eq!(compared(&t).picked, 0);
+}
+
+#[test]
+fn a_period_must_suit_the_statistic() {
+    let mut t = open_with(clock("2026-12-14T10:00:00", "Europe/Berlin"), Arc::new(Recorded::new()), |_| ());
+    t.go(Module::Tasks, "Stats");
+    let why = |t: &T, i: usize| compared(t).rows[0].sides[i].clone().unwrap_err();
+    assert_eq!(why(&t, 0), "nothing has been recorded yet");
+    t.go(Module::Tasks, "Open");
+    t.create(&[(0, "First")]);
+    t.go(Module::Events, "Upcoming");
+    t.create(&[(0, "Trip"), (2, "2027-01-10 09:00")]);
+    t.clock.advance(20.days()); // 3 January 2027
+    t.go(Module::Tasks, "Stats");
+    let c = compared(&t);
+    let a = c.rows[0].sides[0].as_ref().unwrap();
+    assert_eq!((a.first, a.last), (date(2027, 1, 1), date(2027, 1, 3)), "this month stops today");
+    let b = c.rows[0].sides[1].as_ref().unwrap();
+    assert_eq!((b.first, b.last), (date(2026, 12, 14), date(2026, 12, 31)), "last month starts with the first task");
+
+    // Typed dates are taken literally, and refused with the reason.
+    let check = |t: &T, side, text: &str| t.ws.check_period(side, text).unwrap_or_default();
+    assert_eq!(check(&t, Side::A, "2026-12-14..2026-12-20"), "");
+    assert!(check(&t, Side::A, "2026-12-13..2026-12-20").contains("before 2026-12-14"));
+    assert!(check(&t, Side::A, "2027-01-01..2027-01-04").contains("after today"));
+    assert!(check(&t, Side::A, "2027-01-04..2027-01-02").contains("ends before"));
+    assert!(check(&t, Side::A, "last month").contains("same days"));
+    assert!(check(&t, Side::A, "2026-12-14..2026-12-31").contains("same days"), "the same days in other words");
+    assert!(check(&t, Side::B, "2027-01-01..2027-01-03").contains("same days"));
+    assert_eq!(check(&t, Side::A, "2026-12-20..2027-01-02"), "", "overlapping is fine");
+    assert!(t.ws.set_period(Side::A, "last month").is_err());
+    t.ws.set_period(Side::A, "2026-12-15..2026-12-16").unwrap();
+    assert_eq!(t.ws.periods().unwrap(), ["2026-12-15..2026-12-16", "last month"]);
+    assert_eq!(compared(&t).rows[0].sides[0].as_ref().unwrap().days(), 2);
+
+    // The calendar blocks the same days.
+    let day = |t: &T, start, d| t.ws.period_day_problem(Side::B, start, d);
+    assert!(day(&t, None, date(2026, 12, 13)).is_some() && day(&t, None, date(2026, 12, 14)).is_none());
+    assert!(day(&t, None, date(2027, 1, 3)).is_none() && day(&t, None, date(2027, 1, 4)).is_some());
+    let start = Some(date(2026, 12, 15));
+    assert!(day(&t, start, date(2026, 12, 14)).is_some(), "ends before it starts");
+    assert!(day(&t, start, date(2026, 12, 16)).unwrap().contains("same days"), "that is period A");
+    assert!(day(&t, start, date(2026, 12, 17)).is_none());
+
+    // Events counts what is planned too; Attended doesn't, and says so when both are picked.
+    t.go(Module::Events, "Stats");
+    t.select("Events");
+    t.done(Action::PickStat);
+    t.ws.set_period(Side::A, "2027-01-01..2027-01-31").unwrap();
+    assert_eq!(compared(&t).rows[0].sides[0].as_ref().unwrap().value.text(), "1");
+    t.select("Attended");
+    t.done(Action::PickStat);
+    let c = compared(&t);
+    assert_eq!(c.rows.len(), 2);
+    assert!(c.rows[0].sides[0].is_ok());
+    assert_eq!(c.rows[1].sides[0].clone().unwrap_err(), "can't end after today");
+    assert!(day(&t, None, date(2027, 1, 20)).is_none(), "fine for one of the two");
+    t.done(Action::ClearPicks);
+    t.select("Attended");
+    assert!(day(&t, None, date(2027, 1, 20)).is_some());
 }
 
 #[test]

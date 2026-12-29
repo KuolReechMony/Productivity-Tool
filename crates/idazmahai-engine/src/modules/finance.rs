@@ -18,6 +18,7 @@ use idazmahai_store::StoreResult;
 use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Vals, plain, save};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -502,9 +503,9 @@ impl View for FinanceView {
         let (id, c) = (it.id, cx.clock);
         let now = dt(c.now_civil());
         match (self.which, action) {
-            (Which::Transactions, Action::Complete) => {
-                Act::Ask(Ask::new("completed when", Kind::DateTime, "complete").prefill(now))
-            }
+            (Which::Transactions, Action::Complete) => Act::Ask(
+                Ask::new("completed when", Kind::DateTime, "complete").prefill(now).limits(completed_limits(cx, id)),
+            ),
             (Which::Transactions, Action::Cancel) => {
                 tx_step(cx, id, "cancel", |t| Ok(t.into_planned("cancel")?.try_cancel(c)?.into_data()))
             }
@@ -516,21 +517,27 @@ impl View for FinanceView {
             ),
             (Which::Accounts, Action::MarkReviewed) => {
                 let next = c.today().checked_add(jiff::Span::new().months(3)).unwrap_or(c.today());
-                Act::Ask(Ask::new("next review date", Kind::Date, "reviewed").prefill(next.to_string()))
+                Act::Ask(
+                    Ask::new("next review date", Kind::Date, "reviewed")
+                        .prefill(next.to_string())
+                        .limits(Limits::any().after(At::Today, "must be after today")),
+                )
             }
             (Which::Accounts, Action::RecordOpeningBalance) => {
                 Act::Ask(Ask::new("opening balance (amount)", Kind::Money, "opening"))
             }
-            (Which::Subscriptions, Action::RecordPayment) => {
-                Act::Ask(Ask::new("paid when", Kind::DateTime, "paid").prefill(now))
-            }
+            (Which::Subscriptions, Action::RecordPayment) => Act::Ask(
+                Ask::new("paid when", Kind::DateTime, "paid").prefill(now).limits(Limits::any().not_future(At::Now)),
+            ),
             (Which::Subscriptions, Action::Pause) => sub_step(cx, id, "pause", |s| match s {
                 AnySubscription::Active(s) => Ok(s.try_pause(c)?.into_data()),
                 o => Err(DomainError::wrong_state(o.data().status, "pause")),
             }),
-            (Which::Subscriptions, Action::Resume) => {
-                Act::Ask(Ask::new("next billing date", Kind::Date, "resume").prefill(c.today().to_string()))
-            }
+            (Which::Subscriptions, Action::Resume) => Act::Ask(
+                Ask::new("next billing date", Kind::Date, "resume")
+                    .prefill(c.today().to_string())
+                    .limits(Limits::any().from(At::Today, "must be today or later")),
+            ),
             (Which::Subscriptions, Action::Cancel) => sub_step(cx, id, "cancel", |s| match s {
                 AnySubscription::Trial(s) => Ok(s.try_cancel(c)?.into_data()),
                 AnySubscription::Active(s) => Ok(s.try_cancel(c)?.into_data()),
@@ -593,12 +600,15 @@ impl View for FinanceView {
                 Act::from(cx.db.write(async |tx| tx.create_transaction(&open).await), "opening balance recorded")
             }
             "paid" => match datetime(text) {
+                Ok(at) if at > c.now_civil() => Act::Err("can't be in the future".into()),
                 Ok(at) => {
                     self.paid_on.set(Some(at));
                     let Ok(Some(s)) = get::<SubscriptionData>(cx, id) else { return Act::Unhandled };
                     let next =
                         s.next_billing_date.checked_add(jiff::Span::new().months(1)).unwrap_or(s.next_billing_date);
-                    Act::Ask(Ask::new("next billing date", Kind::Date, "paid_next").prefill(next.to_string()))
+                    Act::Ask(Ask::new("next billing date", Kind::Date, "paid_next").prefill(next.to_string()).limits(
+                        Limits::any().after(At::Day(s.next_billing_date), "must be after the billing date just paid"),
+                    ))
                 }
                 Err(e) => Act::Err(e),
             },
@@ -666,6 +676,22 @@ fn sub_step(
 }
 
 // ───────────────────────────── forms ─────────────────────────────
+
+/// Inside a budget's dates.
+fn in_budget(l: Limits, b: &FinanceBudget) -> Limits {
+    let why = format!("the budget \"{}\" covers {} to {}", b.title.as_str(), b.start, b.end);
+    l.from(At::Day(b.start), why.clone()).until(At::Day(b.end), why)
+}
+
+/// When a planned transaction can have happened: up to now, and inside its budget's dates.
+fn completed_limits(cx: &Ctx<'_>, id: Id) -> Limits {
+    let Ok(Some(t)) = get::<FinanceTransactionData>(cx, id) else { return Limits::any().not_future(At::Now) };
+    let l = Limits::any().not_future(At::NowIn(t.tz.tz()));
+    match t.budget_id.and_then(|b| get::<FinanceBudget>(cx, b.id).ok().flatten()) {
+        Some(b) => in_budget(l, &b),
+        None => l,
+    }
+}
 
 fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
     let d = t.as_ref().map(|t| t.data().clone());
@@ -737,6 +763,18 @@ fn tx_form(cx: &Ctx<'_>, t: Option<AnyTransaction>) -> StoreResult<Form> {
         ("account_to", 4),
         ("money_to", 5),
     ];
+    let budgets: HashMap<Id, FinanceBudget> =
+        all::<FinanceBudget>(cx, true)?.into_iter().map(|b| (b.meta.id, b)).collect();
+    let f = f.limit(6, move |p| {
+        let mut l = Limits::any();
+        if p.choice(7) == Some("Completed") {
+            l = l.not_future(At::Now);
+        }
+        match p.id(8).and_then(|b| budgets.get(&b)) {
+            Some(b) => in_budget(l, b),
+            None => l,
+        }
+    });
     Ok(f.rules(&rules).plan(cx.clock, move |v| {
         let c = v.clock;
         let ty = v.choice_as(0, FinanceTransactionType::parse);
@@ -971,6 +1009,10 @@ fn budget_form(cx: &Ctx<'_>, b: Option<FinanceBudget>) -> StoreResult<Form> {
         f.fields[4] = f.fields[4].clone().prefill(today.last_of_month().to_string());
         f.fields[5] = f.fields[5].clone().prefill("no");
     }
+    let f = f.limit(4, |p| match p.date(3) {
+        Some(s) => Limits::any().from(At::Day(s), "must be on or after the start"),
+        None => Limits::any(),
+    });
     Ok(f.rules(&[("FB1", 4), ("FB2", 6), ("FB3", 6), ("FB4", 3), ("FB5", 2), ("FB6", 0)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (title, desc) = (v.text(0), v.text(1));
@@ -1094,6 +1136,12 @@ fn sub_form(cx: &Ctx<'_>, s: Option<AnySubscription>) -> StoreResult<Form> {
         let next = today.checked_add(jiff::Span::new().months(1)).unwrap_or(today);
         f.fields[7] = f.fields[7].clone().prefill(next.to_string());
         f.fields[8] = f.fields[8].clone().prefill("yes");
+    }
+    for i in [6, 7] {
+        f = f.limit(i, |p| match p.date(5) {
+            Some(s) => Limits::any().from(At::Day(s), "must be on or after the start date"),
+            None => Limits::any(),
+        });
     }
     Ok(f.rules(&[("SU1", 6), ("SU2", 7), ("SU3", 3), ("SU4", 4)]).plan(cx.clock, move |v| {
         let c = v.clock;

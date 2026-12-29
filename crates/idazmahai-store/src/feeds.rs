@@ -578,7 +578,7 @@ pub async fn tracking_lists(conn: &mut SqliteConnection) -> StoreResult<Vec<Trac
 
 // ───────────── curated: film entries ─────────────
 
-impl Repo for FilmEntryData {
+impl Repo for FilmEntry {
     const TABLE: &'static str = "film_entries";
     const TYPED_API: Option<&'static str> = Some("create_film_entry / save_film_entry");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
@@ -638,7 +638,7 @@ impl Repo for FilmEntryData {
                     })
                 })
                 .collect::<StoreResult<Vec<_>>>()?;
-        Ok(Some(FilmEntryData {
+        Ok(Some(FilmEntry {
             meta: meta(r.id, r.created_at, r.updated_at, r.archived_at, r.trashed_at),
             imdb_id: nes(T, r.imdb_id)?,
             status: parse(T, FilmEntryStatus::parse(&r.status))?,
@@ -651,7 +651,7 @@ impl Repo for FilmEntryData {
     }
 }
 
-async fn write_viewings(conn: &mut SqliteConnection, v: &FilmEntryData) -> StoreResult<()> {
+async fn write_viewings(conn: &mut SqliteConnection, v: &FilmEntry) -> StoreResult<()> {
     let id = v.meta.id;
     sqlx::query!("DELETE FROM film_viewings WHERE entry_id = ?", id.0).execute(&mut *conn).await?;
     for (i, x) in v.viewings.iter().enumerate() {
@@ -818,8 +818,8 @@ impl<'s> WriteTx<'s> {
         retrack_matches(self.conn(), &lists).await
     }
 
-    /// `add_to_watchlist` / `log_watched_directly`: FE1 (one entry per film, unique index).
-    pub async fn create_film_entry(&mut self, e: &FilmEntryData) -> StoreResult<()> {
+    /// A new film entry: FE1 (one entry per film, unique index).
+    pub async fn create_film_entry(&mut self, e: &FilmEntry) -> StoreResult<()> {
         for t in &e.tags {
             self.ensure_ref_active::<Tag>("L4", t.id).await?;
         }
@@ -827,17 +827,16 @@ impl<'s> WriteTx<'s> {
     }
 
     /// Saves a film entry (L4 on new tags).
-    pub async fn save_film_entry(&mut self, action: &str, b: &FilmEntryData, a: &FilmEntryData) -> StoreResult<()> {
+    pub async fn save_film_entry(&mut self, action: &str, b: &FilmEntry, a: &FilmEntry) -> StoreResult<()> {
         for t in a.tags.iter().filter(|t| !b.tags.contains(t)) {
             self.ensure_ref_active::<Tag>("L4", t.id).await?;
         }
         self.save_raw(action, b, a).await
     }
 
-    /// Loads a film entry in its state.
-    pub async fn load_film_entry(&mut self, id: Id) -> StoreResult<AnyFilmEntry> {
-        let d = FilmEntryData::get(self.conn(), id).await?.ok_or_else(|| not_found::<FilmEntryData>(id))?;
-        Ok(AnyFilmEntry::from_data(d))
+    /// Loads a film entry.
+    pub async fn load_film_entry(&mut self, id: Id) -> StoreResult<FilmEntry> {
+        FilmEntry::get(self.conn(), id).await?.ok_or_else(|| not_found::<FilmEntry>(id))
     }
 
     /// **W2**: the location must have coordinates; the first weather location becomes primary,

@@ -298,13 +298,13 @@ async fn rule_fe1_one_entry_per_film_and_round_trip() {
         imdb_rating: Some(Decimal::new(93, 1)),
     };
     upsert_film(tx.conn(), &film).await.unwrap();
-    let w = FilmEntry::try_add_to_watchlist(c, s("tt0111161")).unwrap();
-    tx.create_film_entry(w.data()).await.unwrap();
+    let w = FilmEntry::try_new(c, s("tt0111161")).unwrap();
+    tx.create_film_entry(&w).await.unwrap();
     let seen = w.clone().try_log_watched(c, date(2026, 12, 10), Some(10)).unwrap();
-    tx.save_film_entry("log_watched", w.data(), seen.data()).await.unwrap();
-    assert_eq!(&FilmEntryData::get(tx.conn(), w.data().meta.id).await.unwrap().unwrap(), seen.data());
-    let dup = FilmEntry::try_add_to_watchlist(c, s("tt0111161")).unwrap();
-    assert!(tx.create_film_entry(dup.data()).await.unwrap_err().has_rule("FE1"));
+    tx.save_film_entry("log_watched", &w, &seen).await.unwrap();
+    assert_eq!(&FilmEntry::get(tx.conn(), w.meta.id).await.unwrap().unwrap(), &seen);
+    let dup = FilmEntry::try_new(c, s("tt0111161")).unwrap();
+    assert!(tx.create_film_entry(&dup).await.unwrap_err().has_rule("FE1"));
     let e =
         StoreError::from(sqlx::query("UPDATE film_entries SET my_rating = 11").execute(tx.conn()).await.unwrap_err());
     assert!(e.has_rule("FE3"), "{e}");

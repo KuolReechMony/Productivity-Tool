@@ -15,7 +15,8 @@ use rust_decimal::Decimal;
 
 use super::common::*;
 use crate::action::Action;
-use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Vals, save};
+use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Peers, Vals, save};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -404,9 +405,14 @@ impl View for Career {
                 )),
                 Err(e) => Act::Err(store_msg(&e)),
             },
-            (Which::Applications, Action::NextStage) => {
-                Act::Ask(Ask::new("moved to the next stage on", Kind::DateTime, "advance").prefill(dt(now)))
-            }
+            (Which::Applications, Action::NextStage) => Act::Ask(
+                Ask::new("moved to the next stage on", Kind::DateTime, "advance").prefill(dt(now)).limits(app_limits(
+                    cx,
+                    id,
+                    |a| a.status_log.last().map(|e| At::Moment(e.on)),
+                    "must be after the previous stage",
+                )),
+            ),
             (Which::Applications, Action::RecordOffer) => {
                 Act::Ask(Ask::new("respond by (empty = no deadline)", Kind::DateTime, "offer"))
             }
@@ -431,11 +437,23 @@ impl View for Career {
             (Which::Applications, Action::Withdraw) => {
                 app_step(cx, id, "withdraw", |a| on_open!(a, "withdraw", |x| Ok(x.try_withdraw(c, now)?.into_data())))
             }
-            (Which::Applications, Action::RecordFeedback) => {
-                Act::Ask(Ask::new("feedback received on", Kind::Date, "feedback").prefill(c.today().to_string()))
-            }
+            (Which::Applications, Action::RecordFeedback) => Act::Ask(
+                Ask::new("feedback received on", Kind::Date, "feedback").prefill(c.today().to_string()).limits(
+                    app_limits(
+                        cx,
+                        id,
+                        |a| Some(At::Day(a.applied_at.date())),
+                        "must be on or after the day you applied",
+                    ),
+                ),
+            ),
             (Which::Positions, Action::EndPosition) => {
-                Act::Ask(Ask::new("last day", Kind::Date, "end").prefill(c.today().to_string()))
+                Act::Ask(Ask::new("last day", Kind::Date, "end").prefill(c.today().to_string()).limits(
+                    match get::<JobPosition>(cx, id) {
+                        Ok(Some(p)) => Limits::any().after(At::Day(p.start), "must be after the start"),
+                        _ => Limits::any(),
+                    },
+                ))
             }
             _ => Act::Unhandled,
         }
@@ -489,6 +507,16 @@ impl View for Career {
             },
             _ => Act::Unhandled,
         }
+    }
+}
+
+/// From a point in an application's history up to now.
+fn app_limits(cx: &Ctx<'_>, id: Id, first: fn(&JobApplicationData) -> Option<At>, why: &str) -> Limits {
+    let Ok(Some(a)) = get::<JobApplicationData>(cx, id) else { return Limits::any().not_future(At::Now) };
+    let l = Limits::any().not_future(At::NowIn(a.tz.tz()));
+    match first(&a) {
+        Some(at) => l.from(at, why),
+        None => l,
     }
 }
 
@@ -596,7 +624,11 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     if d.is_none() {
         f.fields[P_MODE] = f.fields[P_MODE].clone().prefill("Remote");
     }
-    let rules = [("JP1", P_LOC), ("JP2", P_PAY_MAX), ("R1", P_PAY_MAX), ("JP5", P_OPENS), ("JP6", P_OPENS)];
+    let rules = [("JP1", P_LOC), ("JP2", P_PAY_MAX), ("R1", P_PAY_MAX), ("JP5", P_APPLY_BY), ("JP6", P_OPENS)];
+    let f = f.limit(P_APPLY_BY, |p| match p.at(P_OPENS) {
+        Some(o) => Limits::any().after(At::Moment(o), "must be after it opens"),
+        None => Limits::any(),
+    });
     Ok(f.rules(&rules).plan(cx.clock, move |v| {
         let c = v.clock;
         let (role, company, desc) = (v.text(P_ROLE), v.text(P_COMPANY), v.text(P_DESC));
@@ -726,6 +758,14 @@ fn apply_form(cx: &Ctx<'_>, p: JobProspect<idazmahai_core::career::ReadyToApply>
     let f = Form::new(title, "application", true)
         .field(Field::new("Application", Kind::Long).req())
         .field(Field::new("Applied on", Kind::DateTime).req().prefill(dt(cx.clock.now_civil())));
+    let mut limits = Limits::any().not_future(At::NowIn(p.data().tz.tz()));
+    if let Some(o) = p.data().available_from {
+        limits = limits.from(At::Moment(o), format!("applications open on {}", dt(o)));
+    }
+    if let Some(r) = p.data().ready_since() {
+        limits = limits.from(At::Moment(r), format!("you marked it ready on {}", dt(r)));
+    }
+    let f = f.limit(1, move |_| limits.clone());
     f.rules(&[("JP6", 1), ("JA2", 1)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let form = v.markdown(0);
@@ -785,6 +825,13 @@ fn app_form(cx: &Ctx<'_>, a: AnyJobApplication) -> StoreResult<Form> {
     }))
 }
 
+fn position_end(p: &Peers<'_>) -> Limits {
+    match p.date(1) {
+        Some(s) => Limits::any().after(At::Day(s), "must be after the start"),
+        None => Limits::any(),
+    }
+}
+
 /// The form for accepting an offer: the new position.
 fn accept_form(cx: &Ctx<'_>, a: JobApplication<idazmahai_core::career::Offer>) -> StoreResult<Form> {
     let prospect: Option<JobProspectData> = get(cx, a.data().job_prospect_id.id)?;
@@ -817,6 +864,9 @@ fn accept_form(cx: &Ctx<'_>, a: JobApplication<idazmahai_core::career::Offer>) -
     if let Some(l) = loc {
         f.fields[7] = f.fields[7].clone().prefill(l);
     }
+    let f = f
+        .limit(1, |_| Limits::any().from(At::Today, "must be on or after the day you accept (today)"))
+        .limit(2, position_end);
     Ok(f.rules(&[("JPo2", 1), ("JPo3", 2)]).plan(cx.clock, move |v| position_plan_new(v, a.clone())))
 }
 
@@ -889,7 +939,7 @@ fn position_form(cx: &Ctx<'_>, p: JobPosition) -> StoreResult<Form> {
                 .creates(Creates::Resource)
                 .saved(keys(&p.resources)),
         );
-    Ok(f.rules(&[("JPo3", 2)]).plan(cx.clock, move |v| {
+    Ok(f.limit(2, position_end).rules(&[("JPo3", 2)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let title = v.text(0);
         let end = v.date(2);

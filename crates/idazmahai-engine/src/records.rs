@@ -5,7 +5,7 @@ use idazmahai_core::career::{JobApplicationData, JobPosition, JobProspectData};
 use idazmahai_core::checklists::{Checklist, ChecklistRunData};
 use idazmahai_core::college::{AssignmentData, Course, CourseRequirementData, CourseSessionData};
 use idazmahai_core::events::EventData;
-use idazmahai_core::feeds::FilmEntryData;
+use idazmahai_core::feeds::FilmEntry;
 use idazmahai_core::finance::{
     FinanceAccount, FinanceBudget, FinanceInstitute, FinanceTransactionData, SubscriptionData,
 };
@@ -114,7 +114,7 @@ registry! {
     Asset => |v| v.title.as_str().into();
     Document => |v| v.title.as_str().into();
     LentItemData => |v| v.title.as_str().into();
-    FilmEntryData => |v| v.imdb_id.as_str().into();
+    FilmEntry => |v| v.imdb_id.as_str().into();
     Location => |v| v.name.as_str().into();
     Tag => |v| v.name.as_str().into();
     Contact => |v| v.name.as_str().into();

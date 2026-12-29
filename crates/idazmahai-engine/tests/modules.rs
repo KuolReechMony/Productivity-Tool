@@ -187,23 +187,92 @@ fn wiki_notes() {
 }
 
 #[test]
-fn films_watchlist_to_watched_and_back() {
+fn films_are_one_list_with_a_status() {
     let mut t = fresh();
-    t.go(Module::Feeds, "Watchlist");
-    t.act(Action::New);
-    t.answer("shawshank");
-    assert!(t.refused().contains("Integrations"), "a title search needs a key");
-    t.act(Action::New);
-    t.answer("https://www.imdb.com/title/tt0111161/");
-    t.ok();
-    assert_eq!(t.cell(0, 0), "tt0111161");
+    t.go(Module::Feeds, "Films");
+    assert!(t.ws.search_films("shawshank").unwrap_err().contains("Integrations"), "a title search needs a key");
+    t.new_form(&[(0, "shawshank")]);
+    assert!(t.ws.form.as_ref().unwrap().fields[0].film_search);
+    assert!(!t.ws.save(), "a title alone isn't a film");
+    t.set(0, "https://www.imdb.com/title/tt0111161/?ref_=x");
+    t.save();
+    assert_eq!((t.cell(0, 0), t.cell(0, 1), t.cell(0, 5)), ("tt0111161", "To watch", ""));
+    t.new_form(&[(0, "tt0111161")]);
+    let p: Vec<String> = t.ws.form.as_ref().unwrap().field_problems(0).map(String::from).collect();
+    assert_eq!(p, ["this film is already in your list"]);
+    // One already watched is added the same way.
+    for (i, v) in [(0, "tt0068646"), (1, "Watched"), (2, "2026-12-15")] {
+        t.set(i, v);
+    }
+    assert_eq!(t.ws.form.as_ref().unwrap().field_problems(2).collect::<Vec<_>>(), ["can't be in the future"]);
+    t.set(2, "2026-12-01");
+    t.set(3, "10");
+    t.set(4, "Again soon");
+    t.save();
+    let row = |t: &common::T, title: &str| {
+        let r = t.ws.rows.iter().find(|r| r.title == title).unwrap();
+        r.cells.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&t, "tt0068646"), ["tt0068646", "Watched", "", "", "10/10", "2026-12-01"]);
+    assert_eq!(t.titles(), ["tt0111161", "tt0068646"], "what is still to watch comes first");
+    assert_eq!(t.ws.statuses(), ["To watch", "Watched"]);
+    let offers = |t: &common::T, a: Action| t.ws.actions().iter().find(|x| x.0 == a).map(|x| x.1);
+    t.select("tt0111161");
+    assert_eq!((offers(&t, Action::LogWatched), offers(&t, Action::RemoveLastViewing)), (Some("watched it"), None));
     t.act(Action::LogWatched);
     t.accept();
     t.answer("9");
     t.ok();
-    assert!(t.ws.rows.is_empty());
-    t.go(Module::Feeds, "Watched");
+    t.select("tt0111161");
+    assert_eq!(row(&t, "tt0111161"), ["tt0111161", "Watched", "", "", "9/10", "2026-12-14"]);
+    assert_eq!(offers(&t, Action::LogWatched), Some("watched again"));
     t.done(Action::RemoveLastViewing);
-    t.go(Module::Feeds, "Watchlist");
-    assert_eq!(t.ws.rows.len(), 1);
+    assert_eq!(row(&t, "tt0111161")[1], "To watch");
+    t.act(Action::Edit);
+    t.set(1, "Bring popcorn");
+    t.save();
+    assert!(format!("{:?}", t.ws.selected().unwrap().details).contains("popcorn"));
+}
+
+/// Films saved by the terminal app, exactly as it wrote them: opening them changes nothing.
+#[test]
+fn films_saved_by_the_terminal_app_show_up_unchanged() {
+    const ROWS: &str = "SELECT hex(e.id) || e.updated_at || e.imdb_id || e.status || e.added_at || coalesce(e.my_rating, '')
+        || coalesce(e.notes, '') || coalesce((SELECT group_concat(seq || \"on\" || coalesce(rating, '')) FROM film_viewings
+        WHERE entry_id = e.id), '') FROM film_entries e ORDER BY e.id";
+    let rows = |db: &idazmahai_engine::data::Db| -> Vec<String> {
+        db.read(async |c| Ok(sqlx::query_scalar(ROWS).fetch_all(c).await?)).unwrap()
+    };
+    let clock = common::clock("2026-12-14T10:00:00", "Europe/Berlin");
+    let mut before = vec![];
+    let http = std::sync::Arc::new(idazmahai_engine::feeds::http::Recorded::new());
+    let mut t = common::open_with(clock, http, |db| {
+        db.write(async |tx| {
+            for sql in [
+                "INSERT INTO film_entries (id, created_at, updated_at, archived_at, trashed_at, imdb_id, status, added_at, my_rating, notes) VALUES
+                 (x'00000000000000000000000000000001', 1000, 2000, NULL, NULL, 'tt0111161', 'Watchlist', 1000, NULL, 'with Sam'),
+                 (x'00000000000000000000000000000002', 1000, 3000, NULL, NULL, 'tt0068646', 'Watched', 1000, 9, NULL),
+                 (x'00000000000000000000000000000003', 1000, 4000, 4000, NULL, 'tt0071562', 'Watched', 1000, 8, NULL),
+                 (x'00000000000000000000000000000004', 1000, 5000, NULL, 5000, 'tt0468569', 'Watchlist', 1000, NULL, NULL)",
+                "INSERT INTO film_viewings (entry_id, seq, \"on\", rating) VALUES
+                 (x'00000000000000000000000000000002', 0, '2025-01-02', 7), (x'00000000000000000000000000000002', 1, '2026-03-04', 9),
+                 (x'00000000000000000000000000000003', 0, '2024-05-06', 8)",
+            ] {
+                sqlx::query(sql).execute(tx.conn()).await?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        before = rows(db);
+    });
+    assert_eq!(before.len(), 4);
+    t.go(Module::Feeds, "Films");
+    assert_eq!(t.titles(), ["tt0111161", "tt0068646"]);
+    assert_eq!((t.cell(0, 1), t.cell(1, 1), t.cell(1, 5)), ("To watch", "Watched", "2026-03-04"));
+    assert!(format!("{:?}", t.ws.rows[1].details).contains("2025-01-02  7/10"), "every viewing is there");
+    t.ws.set_show_archived(true);
+    assert_eq!(t.ws.rows.len(), 3);
+    t.go(Module::Account, "Trash");
+    assert_eq!(t.titles(), ["tt0468569"]);
+    assert_eq!(rows(t.ws.db()), before, "looking at them wrote nothing");
 }

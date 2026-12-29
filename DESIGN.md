@@ -92,7 +92,7 @@ Each module has a few sub-views. Every module except Notifications ends with a *
 | **Wikis** | Pages | Markdown pages. |
 | **Lists** | Templates · Runs | Checklist templates (steps written as `Pack bag \| 10m`, the time until the next step is due) and runs of them. Actions: start a run, check the next step, uncheck, abandon, resume. |
 | **Items** | Assets · Documents · Lent | Belongings, documents with expiry dates (expiring first), and things lent out or borrowed. Actions: returned, undo return. |
-| **Feeds** | Soccer · Following · F1 · Calendar · Watchlist · Watched · Weather | Section 4. |
+| **Feeds** | Soccer · Following · F1 · Calendar · Films · Weather | Section 4. |
 | **Me** | Profile · Security · Tags · Places · Contacts · Links · Integrations · Trash | Your profile and settings; password, two-factor and recovery (section 5); the shared library of tags, places (with coordinates), contacts and links that every form picks from; data-provider keys; and the trash across all modules. |
 
 ### 3.1 Notifications
@@ -115,11 +115,16 @@ The last sub-view of every other module lists the module's statistics: for examp
 time and late, average days late; events attended and missed; income, expenses and net per
 currency; applications, interviews and offers; sessions attended, assignments on time,
 average grade; runs completed; films watched, rain and temperature extremes; changes made and
-sessions. The selected statistic, or every one picked, is compared across up to
-three periods, as numbers with a size for bars. A period can be
-written in any of these forms, and they can be mixed:
-`this month; last month`, `jan..jun; jan..today`, `2025; last year`, `last 30d`,
-`2026-03`, `2026-01-01..2026-06-30`, `jan..now`. Statistics are computed from the records and
+sessions. The selected statistic, or every one picked, is compared over two periods, A and B,
+as numbers with a size for bars. The two may differ in length (each then shows its number of
+days) and overlap, but can't be the same days. A period is a word or any two dates: `this month`,
+`last 30d`, `2025`, `2026-03`, `jan..jun`, `2026-01-01..2026-06-30`.
+
+Both have to suit the statistic: a period can't start before the first record the statistic
+counts, or end after today; only Events and Exams also count what is scheduled. A period word is
+cut to the days that count, so `this month` stops today. Dates are taken literally: days that
+don't suit are blocked in the calendar and refused with the reason. If several statistics are
+picked and a period doesn't suit one, that one says why and shows no number. Statistics are computed from the records and
 the change history when the view opens.
 
 ## 4. Feeds
@@ -200,9 +205,11 @@ later in case it changed. A session without an end time is taken to end 1 hour a
 live minute and score while a match is on), competition and round, venue or circuit, and
 whether it was postponed. It can be filtered to soccer or F1.
 
-**Films.** A watchlist and a watched list. Films are added by IMDb id, imdb.com link or
-(with the OMDb key) title search. A viewing is logged with a rating, and the last one can be
-removed.
+**Films.** One list, with a status: *To watch*, or *Watched* once there is a viewing. Films are
+added in either status by IMDb id, imdb.com link or (with the OMDb key) title search. A viewing
+is logged with a rating, and the last one can be removed; without any the film is to watch again.
+The database has always kept both kinds in one table (stored as `Watchlist` and `Watched`), so
+films saved by the terminal app need no conversion.
 
 **Weather.** For the place chosen in Me → Places (it needs coordinates). One day per
 page, today and the next six, in °C or °F. A page's chart (`charts::DayChart`) has each hour's
@@ -227,6 +234,12 @@ data key ──XChaCha20-Poly1305──► API keys, the two-factor secret
 - **Forgot password:** the recovery key resets it, or a recovery code when two-factor is on. A reset keeps every stored secret readable.
 - **Two-factor** (Me → Security): shown as a QR code plus the text secret,
   confirmed with one code, followed by 10 one-time recovery codes.
+- **Security** lists only four names: Password, Two-factor, Recovery codes, Recovery key. Opening
+  one shows its state and what can be done with it, and closes any other. It closes after 15 s
+  without input, on leaving the list and on lock. Nothing there shows a secret.
+- The recovery key and codes are never shown again, but can be replaced: the old ones stop working
+  at once, and the new ones are shown once. A new key needs the password and, with two-factor on, a
+  code.
 - Changing the password only re-wraps the data key. New recovery codes need you to be logged in
   and to give an authenticator code.
 - The app locks itself after `auto_lock_after` idle (15 min by default), or when
@@ -240,6 +253,10 @@ Every field of a form shows whether it is right and, if not, what is wrong in pl
 by running the real save as a dry run. Nothing is saved while anything is wrong. Fields can be
 cleared and undone one by one or all together. Pickers (`picker.rs`: a calendar, and a list that
 filters and can create the missing tag, place or contact) stay in step with what is typed.
+
+Date fields know which days they can hold, and the limits move as other fields change: a due date
+is ahead, an end is after its start, a completed payment isn't in the future and is inside its
+budget's dates. Calendars grey out the other days, and typing one shows the reason.
 
 Only purging and throwing away unsaved changes need a confirmation. Everything else can be undone.
 
@@ -302,7 +319,10 @@ every broken rule, with its field, without staging anything; `Ask::check` does t
 single question. Fields can be made a from/to pair (`Form::range`), which is what
 lets the end count from the start and a whole range be typed into the start. A
 picture is data (`charts.rs`, from `View::chart`): the weather's day chart (a paged view) and the
-Stats comparison (`stats.rs`, a side-list view). Icons are names (`icon.rs`) with a plain
+Stats comparison (`stats.rs`, a side-list view; `Workspace::set_period`, `check_period` and
+`period_day_problem` choose the periods). `Form::limit` and `Ask::limits` say which dates are allowed
+(`limits.rs`), and `Form::day_problem` / `Ask::day_problem` answer for one day of a calendar.
+`Workspace::peek` opens a row of Security and `peeked` is what to show. Icons are names (`icon.rs`) with a plain
 character each. Notifications (`modules/notifications.rs`) borrows each module's own rows and
 passes actions to that module's view (`View::actions_for`). Each module's statistics are in
 `modules/stat_defs.rs`.

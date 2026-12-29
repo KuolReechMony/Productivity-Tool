@@ -11,6 +11,7 @@ use idazmahai_store::StoreResult;
 use super::common::*;
 use crate::action::Action;
 use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, save};
+use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
 
@@ -271,9 +272,11 @@ impl View for Items {
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
         let (Some(it), Which::Lent) = (it, self.0) else { return Act::Unhandled };
         match action {
-            Action::MarkReturned => {
-                Act::Ask(Ask::new("returned when", Kind::DateTime, "returned").prefill(dt(cx.clock.now_civil())))
-            }
+            Action::MarkReturned => Act::Ask(
+                Ask::new("returned when", Kind::DateTime, "returned")
+                    .prefill(dt(cx.clock.now_civil()))
+                    .limits(returned_limits(cx, it.id)),
+            ),
             Action::UndoReturn => {
                 let (id, c) = (it.id, cx.clock);
                 let r = cx.db.write(async |tx| {
@@ -316,6 +319,16 @@ impl View for Items {
 }
 
 // ───────────────────────────── forms ─────────────────────────────
+
+/// A return: from the check-out up to now.
+fn returned_limits(cx: &Ctx<'_>, id: Id) -> Limits {
+    match get::<LentItemData>(cx, id) {
+        Ok(Some(x)) => Limits::any()
+            .from(At::Moment(x.checked_out_at), "must be on or after the day it changed hands")
+            .not_future(At::NowIn(x.tz.tz())),
+        _ => Limits::any().not_future(At::Now),
+    }
+}
 
 fn asset_form(cx: &Ctx<'_>, a: Option<Asset>) -> StoreResult<Form> {
     let g = |f: fn(&Asset) -> Option<String>| a.as_ref().and_then(f);
@@ -408,6 +421,10 @@ fn doc_form(cx: &Ctx<'_>, x: Option<Document>) -> StoreResult<Form> {
     if x.is_none() {
         f.fields[1] = f.fields[1].clone().prefill(cx.clock.today().to_string());
     }
+    let f = f.limit(1, |_| Limits::any().not_future(At::Today)).limit(2, |p| match p.date(1) {
+        Some(r) => Limits::any().after(At::Day(r), "must be after the received date"),
+        None => Limits::any(),
+    });
     Ok(f.rules(&[("DO1", 2), ("received", 1), ("expires", 2)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let title = v.text(0);
@@ -506,6 +523,12 @@ fn lent_form(cx: &Ctx<'_>, x: Option<AnyLentItem>) -> StoreResult<Form> {
         f.fields[2] = f.fields[2].clone().prefill("LentOut");
         f.fields[4] = f.fields[4].clone().prefill(dt(cx.clock.now_civil()));
     }
+    let returned = d.as_ref().is_some_and(|d| d.returned_at.is_some());
+    let f = f.limit(4, |_| Limits::any().not_future(At::Now)).limit(5, move |p| match p.at(4) {
+        _ if returned => Limits::fixed("undo the return before changing these details"),
+        Some(s) => Limits::any().after(At::Moment(s), "must be after the check-out time"),
+        None => Limits::any(),
+    });
     Ok(f.rules(&[("LI1", 4), ("LI2", 5)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (title, desc) = (v.text(0), v.text(1));

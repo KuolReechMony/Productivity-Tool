@@ -11,6 +11,7 @@ use idazmahai_store::StoreResult;
 use super::common::*;
 use crate::action::Action;
 use crate::form::{Field, Form, Kind, Opt, Out, Vals, save};
+use crate::limits::{At, Limits};
 use crate::records::{self, Op};
 use crate::screen::*;
 
@@ -115,39 +116,70 @@ impl View for Profile {
 
 // ───────────────────────────── Security ─────────────────────────────
 
-/// Password, two-factor, recovery.
+/// Password, two-factor, recovery: names only, until one is peeked at.
 pub struct Security;
+
+/// The row id of a secret.
+fn secret_id(s: Secret) -> Id {
+    Id(uuid::Uuid::from_u64_pair(0x5345_4352_4554_0000, s as u64))
+}
+
+/// The state and actions of one secret.
+pub fn peek(cx: &Ctx<'_>, secret: Secret) -> StoreResult<Option<Peek>> {
+    let Some(a) = cx.db.read(async |c| idazmahai_store::auth::load_auth(c).await)? else { return Ok(None) };
+    let (lines, actions) = match (secret, &a.totp) {
+        (Secret::Password, _) => {
+            (vec![("Changed", ts(cx.clock, a.password_changed_at))], vec![(Action::ChangePassword, "change password")])
+        }
+        (Secret::TwoFactor, Some(t)) => (
+            vec![("Two-factor", format!("on since {}", ts(cx.clock, t.enabled_at)))],
+            vec![(Action::DisableTwoFactor, "turn off")],
+        ),
+        (Secret::TwoFactor, None) => (vec![("Two-factor", "off".into())], vec![(Action::EnableTwoFactor, "turn on")]),
+        (Secret::RecoveryCodes, Some(t)) => {
+            let left = t.recovery_codes.iter().filter(|c| c.used_at.is_none()).count();
+            (
+                vec![("Unused", format!("{left} of {}", t.recovery_codes.len()))],
+                vec![(Action::NewRecoveryCodes, "make new")],
+            )
+        }
+        (Secret::RecoveryCodes, None) => {
+            (vec![("Recovery codes", "none: they are made when two-factor is turned on".into())], vec![])
+        }
+        (Secret::RecoveryKey, _) => {
+            (vec![("Made", ts(cx.clock, a.recovery_key_created_at))], vec![(Action::NewRecoveryKey, "make new")])
+        }
+    };
+    Ok(Some(Peek { secret, lines, actions }))
+}
 
 impl View for Security {
     fn name(&self) -> &'static str {
         "Security"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![col("", W::Fixed(22), 0), col("", W::Flex(10), 0)]
+        vec![col("", W::Flex(10), 0)]
     }
-    fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
-        let Some(a) = cx.db.read(async |c| idazmahai_store::auth::load_auth(c).await)? else { return Ok(vec![]) };
-        let mut v = vec![row("Password", format!("changed {}", ts(cx.clock, a.password_changed_at)))];
-        match &a.totp {
-            Some(t) => {
-                v.push(row("Two-factor", format!("on since {}", ts(cx.clock, t.enabled_at))));
-                let left = t.recovery_codes.iter().filter(|c| c.used_at.is_none()).count();
-                v.push(row("Recovery codes", format!("{left} of {} unused", t.recovery_codes.len())));
-            }
-            None => v.push(row("Two-factor", "off")),
-        }
-        v.push(row("Recovery key", format!("made {}", ts(cx.clock, a.recovery_key_created_at))));
-        v.push(row("Failed logins", a.failed_attempts.to_string()));
-        Ok(v)
+    fn load(&self, _cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
+        Ok(Secret::ALL
+            .iter()
+            .map(|s| {
+                let mut it = row(s.name(), "");
+                it.id = secret_id(*s);
+                it.cells = vec![Cell::text(s.name())];
+                it.title = s.name().into();
+                it
+            })
+            .collect())
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
-        vec![
-            (Action::ChangePassword, "change password"),
-            (Action::EnableTwoFactor, "two-factor on"),
-            (Action::DisableTwoFactor, "two-factor off"),
-            (Action::NewRecoveryCodes, "new recovery codes"),
-            (Action::NewRecoveryKey, "new recovery key"),
-        ]
+        vec![(Action::Open, "peek")]
+    }
+    fn secret(&self, it: &Item) -> Option<Secret> {
+        Secret::ALL.into_iter().find(|s| secret_id(*s) == it.id)
+    }
+    fn enter(&self, _cx: &Ctx<'_>, it: &Item) -> Act {
+        self.secret(it).map_or(Act::Unhandled, Act::Peek)
     }
     fn lifecycle(&self) -> bool {
         false
@@ -514,6 +546,10 @@ fn resource_form(cx: &Ctx<'_>, r: Option<Resource>) -> StoreResult<Form> {
     .field(Field::new("Title", Kind::Text).req().saved(g(|r| Some(r.title.as_str().into()))))
     .field(Field::new("Link", Kind::Url).req().saved(g(|r| Some(r.link.to_string()))))
     .field(Field::new("Expires", Kind::Date).saved(g(|r| r.expiry.map(|d| d.to_string()))));
+    let f = f.limit(2, |p| match p.fresh {
+        true => Limits::any().after(At::Today, "must be after today"),
+        false => Limits::any(),
+    });
     Ok(f.rules(&[("RS1", 1), ("RS2", 2)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (title, link, exp) = (v.text(0), v.url(1), v.date(2));
