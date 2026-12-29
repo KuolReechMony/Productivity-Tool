@@ -228,7 +228,7 @@ impl View for Security {
         "Security"
     }
     fn columns(&self) -> Vec<Col> {
-        vec![always("", W::Flex(10))]
+        vec![always("Name", W::Flex(10))]
     }
     fn load(&self, _cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {
         Ok(Secret::ALL

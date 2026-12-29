@@ -6,13 +6,14 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use idazmahai_app::{assets, shell::Shell, theme};
+use idazmahai_app::{app_settings::AppSettings, assets, shell::Shell, theme};
 use idazmahai_core::Clock;
 use idazmahai_engine::clock::SystemClock;
 use idazmahai_engine::columns::Columns;
 use idazmahai_engine::config::Config;
 use idazmahai_engine::data::Db;
 use idazmahai_engine::maintenance;
+use idazmahai_engine::options::Options;
 use idazmahai_engine::paths::Paths;
 use idazmahai_engine::workspace::Workspace;
 use idazmahai_vault::Vault;
@@ -85,19 +86,21 @@ fn real_main() -> Result<()> {
             let mut ws = Workspace::new(db, Vault::new())?;
             ws.set_background_sync(true);
             ws.columns = Columns::new(config.columns.clone(), Some(paths.config_file()));
-            open(ws, config);
+            ws.options = Options::new(config.options.clone(), Some(paths.config_file()));
+            open(ws, config, paths);
         }
     }
     Ok(())
 }
 
 /// Opens the window and runs until it is closed.
-fn open(ws: Workspace, config: Config) {
+fn open(ws: Workspace, config: Config, paths: Paths) {
     gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         if let Err(e) = assets::load_fonts(cx) {
             eprintln!("idazmahai: could not load the fonts: {e:#}");
         }
+        let app = AppSettings::new(config, Some(paths));
         theme::apply(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -113,7 +116,11 @@ fn open(ws: Workspace, config: Config) {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Shell::new(ws, config.auto_lock(), window, cx))
+            cx.new(|cx| {
+                let mut s = Shell::new(ws, app.auto_lock(), window, cx);
+                s.app = app;
+                s
+            })
         })
         .detach_and_log_err(cx);
         cx.activate(true);

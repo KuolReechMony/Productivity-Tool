@@ -192,6 +192,11 @@ impl Editors {
         Self { items, at: form.sel, open: true, leaving: false, scroll: ScrollHandle::new() }
     }
 
+    /// Asking whether to throw the changes away.
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
     /// Gives the keys to the current field. A switch has no input: the window keeps them.
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) {
         if !self.items.get(self.at).is_some_and(|e| e.focus(window, cx)) {
@@ -618,8 +623,8 @@ impl Shell {
                 .border_color(fade(warn(), 0.6))
                 .child(icon("warning", 16., warn()))
                 .child(div().flex_1().child(match changes {
-                    1 => "Discard 1 change?".to_string(),
-                    n => format!("Discard {n} changes?"),
+                    1 => "Discard 1 change? This can't be undone.".to_string(),
+                    n => format!("Discard {n} changes? This can't be undone."),
                 }))
                 .child(
                     button("discard", "Discard", "q", Btn::Danger)
@@ -834,6 +839,7 @@ impl Shell {
                     .id(("segment", i * 3 + n))
                     .flex_1()
                     .h(px(24.))
+                    .px_2()
                     .flex()
                     .items_center()
                     .justify_center()

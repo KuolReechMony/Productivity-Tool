@@ -1,6 +1,8 @@
 //! Which key does what. The only place that ties the engine's actions to keys; the same key can
 //! mean different actions in different views, but a view never offers two actions on one key.
 
+use std::sync::{PoisonError, RwLock};
+
 use gpui_kit::Keystroke;
 use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
@@ -28,9 +30,77 @@ pub fn name(k: &Keystroke) -> String {
     s + if base == " " { "space" } else { &base }
 }
 
+/// Keys the user chose instead of the usual ones, for the whole app.
+static CHOSEN: RwLock<Vec<(Action, &'static str)>> = RwLock::new(vec![]);
+
 /// The key for an action, as [`name`] gives it; empty if it has none and is only in the
 /// command palette.
-pub const fn key(a: Action) -> &'static str {
+pub fn key(a: Action) -> &'static str {
+    let chosen = CHOSEN.read().unwrap_or_else(PoisonError::into_inner);
+    chosen.iter().find(|(x, _)| *x == a).map_or_else(|| usual(a), |(_, k)| k)
+}
+
+/// Gives an action another key, or its usual one back. Ask [`taken`] first.
+pub fn choose(a: Action, key: Option<&str>) {
+    let mut chosen = CHOSEN.write().unwrap_or_else(PoisonError::into_inner);
+    chosen.retain(|(x, _)| *x != a);
+    if let Some(k) = key.filter(|k| *k != usual(a)) {
+        // There are only so many keys a user will choose, so this never grows much.
+        chosen.push((a, String::leak(k.to_string())));
+    }
+}
+
+/// Every action a user can give another key, with its label and the modules that offer it, by
+/// the first of these. The ones that mean the same in every table keep their key.
+pub fn changeable() -> Vec<(Action, &'static str, Vec<Module>)> {
+    let mut out: Vec<(Action, &'static str, Vec<Module>)> = vec![];
+    for m in idazmahai_engine::modules::all() {
+        for (a, label) in m.views.iter().flat_map(|v| v.actions()) {
+            if EVERY_TABLE.contains(&a) || a == Action::Open || usual(a).is_empty() {
+                continue;
+            }
+            match out.iter_mut().find(|(x, ..)| *x == a) {
+                Some((_, _, all)) if !all.contains(&m.module) => all.push(m.module),
+                Some(_) => {}
+                None => out.push((a, label, vec![m.module])),
+            }
+        }
+    }
+    out
+}
+
+/// Actions with the same key in every table.
+pub const EVERY_TABLE: [Action; 7] =
+    [Action::New, Action::Edit, Action::Trash, Action::UndoTrash, Action::Archive, Action::Unarchive, Action::Filter];
+
+/// What `k` already does where `a` is offered, so that it can't be the key for `a`.
+pub fn taken(a: Action, k: &str) -> Option<String> {
+    let fixed = [("enter", "open"), ("tab", "next"), ("shift-tab", "back"), ("left", "previous tab")]
+        .into_iter()
+        .chain([("right", "next tab"), ("up", "previous row"), ("down", "next row"), ("home", "first row")])
+        .chain([("end", "last row"), ("pageup", "page up"), ("pagedown", "page down"), ("backspace", "reset")])
+        .chain(TABLE.iter().chain(ANYWHERE).copied());
+    if let Some((_, what)) = fixed.into_iter().find(|(t, _)| *t == k) {
+        return Some(what.to_string());
+    }
+    if matches!(k.as_bytes(), [b'1'..=b'9']) {
+        return Some("open an attached list".into());
+    }
+    for m in idazmahai_engine::modules::all() {
+        for v in &m.views {
+            let offered = v.actions();
+            if offered.iter().any(|(x, _)| *x == a)
+                && let Some((_, label)) = offered.iter().find(|(x, _)| *x != a && key(*x) == k)
+            {
+                return Some(label.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The key an action has unless the user chose another.
+pub const fn usual(a: Action) -> &'static str {
     use Action::*;
     match a {
         New => "n",
@@ -148,8 +218,13 @@ pub const TABLE: &[(&str, &str)] = &[
 ];
 
 /// Keys that work everywhere once unlocked.
-pub const ANYWHERE: &[(&str, &str)] =
-    &[("ctrl-k", "commands"), ("ctrl-l", "lock"), ("ctrl-q", "quit"), ("escape", "close, go back")];
+pub const ANYWHERE: &[(&str, &str)] = &[
+    ("ctrl-k", "commands"),
+    ("g ,", "app settings"),
+    ("ctrl-l", "lock"),
+    ("ctrl-q", "quit"),
+    ("escape", "close, go back"),
+];
 
 /// Keys that work in a form.
 pub const FORM: &[(&str, &str)] = &[

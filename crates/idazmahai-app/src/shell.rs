@@ -2,8 +2,9 @@
 //! tabs, icon rail, status bar). The parts of the frame are in `table`, `details`, `form` and
 //! `columns`; what a module adds is in `modules`.
 
+use std::collections::HashSet;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
@@ -13,11 +14,14 @@ use gpui_kit::{
 };
 use idazmahai_core::settings::Module;
 use idazmahai_engine::action::Action;
+use idazmahai_engine::config::Config;
+use idazmahai_engine::find::Found;
 use idazmahai_engine::screen::{Detail, Linked};
 use idazmahai_engine::stats::Side;
 use idazmahai_engine::workspace::{Access, Next, Workspace};
 
 use crate::access::Gate;
+use crate::app_settings::AppSettings;
 use crate::form::{Asking, Editors};
 use crate::keys;
 use crate::modules::{self, DETAILS, ModuleUi};
@@ -26,6 +30,8 @@ use crate::stats::Period;
 use crate::theme::*;
 use crate::widgets::*;
 
+/// Two ticks this far apart mean the computer was asleep.
+const ASLEEP: Duration = Duration::from_secs(30);
 /// How long a message stays in the status bar.
 const MESSAGE: Duration = Duration::from_secs(8);
 
@@ -47,12 +53,18 @@ pub struct Shell {
     pub settings: bool,
     /// Selected row of the Settings tab.
     pub settings_row: usize,
+    /// Tables whose columns are folded or unfolded in a Settings tab, unlike at first.
+    pub settings_folds: HashSet<String>,
+    /// Scroll position of the Settings tab.
+    pub settings_scroll: ScrollHandle,
     /// The open form's inputs (the form itself is [`Workspace::form`]).
     pub editors: Option<Editors>,
     /// The question an action asked.
     pub asking: Option<Asking>,
     /// The period being changed, in a Stats tab.
     pub period: Option<Period>,
+    /// The app settings, and what they are.
+    pub app: AppSettings,
     /// The attached list open in the right panel: its kind and selected row.
     pub attached: Option<(&'static str, usize)>,
     /// What is open over the screens.
@@ -70,7 +82,9 @@ pub struct Shell {
     /// `g` was pressed: the next key picks a module.
     go: bool,
     last_input: Instant,
-    auto_lock: Option<Duration>,
+    pub(crate) auto_lock: Option<Duration>,
+    /// When [`Shell::tick`] last ran, by the clock on the wall.
+    ticked: SystemTime,
     _keys: Subscription,
     _tick: Task<()>,
 }
@@ -106,9 +120,12 @@ impl Shell {
             gate,
             settings: false,
             settings_row: 0,
+            settings_folds: HashSet::new(),
+            settings_scroll: ScrollHandle::new(),
             editors: None,
             asking: None,
             period: None,
+            app: AppSettings::new(Config::default(), None),
             attached: None,
             overlay: None,
             table_scroll: UniformListScrollHandle::new(),
@@ -120,6 +137,7 @@ impl Shell {
             go: false,
             last_input: Instant::now(),
             auto_lock,
+            ticked: SystemTime::now(),
             _keys: keys,
             _tick: tick,
         }
@@ -128,6 +146,12 @@ impl Shell {
     /// Twice a second: background sync results, the auto-lock, messages that have been up long
     /// enough, and the countdown after too many failed logins.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Ticks stop while the computer sleeps, but the clock on the wall goes on.
+        let slept = self.ticked.elapsed().is_ok_and(|d| d > ASLEEP);
+        self.ticked = SystemTime::now();
+        if slept && self.app.lock_after_sleep() && !self.gate.showing_key() {
+            self.lock(true, window, cx);
+        }
         if self.busy.is_some() {
             return;
         }
@@ -226,8 +250,19 @@ impl Shell {
     /// Opens a module.
     pub fn open_module(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_search(window, cx);
+        self.app.open = false;
         self.ws.goto(i);
         if self.ws.cur == i {
+            self.settings = false;
+            self.moved(cx);
+        }
+    }
+
+    /// Opens a record in its module.
+    pub fn open_record(&mut self, r: &Found, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(window, cx);
+        self.ws.open_record(r.module, r.view, r.id);
+        if self.ws.module().module == r.module && self.ws.form.is_none() {
             self.settings = false;
             self.moved(cx);
         }
@@ -291,6 +326,7 @@ impl Shell {
     /// Opens what an action or an answer needs next.
     pub fn follow(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = None;
+        self.attached = None;
         match next {
             Next::Done => {}
             Next::Ask(ask, item) => self.asking = Some(Asking::new(ask, item, &self.ws, window, cx)),
@@ -346,6 +382,12 @@ impl Shell {
         }
     }
 
+    /// Drops the search and the status filter.
+    pub fn show_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(window, cx);
+        self.ws.clear_filters();
+    }
+
     fn searching(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.search.as_ref().is_some_and(|(i, _)| i.focus_handle(cx).is_focused(window))
     }
@@ -386,7 +428,7 @@ impl Shell {
             None => {}
         }
         if key == "ctrl-k" {
-            self.overlay = Some(Overlay::Palette(Palette::new(window, cx)));
+            self.overlay = Some(Overlay::Palette(Palette::new(&self.ws, window, cx)));
             return true;
         }
         if let Some(used) = self.ui().bottom_key(self, key, window, cx) {
@@ -412,18 +454,34 @@ impl Shell {
         if std::mem::take(&mut self.go) {
             if key == "g" {
                 self.select(0, cx);
+            } else if key == "," {
+                self.open_app_settings(window, cx);
             } else if let Some(i) = self.ws.modules.iter().position(|m| keys::go(m.module) == key) {
                 self.open_module(i, window, cx);
+            }
+            return true;
+        }
+        if self.app.open {
+            if self.app_settings_key(key, window, cx) {
+                return true;
+            }
+            match key {
+                "g" => self.go = true,
+                "?" => self.overlay = Some(Overlay::Keys),
+                _ => return false,
             }
             return true;
         }
         if self.attached.is_some() && self.attached_key(key, cx) {
             return true;
         }
-        if self.settings && self.settings_key(key, cx) {
+        if self.settings && self.settings_key(key, window, cx) {
             return true;
         }
-        if self.ui().key(self, key, window, cx) {
+        if self.state_key(key, window, cx) {
+            return true;
+        }
+        if !self.settings && self.ui().key(self, key, window, cx) {
             return true;
         }
         self.table_key(key, window, cx)
@@ -444,13 +502,7 @@ impl Shell {
             "G" | "end" => self.select(usize::MAX, cx),
             "home" => self.select(0, cx),
             "/" => self.open_search(window, cx),
-            "escape" => {
-                if self.search.is_some() {
-                    self.close_search(window, cx);
-                } else {
-                    self.ws.clear_filters();
-                }
-            }
+            "escape" => self.show_everything(window, cx),
             "f" if !self.ws.statuses().is_empty() => self.next_status(cx),
             "o" => self.next_sort(cx),
             "H" => self.ws.set_show_archived(!self.ws.show_archived),
@@ -558,7 +610,7 @@ impl Shell {
                     .gap_1()
                     .child(crumb("Idazmahai".into(), false))
                     .child(icon("chevron_right", 14., dim()))
-                    .child(crumb(self.ui().title().into(), true)),
+                    .child(crumb(if self.app.open { "Settings" } else { self.ui().title() }.into(), true)),
             )
             .child(
                 div()
@@ -629,7 +681,7 @@ impl Shell {
     fn rail(&self, cx: &mut Context<Self>) -> Div {
         let entry = |i: usize, cx: &mut Context<Self>| {
             let ui = &self.uis[i];
-            let on = i == self.ws.cur;
+            let on = i == self.ws.cur && !self.app.open;
             div()
                 .id(("module", i))
                 .flex()
@@ -654,10 +706,27 @@ impl Shell {
             .bg(bar())
             .border_l_1()
             .border_color(line())
-            .children((0..self.uis.len()).filter(|i| Some(*i) != me).map(|i| entry(i, cx)))
+            .children(
+                (0..self.uis.len())
+                    .filter(|i| Some(*i) != me && self.app.on_rail(self.ws.modules[*i].module))
+                    .map(|i| entry(i, cx)),
+            )
             .child(div().flex_1())
             .child(div().w(px(32.)).h(px(1.)).bg(line()))
             .children(me.map(|i| entry(i, cx)))
+            .child(
+                div()
+                    .id("app-settings")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(32.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .map(|d| if self.app.open { d.bg(selected()) } else { d.hover(|s| s.bg(raised())) })
+                    .child(icon("settings", 18., if self.app.open { accent() } else { dim() }))
+                    .on_click(cx.listener(|s, _, window, cx| s.open_app_settings(window, cx))),
+            )
     }
 
     fn status_bar(&self, _: &Context<Self>) -> Div {
@@ -668,24 +737,34 @@ impl Shell {
             if let Some(s) = ws.selected() {
                 left.push(format!("selected: {}", s.title));
             }
+            if let Some(own) = self.ui().status(self) {
+                left = vec![own];
+            }
             left.extend(ws.status_filter.as_ref().map(|f| format!("only {f}")));
             left.extend(crate::stats::summary(ws));
             if ws.show_archived {
                 left.push("with archived".into());
             }
+        } else {
+            left = vec![self.settings_status()];
         }
+        let own = self.ui().hints(self);
         let hints: Vec<(&str, &str)> = if self.asking.is_some() {
             vec![("enter", "answer"), ("escape", "cancel")]
         } else if self.period.is_some() {
             vec![("space", "add a last day"), ("tab", "other period"), ("enter", "done"), ("escape", "cancel")]
+        } else if self.editors.as_ref().is_some_and(Editors::leaving) {
+            vec![("q", "discard"), ("escape", "keep editing")]
         } else if self.editors.is_some() {
             vec![("tab", "next"), ("ctrl-s", "save"), ("escape", "close")]
         } else if self.attached.is_some() {
             vec![("enter", "open"), ("y", "copy"), ("escape", "back")]
         } else if self.settings {
-            vec![("j/k", "move"), ("space", "switch"), ("?", "all keys")]
+            vec![("j/k", "move"), ("space", "change"), ("?", "all keys")]
         } else if ws.view().stats().is_some() {
             vec![("j/k", "move"), ("space", "pick"), ("p", "periods"), ("?", "all keys")]
+        } else if !own.is_empty() {
+            own.into_iter().chain([("?", "all keys")]).collect()
         } else if !ws.view().lifecycle() {
             vec![("j/k", "move"), ("/", "search"), ("?", "all keys")]
         } else {
@@ -714,6 +793,10 @@ impl Shell {
             .map(|(a, l)| (keys::shown(keys::key(a)), sentence(l)))
             .filter(|(k, _)| !k.is_empty())
             .collect();
+        let mut actions: Vec<(String, String)> = actions;
+        if !self.settings {
+            actions.splice(0..0, own(&self.ui().hints(self)));
+        }
         let modules = self
             .ws
             .modules
@@ -734,6 +817,24 @@ impl Shell {
     }
 
     fn open_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.app.open {
+            let screen = self.app_settings_screen(cx);
+            return div()
+                .size_full()
+                .flex()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.top_bar(cx))
+                        .child(screen)
+                        .child(self.app_settings_status()),
+                )
+                .child(self.rail(cx))
+                .into_any_element();
+        }
         let ui = self.ui();
         let main = if self.settings {
             self.column_settings(cx)
@@ -868,7 +969,7 @@ impl Render for Shell {
             .bg(bg())
             .text_color(fg())
             .font_family(SANS)
-            .text_size(px(13.))
+            .text_size(text_size())
             .line_height(px(18.))
             .on_mouse_move(cx.listener(|s, _, _, _| s.touch()))
             .child(screen)

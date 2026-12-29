@@ -9,10 +9,12 @@ use idazmahai_core::college::{
     NewAssignment, NewCourseSession, RequirementKind, RequirementStatus, SessionKind, SessionStatus,
 };
 use idazmahai_core::inventory::Asset;
+use idazmahai_core::tasks::TaskData;
 use idazmahai_core::time::{Clock, Date};
 use idazmahai_core::types::Percent;
 use idazmahai_core::{DomainError, DomainResult, Id, Ref};
 use idazmahai_store::StoreResult;
+use rust_decimal::Decimal;
 
 use super::common::*;
 use crate::action::Action;
@@ -51,21 +53,60 @@ fn code(cs: &HashMap<Id, Course>, id: Id) -> String {
     cs.get(&id).map(|c| c.code.as_str().to_string()).unwrap_or_default()
 }
 
-fn course_item(co: &Course, n: &Names, c: &dyn Clock, counts: (usize, usize)) -> Item {
+/// `CS 412 · Distributed Systems`.
+fn course_name(cs: &HashMap<Id, Course>, id: Id) -> String {
+    cs.get(&id).map(|c| format!("{} · {}", c.code.as_str(), c.title.as_str())).unwrap_or_default()
+}
+
+/// Days before a due date from which it is shown as close.
+const SOON: i32 = 7;
+
+/// How a course is going: the average grade so far, and the sessions attended of those held.
+fn progress(work: &[&AssignmentData], sessions: &[&CourseSessionData], c: &dyn Clock) -> Option<Detail> {
+    let grades: Vec<Decimal> = work.iter().filter_map(|a| a.grade.map(|g| g.value())).collect();
+    let held = |s: &&&CourseSessionData| s.attended || s.missed(c);
+    let (went, held) = (sessions.iter().filter(|s| s.attended).count(), sessions.iter().filter(held).count());
+    let attended = (held > 0).then(|| format!("{went} of {held} sessions attended"));
+    if grades.is_empty() && attended.is_none() {
+        return None;
+    }
+    let mean = (!grades.is_empty())
+        .then(|| (grades.iter().sum::<Decimal>() / Decimal::from(grades.len())).round_dp(1).normalize());
+    Some(Detail::Big {
+        value: mean.map_or("—".into(), |m| m.to_string()),
+        unit: if mean.is_some() { "%" } else { "" },
+        icon: None,
+        side: [Some(if mean.is_some() { "average grade" } else { "no grades yet" }.into()), attended]
+            .into_iter()
+            .flatten()
+            .collect(),
+        tone: Tone::Fg,
+    })
+}
+
+fn course_item(co: &Course, work: Vec<Linked>, going: Option<Detail>, n: &Names, c: &dyn Clock) -> Item {
     let phase = co.phase(c);
-    let tone = match phase {
-        CoursePhase::Running => Tone::Ok,
-        CoursePhase::Upcoming => Tone::Accent,
-        CoursePhase::Finished => Tone::Dim,
+    let name = match phase {
+        CoursePhase::Running => "Active",
+        CoursePhase::Upcoming => "Upcoming",
+        CoursePhase::Finished => "Completed",
     };
-    let mut d = vec![Detail::Heading(format!("{} {}", co.code.as_str(), co.title.as_str())), Detail::Gap];
-    d.push(Detail::Kv("Phase".into(), format!("{phase:?}"), tone));
+    let tone = match phase {
+        CoursePhase::Running => Tone::Accent,
+        CoursePhase::Upcoming => Tone::Fg,
+        CoursePhase::Finished => Tone::Ok,
+    };
+    let mut d = vec![Detail::Heading(co.title.as_str().into()), Detail::Text(co.code.as_str().into()), Detail::Gap];
+    d.push(Detail::Kv("Status".into(), name.into(), tone));
+    if let Some(x) = going {
+        d.extend([x, Detail::Gap]);
+    }
     d.push(kv("Term", co.term.as_str()));
-    d.push(kv("Dates", format!("{} – {}", co.start, co.end)));
+    d.push(kv("Start", co.start.to_string()));
+    d.push(kv("End", co.end.to_string()));
     d.push(n.attached("Instructors", &co.instructors));
-    d.push(n.attached("Locations", co.location.as_slice()));
-    d.push(kv("Sessions", counts.0.to_string()));
-    d.push(kv("Assignments", counts.1.to_string()));
+    d.push(Detail::Attached("Assignments", work));
+    d.push(n.attached("Location", co.location.as_slice()));
     d.extend(ref_details(n, &co.tags, &co.resources));
     if let Some(s) = &co.syllabus {
         d.push(Detail::Gap);
@@ -80,11 +121,13 @@ fn course_item(co: &Course, n: &Names, c: &dyn Clock, counts: (usize, usize)) ->
             Cell::text(co.code.as_str()),
             Cell::text(co.title.as_str()),
             Cell::text(co.term.as_str()).dim(),
-            Cell::keyed(format!("{} – {}", co.start.strftime("%m-%d"), co.end.strftime("%m-%d")), date_key(co.start))
-                .dim(),
-            Cell::text(format!("{phase:?}")).tone(tone),
+            Cell::keyed(format!("{} – {}", co.start, co.end), date_key(co.start)).dim(),
+            Cell::text(name).tone(tone),
+            Cell::text(n.opt(&co.location)).dim(),
+            Cell::text(n.list(&co.instructors)).dim(),
+            Cell::text(n.list(&co.tags)).dim(),
         ],
-        status: format!("{phase:?}"),
+        status: name.into(),
         title: format!("{} {}", co.code.as_str(), co.title.as_str()),
         details: d,
         archived: co.meta.archived_at.is_some(),
@@ -92,28 +135,33 @@ fn course_item(co: &Course, n: &Names, c: &dyn Clock, counts: (usize, usize)) ->
 }
 
 fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
-    let now = c.now();
     let (glyph, status) = match s.status {
         SessionStatus::Cancelled => (("✗", Tone::Dim), "Cancelled"),
         _ if s.attended => (("✓", Tone::Ok), "Attended"),
         _ if s.missed(c) => (("!", Tone::Error), "Missed"),
-        _ if s.end_at() <= now => (("○", Tone::Dim), "Ended"),
-        _ => (("○", Tone::Fg), "Upcoming"),
+        _ => (("○", Tone::Accent), "Scheduled"),
     };
     let title = s.title.as_ref().map(|t| t.as_str().to_string()).unwrap_or_else(|| split_camel(s.kind.as_str()));
     let course = code(cs, s.course_id.id);
-    let mut d = vec![Detail::Heading(format!("{course} — {title}")), Detail::Gap];
-    d.push(Detail::Kv("Status".into(), status.into(), glyph.1));
-    d.push(kv("Kind", split_camel(s.kind.as_str())));
+    let kind = split_camel(s.kind.as_str());
+    let len = s.start.until(s.end).ok();
+    let length = len.as_ref().map(fmt_span).unwrap_or_default();
+    let minutes = len.and_then(|x| x.total(jiff::Unit::Minute).ok()).map_or(Key::None, Key::Num);
+    let mut d = vec![Detail::Heading(title.clone()), Detail::Text(format!("{course} · {kind}")), Detail::Gap];
+    d.push(kv("Course", course_name(cs, s.course_id.id)));
+    d.push(kv("Kind", kind.clone()));
     d.push(kv("Start", format!("{} ({})", dt(s.start), rel_days(c.today(), s.start.date()))));
-    d.push(kv("Length", s.start.until(s.end).map(|x| fmt_span(&x)).unwrap_or_default()));
-    d.push(n.attached("Locations", s.location.as_slice()));
+    d.push(kv("End", dt(s.end)));
+    d.push(kv("Length", length.clone()));
+    d.push(Detail::Kv("Attendance".into(), status.into(), glyph.1));
     if s.series.is_some() {
-        d.push(kv("Series", "generated by a recurring series"));
+        d.push(kv("Series", "made by a recurring series"));
     }
+    d.push(n.attached("Location", s.location.as_slice()));
     d.push(n.attached("Links", &s.resources));
     if let Some(x) = &s.notes {
         d.push(Detail::Gap);
+        d.push(Detail::Heading("Notes".into()));
         d.push(Detail::Markdown(x.as_str().into()));
     }
     Item {
@@ -121,11 +169,13 @@ fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &
         record: "CourseSession",
         glyph,
         cells: vec![
-            Cell::keyed(dt_short(s.start), dt_key(s.start)),
+            Cell::keyed(dt(s.start), dt_key(s.start)),
             Cell::text(course),
-            Cell::text(split_camel(s.kind.as_str())).dim(),
+            Cell::text(kind).dim(),
             Cell::text(s.title.as_ref().map(|t| t.as_str()).unwrap_or("")),
+            Cell::text(status).tone(glyph.1),
             Cell::text(n.opt(&s.location)).dim(),
+            Cell::keyed(length, minutes).dim(),
         ],
         status: status.into(),
         title,
@@ -134,32 +184,47 @@ fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &
     }
 }
 
-fn assignment_item(a: &AssignmentData, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
-    let phase = match (a.status, a.phase(c)) {
-        (AssignmentStatus::Submitted, _) if a.late() => ("submitted late", Tone::Warn, "✓"),
-        (AssignmentStatus::Submitted, _) => ("submitted", Tone::Ok, "✓"),
-        (AssignmentStatus::Excused, _) => ("excused", Tone::Dim, "–"),
-        (_, Some(AssignmentPhase::NotOpen)) => ("not open", Tone::Dim, "○"),
-        (_, Some(AssignmentPhase::Overdue)) => ("overdue", Tone::Error, "!"),
-        _ => ("open", Tone::Accent, "●"),
+fn assignment_item(a: &AssignmentData, tasks: Vec<Linked>, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
+    let (phase, tone, glyph) = match (a.status, a.phase(c)) {
+        (AssignmentStatus::Submitted, _) if a.grade.is_some() => ("Graded", Tone::Ok, "✓"),
+        (AssignmentStatus::Submitted, _) => ("Submitted", Tone::Ok, "✓"),
+        (AssignmentStatus::Excused, _) => ("Excused", Tone::Dim, "–"),
+        (_, Some(AssignmentPhase::NotOpen)) => ("Not open", Tone::Dim, "○"),
+        (_, Some(AssignmentPhase::Overdue)) => ("Overdue", Tone::Error, "!"),
+        _ => ("Open", Tone::Accent, "●"),
+    };
+    let due = match phase {
+        "Overdue" => Tone::Error,
+        "Open" if (a.due.date() - c.today()).get_days() <= SOON => Tone::Warn,
+        "Open" | "Not open" => Tone::Fg,
+        _ => Tone::Dim,
     };
     let course = code(cs, a.course_id.id);
-    let mut d = vec![Detail::Heading(format!("{course} — {}", a.title.as_str())), Detail::Gap];
-    d.push(Detail::Kv("Phase".into(), phase.0.into(), phase.1));
+    let percent = |p: &Option<Percent>| p.as_ref().map(|p| format!("{p}%"));
+    let sort =
+        |p: &Option<Percent>| p.as_ref().and_then(|p| p.value().to_string().parse().ok()).map_or(Key::None, Key::Num);
+    let mut d = vec![Detail::Heading(a.title.as_str().into()), Detail::Text(course.clone()), Detail::Gap];
+    d.push(Detail::Kv("Status".into(), phase.into(), tone));
+    d.push(kv("Course", course_name(cs, a.course_id.id)));
     d.push(kv("Opens", dt(a.opens_at)));
-    d.push(Detail::Kv("Due".into(), format!("{} ({})", dt(a.due), rel_days(c.today(), a.due.date())), phase.1));
-    if a.original_due != a.due {
-        d.push(kv("Originally due", dt(a.original_due)));
-    }
-    if let Some(w) = &a.weight {
-        d.push(kv("Weight", format!("{w}%")));
-    }
-    if let Some(g) = &a.grade {
-        d.push(kv("Grade", format!("{g}%")));
-    }
+    let open = a.status == AssignmentStatus::Pending;
+    d.push(Detail::Kv(
+        "Due".into(),
+        if open { format!("{} ({})", dt(a.due), rel_days(c.today(), a.due.date())) } else { dt(a.due) },
+        if open { due } else { Tone::Fg },
+    ));
+    d.push(Detail::Kv("Original due date".into(), dt(a.original_due), Tone::Dim));
+    d.push(kv("Weight", percent(&a.weight).unwrap_or_else(|| "—".into())));
+    d.push(Detail::Kv(
+        "Grade".into(),
+        percent(&a.grade).unwrap_or_else(|| "—".into()),
+        if a.grade.is_some() { Tone::Ok } else { Tone::Fg },
+    ));
     if let Some(t) = a.submitted_at {
-        d.push(kv("Submitted", ts(c, t)));
+        let (late, tone) = if a.late() { (" (late)", Tone::Warn) } else { ("", Tone::Fg) };
+        d.push(Detail::Kv("Submitted".into(), format!("{}{late}", ts(c, t)), tone));
     }
+    d.push(Detail::Attached("Tasks", tasks));
     d.extend(ref_details(n, &a.tags, &a.resources));
     if let Some(x) = &a.instructions {
         d.push(Detail::Gap);
@@ -169,17 +234,19 @@ fn assignment_item(a: &AssignmentData, cs: &HashMap<Id, Course>, n: &Names, c: &
     Item {
         id: a.meta.id,
         record: "Assignment",
-        glyph: (phase.2, phase.1),
+        glyph: (glyph, tone),
         cells: vec![
-            Cell::keyed(dt_short(a.due), dt_key(a.due)).tone(phase.1),
+            Cell::keyed(dt(a.due), dt_key(a.due)).tone(due),
             Cell::text(course),
             Cell::text(a.title.as_str()),
-            Cell::text(phase.0).tone(phase.1),
-            Cell::text(a.weight.as_ref().map(|w| format!("{w}%")).unwrap_or_default()).dim(),
-            Cell::text(a.grade.as_ref().map(|g| format!("{g}%")).unwrap_or_default()),
-            Cell::keyed(dt_short(a.opens_at), dt_key(a.opens_at)).dim(),
+            Cell::text(phase).tone(tone),
+            Cell::keyed(percent(&a.weight).unwrap_or_default(), sort(&a.weight)).dim(),
+            Cell::keyed(percent(&a.grade).unwrap_or_default(), sort(&a.grade)).tone(Tone::Ok),
+            Cell::keyed(dt(a.opens_at), dt_key(a.opens_at)).dim(),
+            Cell::keyed(dt(a.original_due), dt_key(a.original_due)).dim(),
+            Cell::text(n.list(&a.tags)).dim(),
         ],
-        status: phase.0.into(),
+        status: phase.into(),
         title: a.title.as_str().into(),
         details: d,
         archived: a.meta.archived_at.is_some(),
@@ -188,27 +255,31 @@ fn assignment_item(a: &AssignmentData, cs: &HashMap<Id, Course>, n: &Names, c: &
 
 fn requirement_item(r: &CourseRequirementData, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
     let (glyph, tone) = match r.status {
-        RequirementStatus::Needed if r.required => ("□", Tone::Warn),
-        RequirementStatus::Needed => ("□", Tone::Fg),
+        RequirementStatus::Needed => ("□", Tone::Warn),
         RequirementStatus::Acquired => ("■", Tone::Ok),
         RequirementStatus::NotNeeded => ("–", Tone::Dim),
     };
     let course = code(cs, r.course_id.id);
-    let mut d = vec![Detail::Heading(r.title.as_str().into()), Detail::Gap];
-    d.push(Detail::Kv("Status".into(), split_camel(r.status.as_str()), tone));
-    d.push(kv("Course", course.clone()));
+    let status = split_camel(r.status.as_str());
+    let need = if r.required { "Required" } else { "Optional" };
+    let mut d = vec![
+        Detail::Heading(r.title.as_str().into()),
+        Detail::Text(format!("{course} · {}", r.kind.as_str())),
+        Detail::Gap,
+    ];
+    d.push(Detail::Kv("Status".into(), status.clone(), tone));
+    d.push(kv("Course", course_name(cs, r.course_id.id)));
     d.push(kv("Kind", r.kind.as_str()));
-    d.push(kv("Required", if r.required { "yes" } else { "optional" }));
+    d.push(kv("Need", need));
     if let Some(t) = r.acquired_at {
-        d.push(kv("Acquired", ts(c, t)));
-    }
-    if r.asset_id.is_some() {
-        d.push(kv("Asset", n.opt(&r.asset_id)));
+        d.push(kv("Acquired on", ts(c, t)));
     }
     if let Some(x) = &r.details {
         d.push(Detail::Gap);
+        d.push(Detail::Heading("Details".into()));
         d.push(Detail::Text(x.as_str().into()));
     }
+    d.push(n.attached("Belongings", r.asset_id.as_slice()));
     d.push(n.attached("Links", &r.resources));
     Item {
         id: r.meta.id,
@@ -217,11 +288,13 @@ fn requirement_item(r: &CourseRequirementData, cs: &HashMap<Id, Course>, n: &Nam
         cells: vec![
             Cell::text(r.title.as_str()),
             Cell::text(course),
+            Cell::text(status.clone()).tone(tone),
             Cell::text(r.kind.as_str()).dim(),
-            Cell::text(if r.required { "required" } else { "optional" }).dim(),
-            Cell::text(split_camel(r.status.as_str())).tone(tone),
+            Cell::text(need).tone(if r.required { Tone::Fg } else { Tone::Dim }),
+            when(c, r.acquired_at),
+            Cell::text(n.opt(&r.asset_id)).dim(),
         ],
-        status: split_camel(r.status.as_str()),
+        status,
         title: r.title.as_str().into(),
         details: d,
         archived: r.meta.archived_at.is_some(),
@@ -240,34 +313,45 @@ impl View for School {
     fn columns(&self) -> Vec<Col> {
         match self.0 {
             Which::Courses => vec![
-                always("Code", W::Fixed(10)),
-                always("Title", W::Flex(14)),
-                on("Term", W::Fixed(10)),
-                on("Dates", W::Fixed(13)),
-                on("Phase", W::Fixed(9)).badge(),
+                always("Code", W::Fixed(10)).about("The short name on the timetable."),
+                always("Title", W::Flex(16)).about("The course's full name."),
+                on("Term", W::Fixed(12)).about("The semester or year it belongs to."),
+                on("Dates", W::Fixed(23)).about("The first and last day. Its sessions stay inside them."),
+                on("Phase", W::Fixed(12)).badge().about("Upcoming, active or completed, by its dates."),
+                off("Location", W::Fixed(14)).about("Where it is usually held."),
+                off("Instructors", W::Fixed(18)).about("Who teaches it."),
+                off("Tags", W::Fixed(16)).about("Short labels for grouping courses."),
             ],
             Which::Sessions => vec![
-                always("When", W::Fixed(16)),
-                always("Course", W::Fixed(10)),
-                on("Kind", W::Fixed(12)),
-                on("Title", W::Flex(12)),
-                off("Location", W::Fixed(14)),
+                always("When", W::Fixed(16)).about("When it starts."),
+                always("Course", W::Fixed(10)).about("The course it belongs to."),
+                on("Kind", W::Fixed(12)).about("Lecture, lab, tutorial, seminar, exam, office hours or other."),
+                on("Title", W::Flex(14)).about("What it is about."),
+                on("Attendance", W::Fixed(13))
+                    .badge()
+                    .about("Scheduled until it ends, then attended or missed. Cancelled ones count as neither."),
+                off("Location", W::Fixed(14)).about("Where it is held."),
+                off("Length", W::Fixed(8)).number().about("From start to end."),
             ],
             Which::Assignments => vec![
-                always("Due", W::Fixed(16)),
-                always("Course", W::Fixed(10)),
-                always("Title", W::Flex(14)),
-                on("Phase", W::Fixed(14)).badge(),
-                on("Weight", W::Fixed(6)).number(),
-                on("Grade", W::Fixed(6)).number(),
-                off("Opens", W::Fixed(16)),
+                always("Due", W::Fixed(16)).about("The deadline. Amber in its last week, red once overdue."),
+                always("Course", W::Fixed(10)).about("The course it belongs to."),
+                always("Title", W::Flex(16)).about("What has to be handed in."),
+                on("Phase", W::Fixed(12)).badge().about("Not open, open, overdue, submitted, graded or excused."),
+                on("Weight", W::Fixed(7)).number().about("Its share of the course grade."),
+                on("Grade", W::Fixed(7)).number().about("The grade you got. Empty until it is entered."),
+                off("Opens", W::Fixed(16)).about("When it can be handed in from."),
+                off("Original due date", W::Fixed(17)).about("The deadline before any extension."),
+                off("Tags", W::Fixed(16)).about("Short labels for grouping assignments."),
             ],
             Which::Requirements => vec![
-                always("Title", W::Flex(14)),
-                always("Course", W::Fixed(10)),
-                on("Kind", W::Fixed(10)),
-                on("Need", W::Fixed(8)),
-                always("Status", W::Fixed(10)).badge(),
+                always("Title", W::Flex(16)).about("What the course asks for."),
+                always("Course", W::Fixed(10)).about("The course that asks for it."),
+                always("Status", W::Fixed(12)).badge().about("Needed, acquired or not needed."),
+                on("Kind", W::Fixed(10)).about("Book, material, software, equipment or other."),
+                on("Need", W::Fixed(9)).about("Whether the course requires it or it is optional."),
+                off("Acquired on", W::Fixed(16)).about("When you got it."),
+                off("Linked belonging", W::Fixed(18)).about("The thing in Items it became."),
             ],
         }
     }
@@ -280,16 +364,24 @@ impl View for School {
                 let sessions: Vec<CourseSessionData> = all(cx, false)?;
                 let asg: Vec<AssignmentData> = all(cx, false)?;
                 let mut v: Vec<&Course> = cs.values().filter(|x| archived || x.meta.archived_at.is_none()).collect();
-                v.sort_by_key(|x| {
-                    (x.phase(c) == CoursePhase::Finished, std::cmp::Reverse(x.start), x.code.as_str().to_string())
-                });
+                let order = |p: CoursePhase| match p {
+                    CoursePhase::Running => 0,
+                    CoursePhase::Upcoming => 1,
+                    CoursePhase::Finished => 2,
+                };
+                v.sort_by_key(|x| (order(x.phase(c)), std::cmp::Reverse(x.start), x.code.as_str().to_string()));
                 Ok(v.into_iter()
                     .map(|co| {
-                        let k = (
-                            sessions.iter().filter(|s| s.course_id.id == co.meta.id).count(),
-                            asg.iter().filter(|a| a.course_id.id == co.meta.id).count(),
-                        );
-                        course_item(co, &n, c, k)
+                        let mut own: Vec<_> = asg.iter().filter(|a| a.course_id.id == co.meta.id).collect();
+                        own.sort_by_key(|a| a.due);
+                        let met: Vec<_> = sessions.iter().filter(|s| s.course_id.id == co.meta.id).collect();
+                        let going = progress(&own, &met, c);
+                        let work = own.into_iter().map(|a| Linked {
+                            id: a.meta.id,
+                            title: a.title.as_str().into(),
+                            detail: format!("due {}", dt(a.due)),
+                        });
+                        course_item(co, work.collect(), going, &n, c)
                     })
                     .collect())
             }
@@ -308,7 +400,17 @@ impl View for School {
             Which::Assignments => {
                 let mut v: Vec<AssignmentData> = all(cx, archived)?;
                 v.sort_by_key(|a| (a.status != AssignmentStatus::Pending, a.due));
-                Ok(v.iter().map(|a| assignment_item(a, &cs, &n, c)).collect())
+                let tasks: Vec<TaskData> = all(cx, false)?;
+                let of = |id: Id| {
+                    let own = tasks.iter().filter(|t| t.assignment_id.is_some_and(|a| a.id == id));
+                    own.map(|t| Linked {
+                        id: t.meta.id,
+                        title: t.title.as_str().into(),
+                        detail: format!("{}, due {}", split_camel(t.status.as_str()), dt(t.due_date)),
+                    })
+                    .collect()
+                };
+                Ok(v.iter().map(|a| assignment_item(a, of(a.meta.id), &cs, &n, c)).collect())
             }
             Which::Requirements => {
                 for a in all::<Asset>(cx, true)? {
@@ -346,6 +448,29 @@ impl View for School {
                 (Action::BackToNeeded, "back to needed"),
             ],
         }
+    }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        use Action::*;
+        let Some(it) = it else { return vec![] };
+        // The likeliest one first. Only a session that has ended can be marked attended, and
+        // only one that hasn't can be cancelled.
+        let ok: &[Action] = match (self.0, it.status.as_str()) {
+            (Which::Sessions, "Missed") => &[MarkAttended],
+            (Which::Sessions, "Attended") => &[UnmarkAttended],
+            (Which::Sessions, "Scheduled") => &[Cancel],
+            (Which::Sessions, "Cancelled") => &[Reinstate],
+            (Which::Assignments, "Not open") => &[Extend, MakeTask, Excuse],
+            (Which::Assignments, "Open" | "Overdue") => &[Submit, Extend, MakeTask, Excuse],
+            (Which::Assignments, "Submitted") => &[Grade, Unsubmit],
+            // Clearing the grade comes before taking the work back.
+            (Which::Assignments, "Graded") => &[Grade],
+            (Which::Assignments, "Excused") => &[Unexcuse],
+            (Which::Requirements, "Needed") => &[Acquire, MarkNotNeeded],
+            (Which::Requirements, _) => &[BackToNeeded],
+            _ => &[],
+        };
+        let all = self.actions();
+        ok.iter().filter_map(|a| all.iter().find(|(x, _)| x == a).copied()).collect()
     }
     fn empty(&self) -> &'static str {
         match self.0 {
@@ -423,7 +548,13 @@ impl View for School {
                 Act::Ask(Ask::new("new due date", Kind::DateTime, "extend").prefill(due).limits(extend_limits(cx, id)))
             }
             (Which::Assignments, Action::Grade) => {
-                Act::Ask(Ask::new("grade in % (empty = clear)", Kind::Percent, "grade"))
+                let now = get::<AssignmentData>(cx, id).ok().flatten().and_then(|a| a.grade);
+                Act::Ask(
+                    Ask::new("grade in %", Kind::Percent, "grade")
+                        .prefill(now.map(|g| g.to_string()).unwrap_or_default())
+                        .button("Save grade")
+                        .hint("empty clears it"),
+                )
             }
             (Which::Assignments, Action::MakeTask) => {
                 let due = get::<AssignmentData>(cx, id).ok().flatten().map(|a| dt(a.due)).unwrap_or_default();
@@ -434,8 +565,11 @@ impl View for School {
                 )
             }
             (Which::Requirements, Action::Acquire) => match opts::<Asset>(cx, |a| a.title.as_str().to_string()) {
-                Ok(o) if !o.is_empty() => {
-                    Act::Ask(Ask::new("linked asset (Esc = none)", Kind::Choice, "acquire").opts(o))
+                Ok(mut o) if !o.is_empty() => {
+                    o.insert(0, Opt::new("none", "None of my belongings"));
+                    Act::Ask(
+                        Ask::new("which of your belongings is it?", Kind::Choice, "acquire").opts(o).button("Acquired"),
+                    )
                 }
                 Ok(_) => req_step(cx, id, "acquire", |r| match r {
                     AnyCourseRequirement::Needed(r) => Ok(r.try_acquire(c, None)?.into_data()),
@@ -578,24 +712,24 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
         "course",
         co.is_none(),
     )
-    .field(Field::new("Code", Kind::Text).req().saved(g(|x| Some(x.code.as_str().into()))))
-    .field(Field::new("Title", Kind::Text).req().saved(g(|x| Some(x.title.as_str().into()))))
-    .field(Field::new("Term", Kind::Text).req().saved(g(|x| Some(x.term.as_str().into()))))
+    .field(Field::new("Code", Kind::Text).thirds(1).req().saved(g(|x| Some(x.code.as_str().into()))))
+    .field(Field::new("Title", Kind::Text).thirds(1).req().saved(g(|x| Some(x.title.as_str().into()))))
+    .field(Field::new("Term", Kind::Text).thirds(1).req().saved(g(|x| Some(x.term.as_str().into()))))
     .field(Field::new("Start", Kind::Date).req().saved(g(|x| Some(x.start.to_string()))))
     .field(Field::new("End", Kind::Date).req().saved(g(|x| Some(x.end.to_string()))))
     .range(3, 4)
+    .field(
+        Field::new("Location", Kind::Choice)
+            .opts(location_opts(cx)?)
+            .creates(Creates::Location)
+            .saved(g(|x| key(&x.location))),
+    )
     .field(Field::new("Syllabus", Kind::Long).saved(g(|x| x.syllabus.as_ref().map(|s| s.as_str().into()))))
     .field(
         Field::new("Instructors", Kind::Multi)
             .opts(contact_opts(cx)?)
             .creates(Creates::Contact)
             .saved(g(|x| keys(&x.instructors))),
-    )
-    .field(
-        Field::new("Location", Kind::Choice)
-            .opts(location_opts(cx)?)
-            .creates(Creates::Location)
-            .saved(g(|x| key(&x.location))),
     )
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|x| keys(&x.tags))))
     .field(
@@ -610,21 +744,21 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
         f.fields[4] = f.fields[4].clone().prefill(t.checked_add(jiff::Span::new().months(4)).unwrap_or(t).to_string());
     }
     let f = f.limit(4, |p| match p.date(3) {
-        Some(s) => Limits::any().from(At::Day(s), "must be on or after the start"),
+        Some(s) => Limits::any().from(At::Day(s), "a course can't end before it starts"),
         None => Limits::any(),
     });
     Ok(f.rules(&[("CO1", 4)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let (code, title, term) = (v.text(0), v.text(1), v.text(2));
         let (start, end) = (v.date(3), v.date(4));
-        let syl = v.markdown(5);
-        let instr = refs(v.ids(6));
-        let loc = v.raw(7).and_then(|_| v.id(7)).map(Ref::new);
+        let loc = v.raw(5).and_then(|_| v.id(5)).map(Ref::new);
+        let syl = v.markdown(6);
+        let instr = refs(v.ids(7));
         let (tags, res) = (refs(v.ids(8)), refs(v.ids(9)));
         v.stop()?;
         let (code, title, term, start, end) = (code?, title?, term?, start?, end?);
         if end < start {
-            v.problem(Some(4), "must be on or after the start");
+            v.problem(Some(4), "a course can't end before it starts");
             return None;
         }
         let mut out = vec![];
@@ -640,16 +774,16 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
             None => (v.ok(None, Course::try_new(c, code, title, term, start, end))?, None),
         };
         let new = before.is_none();
-        if v.changed(5) || (new && syl.is_some()) {
-            cur = v.at(5, cur.try_set_syllabus(c, syl))?;
+        if v.changed(6) || (new && syl.is_some()) {
+            cur = v.at(6, cur.try_set_syllabus(c, syl))?;
             out.push(("set_syllabus", cur.clone()));
         }
-        if v.changed(6) || (new && !instr.is_empty()) {
-            cur = v.at(6, cur.set_instructors(c, instr))?;
+        if v.changed(7) || (new && !instr.is_empty()) {
+            cur = v.at(7, cur.set_instructors(c, instr))?;
             out.push(("set_instructors", cur.clone()));
         }
-        if v.changed(7) || (new && loc.is_some()) {
-            cur = v.at(7, cur.set_location(c, loc))?;
+        if v.changed(5) || (new && loc.is_some()) {
+            cur = v.at(5, cur.set_location(c, loc))?;
             out.push(("set_location", cur.clone()));
         }
         if v.changed(8) || (new && !tags.is_empty()) {
@@ -692,16 +826,16 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
                 .opts(Opt::enums(SessionKind::ALL))
                 .saved(g(|d| Some(d.kind.as_str().into()))),
         )
-        .field(Field::new("Title", Kind::Text).saved(g(|d| d.title.as_ref().map(|t| t.as_str().into()))))
-        .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
-        .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
-        .range(3, 4)
         .field(
             Field::new("Location", Kind::Choice)
                 .opts(location_opts(cx)?)
                 .creates(Creates::Location)
                 .saved(g(|d| key(&d.location))),
         )
+        .field(Field::new("Title", Kind::Text).thirds(3).saved(g(|d| d.title.as_ref().map(|t| t.as_str().into()))))
+        .field(Field::new("Start", Kind::DateTime).req().saved(g(|d| Some(dt(d.start)))))
+        .field(Field::new("End", Kind::DateTime).req().saved(g(|d| Some(dt(d.end)))))
+        .range(4, 5)
         .field(Field::new("Notes", Kind::Long).saved(g(|d| d.notes.as_ref().map(|n| n.as_str().into()))))
         .field(
             Field::new("Links", Kind::Multi)
@@ -710,10 +844,7 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
                 .saved(g(|d| keys(&d.resources))),
         );
     if d.is_some() {
-        // Kind and title are set when the session is created.
-        for i in [0, 1, 2] {
-            f.fields[i] = f.fields[i].clone().read_only();
-        }
+        f.fields[0] = f.fields[0].clone().read_only();
     } else {
         let now = cx.clock.now_civil();
         let start = now
@@ -722,16 +853,16 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
             .checked_add(jiff::Span::new().hours(1))
             .unwrap_or(now);
         f.fields[1] = f.fields[1].clone().prefill("Lecture");
-        f.fields[3] = f.fields[3].clone().prefill(dt(start));
-        f.fields[4] =
-            f.fields[4].clone().prefill(dt(start.checked_add(jiff::Span::new().minutes(90)).unwrap_or(start)));
+        f.fields[4] = f.fields[4].clone().prefill(dt(start));
+        f.fields[5] =
+            f.fields[5].clone().prefill(dt(start.checked_add(jiff::Span::new().minutes(90)).unwrap_or(start)));
     }
     let fixed = d.as_ref().and_then(|d| match d.status {
         SessionStatus::Cancelled => Some("reinstate the session before rescheduling it"),
         _ if d.attended => Some("unmark it as attended before rescheduling it"),
         _ => None,
     });
-    for i in [3, 4] {
+    for i in [4, 5] {
         let dates: HashMap<Id, (Date, Date)> = cs.iter().map(|(id, c)| (*id, (c.start, c.end))).collect();
         f = f.limit(i, move |p| {
             if let Some(why) = fixed {
@@ -742,13 +873,13 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
                 let why = format!("the course runs from {a} to {b}");
                 l = l.from(At::Day(*a), why.clone()).until(At::Day(*b), why);
             }
-            match p.at(3) {
-                Some(s) if i == 4 => l.after(At::Moment(s), "must be after the start"),
+            match p.at(4) {
+                Some(s) if i == 5 => l.after(At::Moment(s), "a session must start before it ends"),
                 _ => l,
             }
         });
     }
-    Ok(f.rules(&[("CS1", 3), ("CS2", 4), ("E1", 4)]).plan(cx.clock, move |v| {
+    Ok(f.rules(&[("CS1", 4), ("CS2", 5), ("E1", 5)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let course = v.id(0).and_then(|i| {
             let co = cs.get(&i).cloned();
@@ -758,20 +889,20 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
             co
         });
         let kind = v.choice_as(1, SessionKind::parse);
-        let title = v.text(2);
-        let (start, end) = (v.datetime(3, START_OF_DAY), v.datetime(4, END_OF_DAY));
-        let loc = v.raw(5).and_then(|_| v.id(5)).map(Ref::new);
+        let title = v.text(3);
+        let (start, end) = (v.datetime(4, START_OF_DAY), v.datetime(5, END_OF_DAY));
+        let loc = v.raw(2).and_then(|_| v.id(2)).map(Ref::new);
         let notes = v.markdown(6);
         let res = refs(v.ids(7));
         v.stop()?;
         let (course, kind, start, end) = (course?, kind?, start?, end?);
         if end <= start {
-            v.problem(Some(4), "must be after the start");
+            v.problem(Some(5), "a session must start before it ends");
             return None;
         }
         let Some(any) = &s else {
             let n = NewCourseSession { kind, title, start, end, location: loc };
-            let mut ns = v.ok(Some(3), CourseSession::try_new(c, &course, n))?;
+            let mut ns = v.ok(Some(4), CourseSession::try_new(c, &course, n))?;
             if notes.is_some() {
                 ns = v.at(6, ns.set_notes(c, notes))?;
             }
@@ -791,8 +922,12 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
         macro_rules! lists {
             ($s:expr) => {{
                 let mut s = $s;
-                if v.changed(5) {
-                    s = v.at(5, s.set_location(c, loc))?;
+                if v.changed(1) || v.changed(3) {
+                    s = v.at(3, s.try_update(c, kind, title))?;
+                    out.push(("update", s.data().clone()));
+                }
+                if v.changed(2) {
+                    s = v.at(2, s.set_location(c, loc))?;
                     out.push(("set_location", s.data().clone()));
                 }
                 if v.changed(6) {
@@ -806,18 +941,18 @@ fn session_form(cx: &Ctx<'_>, s: Option<AnyCourseSession>) -> StoreResult<Form> 
                 let _ = s;
             }};
         }
-        let resched = v.changed(3) || v.changed(4);
+        let resched = v.changed(4) || v.changed(5);
         match any.clone() {
             AnyCourseSession::Scheduled(mut x) => {
                 if resched {
-                    x = v.ok(Some(3), x.try_reschedule(c, &course, start, end))?;
+                    x = v.ok(Some(4), x.try_reschedule(c, &course, start, end))?;
                     out.push(("reschedule", x.data().clone()));
                 }
                 lists!(x)
             }
             AnyCourseSession::Cancelled(x) => {
                 if resched {
-                    v.problem(Some(3), "reinstate the session before rescheduling it");
+                    v.problem(Some(4), "reinstate the session before rescheduling it");
                     return None;
                 }
                 lists!(x)
@@ -843,7 +978,7 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
     .field(Field::new("Instructions", Kind::Long).saved(g(|d| d.instructions.as_ref().map(|x| x.as_str().into()))))
     .field(Field::new("Opens", Kind::DateTime).req().saved(g(|d| Some(dt(d.opens_at)))))
     .field(Field::new("Due", Kind::DateTime).req().saved(g(|d| Some(dt(d.due)))))
-    .field(Field::new("Weight %", Kind::Percent).saved(g(|d| d.weight.map(|w| w.to_string()))))
+    .field(Field::new("Weight", Kind::Percent).saved(g(|d| d.weight.map(|w| w.to_string()))))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
         Field::new("Links", Kind::Multi)
@@ -871,7 +1006,7 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         }
         let mut l = Limits::any();
         if let Some(o) = p.at(3) {
-            l = l.after(At::Moment(o), "must be after it opens");
+            l = l.after(At::Moment(o), "an assignment must open before it is due");
         }
         match was_due {
             Some(due) => l.from(At::Moment(due), "can only move later (an extension)"),
@@ -886,10 +1021,13 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         let (opens, due) = (v.datetime(3, START_OF_DAY), v.datetime(4, END_OF_DAY));
         let weight = v.percent(5);
         let (tags, res) = (refs(v.ids(6)), refs(v.ids(7)));
+        if weight.as_ref().is_some_and(|w| w.value() > 100.into()) {
+            v.problem(Some(5), "weight must be between 0 and 100 %");
+        }
         v.stop()?;
         let (title, opens, due) = (title?, opens?, due?);
         if due <= opens {
-            v.problem(Some(4), "must be after it opens");
+            v.problem(Some(4), "an assignment must open before it is due");
             return None;
         }
         let Some(any) = &a else {
@@ -983,9 +1121,9 @@ fn requirement_form(cx: &Ctx<'_>, r: Option<AnyCourseRequirement>) -> StoreResul
             .opts(Opt::enums(RequirementKind::ALL))
             .saved(g(|d| Some(d.kind.as_str().into()))),
     )
-    .field(Field::new("Title", Kind::Text).req().saved(g(|d| Some(d.title.as_str().into()))))
-    .field(Field::new("Details", Kind::Long).saved(g(|d| d.details.as_ref().map(|x| x.as_str().into()))))
     .field(Field::new("Required", Kind::Bool).saved(g(|d| Some(if d.required { "yes" } else { "no" }.into()))))
+    .field(Field::new("Title", Kind::Text).thirds(3).req().saved(g(|d| Some(d.title.as_str().into()))))
+    .field(Field::new("Details", Kind::Long).saved(g(|d| d.details.as_ref().map(|x| x.as_str().into()))))
     .field(
         Field::new("Links", Kind::Multi)
             .opts(resource_opts(cx)?)
@@ -996,15 +1134,15 @@ fn requirement_form(cx: &Ctx<'_>, r: Option<AnyCourseRequirement>) -> StoreResul
         f.fields[0] = f.fields[0].clone().read_only();
     } else {
         f.fields[1] = f.fields[1].clone().prefill("Book");
-        f.fields[4] = f.fields[4].clone().prefill("yes");
+        f.fields[2] = f.fields[2].clone().prefill("yes");
     }
     Ok(f.plan(cx.clock, move |v| {
         let c = v.clock;
         let course = v.id(0).and_then(|i| cs.get(&i).cloned());
         let kind = v.choice_as(1, RequirementKind::parse);
-        let title = v.text(2);
-        let details = v.text(3);
-        let required = v.bool(4);
+        let title = v.text(3);
+        let details = v.text(4);
+        let required = v.bool(2);
         let res = refs(v.ids(5));
         v.stop()?;
         let (kind, title) = (kind?, title?);

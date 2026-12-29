@@ -24,26 +24,42 @@ pub mod wikis;
 use crate::screen::ModuleDef;
 use idazmahai_core::settings::Module;
 
+/// The modules' short names, in order.
+pub const NAMES: [(Module, &str); 12] = [
+    (Module::Notifications, "Notify"),
+    (Module::Tasks, "Tasks"),
+    (Module::Events, "Events"),
+    (Module::Finance, "Money"),
+    (Module::Career, "Career"),
+    (Module::College, "School"),
+    (Module::Nutrition, "Food"),
+    (Module::Wikis, "Wikis"),
+    (Module::Checklists, "Lists"),
+    (Module::Inventory, "Items"),
+    (Module::Feeds, "Feeds"),
+    (Module::Account, "Me"),
+];
+
 /// Every module in order.
 pub fn all() -> Vec<ModuleDef> {
-    let m = |module, name, icon, views| ModuleDef { module, name, icon, views };
+    let m = |module, icon, views| ModuleDef { module, name: crate::options::name(module), icon, views };
     // Every module except Notifications ends with its Stats sub-view.
     let s = |mut views: Vec<Box<dyn crate::screen::View>>, defs: crate::stats::Defs| {
         views.push(Box::new(crate::stats::Stats::new(defs)));
         views
     };
     vec![
-        m(Module::Notifications, "Notify", "!", notifications::views()),
-        m(Module::Tasks, "Tasks", "✓", s(tasks::views(), stat_defs::tasks)),
-        m(Module::Events, "Events", "◷", s(events::views(), stat_defs::events)),
-        m(Module::Finance, "Money", "$", s(finance::views(), stat_defs::finance)),
-        m(Module::Career, "Career", "◆", s(career::views(), stat_defs::career)),
-        m(Module::College, "School", "Δ", s(college::views(), stat_defs::college)),
-        m(Module::Nutrition, "Food", "◉", s(nutrition::views(), stat_defs::nutrition)),
-        m(Module::Wikis, "Wikis", "§", s(wikis::views(), stat_defs::wikis)),
-        m(Module::Checklists, "Lists", "≡", s(checklists::views(), stat_defs::checklists)),
-        m(Module::Inventory, "Items", "■", s(inventory::views(), stat_defs::inventory)),
-        m(Module::Feeds, "Feeds", "≈", s(feeds::views(), stat_defs::feeds)),
-        m(Module::Account, "Me", "⚙", s(account::views(), stat_defs::account)),
+        m(Module::Notifications, "!", notifications::views()),
+        m(Module::Tasks, "✓", s(tasks::views(), stat_defs::tasks)),
+        m(Module::Events, "◷", s(events::views(), stat_defs::events)),
+        m(Module::Finance, "$", s(finance::views(), stat_defs::finance)),
+        m(Module::Career, "◆", s(career::views(), stat_defs::career)),
+        m(Module::College, "Δ", s(college::views(), stat_defs::college)),
+        m(Module::Nutrition, "◉", s(nutrition::views(), stat_defs::nutrition)),
+        m(Module::Wikis, "§", s(wikis::views(), stat_defs::wikis)),
+        m(Module::Checklists, "≡", s(checklists::views(), stat_defs::checklists)),
+        m(Module::Inventory, "■", s(inventory::views(), stat_defs::inventory)),
+        m(Module::Feeds, "≈", s(feeds::views(), stat_defs::feeds)),
+        m(Module::Account, "⚙", s(account::views(), stat_defs::account)),
     ]
 }
