@@ -23,7 +23,8 @@ fn columns_and_options_change_by_keys(cx: &mut TestAppContext) {
     assert!(ui.read(cx, |s| s.settings));
     let shown = |cx: &mut TestAppContext| ui.read(cx, |s| s.ws.shown_columns().len());
     let before = shown(cx);
-    ui.press("space", cx);
+    // The first line is the name of the table; Recurring has another.
+    ui.press("j space", cx);
     assert_eq!(shown(cx), before, "the first column is always shown");
     ui.press("j j j space", cx);
     assert_eq!(shown(cx), before - 1);

@@ -67,12 +67,17 @@ Every module is always available. To keep someone out, lock the app (or let it l
 after `auto_lock_after` idle); an interface shows nothing until the password is entered again.
 
 ### Recurrence
-A **series** makes ordinary tasks or events on a pattern (`every 2w mon,wed`, `monthly 1st`,
-`weekdays`, …), up to a horizon (3 months by default), each when the app starts. A task series
+A **series** makes ordinary tasks, events, course sessions or assignments on a pattern (`every 2w
+mon,wed`, `monthly 1st`, `weekdays`, …), up to a horizon, each when the app is unlocked: tasks a
+month ahead, events a year ahead, sessions and assignments up to the end of the course. A task series
 can instead make the next task when the current one is finished. Editing one occurrence
 detaches it from later bulk edits. Skipping or deleting an occurrence keeps it from coming
-back. Changing the pattern from a date onwards splits the series in two. The rules and the
-generator are built and tested; there is no view for editing series yet.
+back. Changing a series goes for its coming occurrences: a new series takes over from there, untouched
+occurrences move with it, and those begun, finished or changed on their own stay.
+
+Tasks and Events each have a **Recurring** sub-view to make, change and stop series and to skip a
+date. A course's sessions are set up in the course form, as a weekly schedule; an assignment has a
+**Repeats** field.
 
 ## 3. The modules
 
@@ -82,11 +87,11 @@ Each module has a few sub-views. Every module except Notifications ends with a *
 | Module | Sub-views | What it keeps |
 |---|---|---|
 | **Notify** | All · Tasks · Events · Money · Career · School · Lists · Items | Section 3.1: everything that needs handling. |
-| **Tasks** | Open · Today · Done · Cancelled · All | Tasks with a due date, optional available-from and review dates, estimate, tags, places, links, dependencies on other tasks, and a status: Todo → In progress ⇄ Waiting → Done, or Cancelled. A task isn't available before its available-from date, can't start while a dependency is unfinished, and a finished task can be reopened as a new one. Actions: start, wait, resume, complete, cancel, reviewed, reopen, duplicate. |
-| **Events** | Upcoming · Today · Past · Cancelled | Things at a time and place. Attendance is marked after the end; past events not attended show as missed. Actions: attended, unmark, cancel, reinstate, reschedule. |
+| **Tasks** | Open · Today · Done · Cancelled · All · Recurring | Tasks with a due date, optional available-from and review dates, estimate, tags, places, links, dependencies on other tasks, and a status: Todo → In progress ⇄ Waiting → Done, or Cancelled. A task isn't available before its available-from date, can't start while a dependency is unfinished, and a finished task can be reopened as a new one. Actions: start, wait, resume, complete, cancel, reviewed, reopen, duplicate. |
+| **Events** | Upcoming · Today · Past · Cancelled · Calendar · Recurring | Things at a time and place. Attendance is marked after the end; past events not attended show as missed. Actions: attended, unmark, cancel, reinstate, reschedule. |
 | **Money** | Transactions · Accounts · Budgets · Subscriptions · Institutes | Accounts (checking, savings, credit card, HYSA, HSA, loan, cash) at institutes, with balances computed from completed transactions. Transactions are income, expense or transfer, planned → completed or cancelled. A completed one is corrected by reversing it, not by editing. Budgets for date ranges track spent and remaining. Subscriptions go trial → active ⇄ paused → cancelled, and record payments. Actions: transactions complete, cancel, reinstate, reverse; accounts reviewed, opening balance; subscriptions record payment, pause, resume, cancel, trial → paid. |
 | **Career** | Prospects · Applications · Positions | A job search: a prospect is researched, made ready, then applied to. That makes an application, which moves through screening, interviewing and offer to accepted (which makes a position), declined, rejected or withdrawn. The full status history is kept. Actions: prospects ready, back to research, apply, abandon, revive; applications next stage, offer, accept, decline, rejected, withdraw, feedback; positions end. |
-| **School** | Courses · Sessions · Assignments · Requirements | Courses with their sessions (lectures, labs, exams; attendance), assignments (open, overdue, submitted, excused, grades and weights) and requirements (books, software; needed → acquired). An assignment can create a linked task. Actions: sessions attended, unmark, cancel, reinstate; assignments submit, unsubmit, excuse, unexcuse, extend, grade, make task; requirements acquired, not needed, back to needed. |
+| **School** | Courses · Sessions · Assignments · Requirements | Courses with their weekly schedule and its sessions (lectures, discussions, recitations, labs, exams; attendance), assignments (open, overdue, submitted, excused, grades and weights) and requirements (books, software; needed → acquired). An assignment can create a linked task. Actions: sessions attended, unmark, cancel, reinstate; assignments submit, unsubmit, excuse, unexcuse, extend, grade, make task, stop repeating; requirements acquired, not needed, back to needed. |
 | **Food** | Recipes | Ingredients (`200 g flour`, `salt (optional)`) and steps. Actions: scale the servings shown, log that you cooked it. |
 | **Wikis** | Pages | Markdown pages. |
 | **Lists** | Templates · Runs | Checklist templates (steps written as `Pack bag \| 10m`, the time until the next step is due) and runs of them. Actions: start a run, check the next step, uncheck, abandon, resume. |

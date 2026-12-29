@@ -13,8 +13,8 @@ fn first(ui: &Ui, cx: &mut TestAppContext) -> jiff::civil::Date {
 #[gpui_kit::test]
 fn the_calendar_by_keys(cx: &mut TestAppContext) {
     let ui = Ui::open(cx);
-    // Settings, Stats, Calendar: backwards from the first tab.
-    ui.press("g e left left left", cx);
+    // Settings, Stats, Recurring, Calendar: backwards from the first tab.
+    ui.press("g e left left left left", cx);
     assert_eq!(ui.read(cx, |s| s.view_name()), "Calendar");
     assert_eq!(first(&ui, cx), date(2026, 12, 14));
     ui.press("l l h", cx);
@@ -34,5 +34,5 @@ fn the_calendar_by_keys(cx: &mut TestAppContext) {
     ui.press("t", cx);
     assert_eq!((first(&ui, cx), titles(cx).len()), (date(2026, 12, 14), 0));
     ui.press("right", cx);
-    assert_eq!(ui.read(cx, |s| s.view_name()), "Stats");
+    assert_eq!(ui.read(cx, |s| s.view_name()), "Recurring");
 }

@@ -184,7 +184,7 @@ fn course_item(
     let weekly: Vec<_> = weekly.iter().filter_map(|s| schedule::describe(s)).collect();
     if !weekly.is_empty() {
         d.push(Detail::Heading("Schedule".into()));
-        d.extend(weekly.into_iter().map(|(k, when)| kv(&split_camel(k.as_str()), when)));
+        d.extend(weekly.into_iter().map(|(k, when)| kv(split_camel(k.as_str()), when)));
         d.push(Detail::Gap);
     }
     d.push(n.attached("Instructors", &co.instructors));

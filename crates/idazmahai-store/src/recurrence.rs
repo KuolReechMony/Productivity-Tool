@@ -850,18 +850,11 @@ impl<'s> WriteTx<'s> {
         let s = self.series(id).await?;
         self.unskip_occurrence(id, d).await?;
         if let Some(i) = self.instances_from(&s, d).await?.into_iter().find(|i| i.occurrence == d) {
-            match s.target {
-                SeriesTarget::Task => {
-                    if self.load::<TaskData>(i.id).await?.meta.trashed_at.is_some() {
-                        let _: TaskData = self.restore(i.id).await?;
-                    }
-                }
-                SeriesTarget::Event => {
-                    if self.load::<EventData>(i.id).await?.meta.trashed_at.is_some() {
-                        let _: EventData = self.restore(i.id).await?;
-                    }
-                }
-                _ => {}
+            if s.target == SeriesTarget::Task && self.load::<TaskData>(i.id).await?.meta.trashed_at.is_some() {
+                let _: TaskData = self.restore(i.id).await?;
+            }
+            if s.target == SeriesTarget::Event && self.load::<EventData>(i.id).await?.meta.trashed_at.is_some() {
+                let _: EventData = self.restore(i.id).await?;
             }
         }
         Ok(())

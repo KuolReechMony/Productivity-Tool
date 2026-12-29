@@ -119,7 +119,7 @@ pub fn day_names(days: &[Day]) -> String {
 pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
     debug_assert_eq!(f.fields.len(), at);
     let repeats = [("1", "Every week"), ("2", "Every 2 weeks"), (ONCE, "Once")].map(|(k, l)| Opt::new(k, l));
-    for n in 0..SLOTS {
+    for (n, label) in LABELS.into_iter().enumerate() {
         let s = now.get(n);
         let t = s.and_then(|s| serde_json::from_value::<SessionTemplate>(s.template.clone()).ok());
         let (weeks, on) = match s.map(|s| &s.pattern) {
@@ -133,7 +133,7 @@ pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
         let first = s.filter(|_| weeks > 1).map(|s| s.anchor_date().to_string());
         f = f
             .field(
-                Field::new(LABELS[n], Kind::Choice)
+                Field::new(label, Kind::Choice)
                     .opts(Opt::enums(SessionKind::ALL))
                     .saved(t.as_ref().map(|t| t.kind.as_str())),
             )
@@ -154,7 +154,7 @@ pub fn fields(mut f: Form, at: usize, now: &[Series], places: &[Opt]) -> Form {
                     .creates(Creates::Location)
                     .saved(t.as_ref().and_then(|t| key(&t.location))),
             )
-            .field(Field::new("First one on", Kind::Date).saved(first));
+            .field(Field::new("First one on", Kind::Date).thirds(3).saved(first));
         let b = at + n * PER;
         // One free slot after the last used one.
         f = f.show_if(b + KIND, move |p| n == 0 || p.choice(b + KIND).is_some() || p.choice(b - PER + KIND).is_some());

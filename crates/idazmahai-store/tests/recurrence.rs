@@ -248,6 +248,28 @@ async fn edit_future_moves_untouched_and_leaves_detached() {
     assert_eq!(trashed_wed, 2, "Dec 30 and Jan 6 no longer match; detached Dec 23 is kept");
 }
 
+/// One edited on its own is the only one on its date after a change of the series.
+#[tokio::test]
+async fn edit_future_makes_no_second_copy_of_an_edited_one() {
+    let t = store().await;
+    let (mut tx, s) = weekly_tasks(&t).await;
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM tasks WHERE series_occurrence = '2026-12-23'")
+        .fetch_one(tx.conn())
+        .await
+        .unwrap();
+    let AnyTask::Todo(todo) = tx.load_task(Id(id)).await.unwrap() else { panic!() };
+    let renamed = todo.clone().try_update_title(t.store.clock(), common::s("Water plants (balcony)")).unwrap();
+    tx.save_task("edit", todo.data(), renamed.data()).await.unwrap();
+    let template = serde_json::json!({ "title": "Water + feed plants" });
+    tx.edit_future(s.meta.id, date(2026, 12, 21), template, Offsets::default(), s.pattern.clone()).await.unwrap();
+    let on: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE series_occurrence = '2026-12-23' AND trashed_at IS NULL")
+            .fetch_one(tx.conn())
+            .await
+            .unwrap();
+    assert_eq!(on, 1);
+}
+
 #[tokio::test]
 async fn event_series_and_purged_series_leaves_standalone_instances() {
     let t = store().await;
