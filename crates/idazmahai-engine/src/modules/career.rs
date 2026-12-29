@@ -8,14 +8,14 @@ use idazmahai_core::career::{
     JobCompensationType, JobPosition, JobProspect, JobProspectData, JobProspectStatus, NewJobPosition, NewJobProspect,
     PositionPhase, PreApply, ProspectEdit, WorkMode,
 };
-use idazmahai_core::time::Clock;
+use idazmahai_core::time::{Clock, Date, DateTime};
 use idazmahai_core::{DomainError, DomainResult, Id, Ref};
 use idazmahai_store::StoreResult;
 use rust_decimal::Decimal;
 
 use super::common::*;
 use crate::action::Action;
-use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Peers, Vals, save};
+use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Peers, Vals, save, split_camel};
 use crate::limits::{At, Limits};
 use crate::save_steps;
 use crate::screen::*;
@@ -52,17 +52,33 @@ macro_rules! on_open {
     };
 }
 
-fn comp_text(c: &Compensation) -> String {
-    let per = if c.period == JobCompensationType::Hourly { "/h" } else { "/y" };
-    format!("{:.0}–{:.0} {}{per}", c.range.min().amount(), c.range.max().amount(), c.range.min().currency().code())
+fn per(p: JobCompensationType) -> &'static str {
+    if p == JobCompensationType::Hourly { "hour" } else { "year" }
 }
 
-/// Prospect id → "Role @ Company".
-fn prospect_names(cx: &Ctx<'_>) -> StoreResult<HashMap<Id, (String, String)>> {
-    Ok(all::<JobProspectData>(cx, true)?
-        .into_iter()
-        .map(|p| (p.meta.id, (p.role_title.as_str().to_string(), p.company_name.as_str().to_string())))
-        .collect())
+/// `78000 – 92000 EUR / year`; one amount when both ends are the same.
+fn comp_text(c: &Compensation) -> String {
+    let (lo, hi) = (c.range.min().amount().normalize(), c.range.max().amount().normalize());
+    let range = if lo == hi { lo.to_string() } else { format!("{lo} – {hi}") };
+    format!("{range} {} / {}", c.range.min().currency().code(), per(c.period))
+}
+
+/// Days before a deadline from which it is shown as close.
+const SOON: i32 = 7;
+
+/// How pressing an open deadline is.
+fn urgency(c: &dyn Clock, by: DateTime) -> Tone {
+    if by < c.now_civil() {
+        Tone::Error
+    } else if (by.date() - c.today()).get_days() <= SOON {
+        Tone::Warn
+    } else {
+        Tone::Fg
+    }
+}
+
+fn prospects(cx: &Ctx<'_>) -> StoreResult<HashMap<Id, JobProspectData>> {
+    Ok(all::<JobProspectData>(cx, true)?.into_iter().map(|p| (p.meta.id, p)).collect())
 }
 
 fn prospect_item(p: &JobProspectData, n: &Names, c: &dyn Clock) -> Item {
@@ -72,35 +88,28 @@ fn prospect_item(p: &JobProspectData, n: &Names, c: &dyn Clock) -> Item {
         JobProspectStatus::Applied => ("✓", Tone::Ok),
         JobProspectStatus::Abandoned => ("✗", Tone::Dim),
     };
-    let now = c.now_civil();
-    let late = p.apply_by.is_some_and(|d| d < now) && p.status != JobProspectStatus::Applied;
-    let not_open = p.available_from.is_some_and(|d| d > now);
-    let mut d = vec![Detail::Heading(format!("{} @ {}", p.role_title.as_str(), p.company_name.as_str())), Detail::Gap];
-    d.push(Detail::Text(p.description.as_str().into()));
+    let open = matches!(p.status, JobProspectStatus::Researching | JobProspectStatus::ReadyToApply);
+    let by = p.apply_by.filter(|_| open).map_or(Tone::Dim, |d| urgency(c, d));
+    let not_open = open && p.available_from.is_some_and(|d| d > c.now_civil());
+    let status = split_camel(p.status.as_str());
+    let pay = p.estimated_compensation.as_ref().map(comp_text);
+    let mut d = vec![Detail::Heading(p.role_title.as_str().into()), Detail::Text(p.company_name.as_str().into())];
     d.push(Detail::Gap);
-    d.push(Detail::Kv("Status".into(), crate::form::split_camel(p.status.as_str()), tone));
-    if let Some(a) = p.apply_by {
-        d.push(Detail::Kv("Apply by".into(), dt(a), if late { Tone::Error } else { Tone::Fg }));
-    }
+    d.push(Detail::Kv("Status".into(), status.clone(), tone));
+    d.push(kv("Pay", pay.clone().unwrap_or_else(|| "—".into())));
+    d.push(kv("Work mode", split_camel(p.work_mode.as_str())));
     if let Some(a) = p.available_from {
         d.push(Detail::Kv("Opens".into(), dt(a), if not_open { Tone::Warn } else { Tone::Fg }));
     }
-    d.push(kv("Work mode", crate::form::split_camel(p.work_mode.as_str())));
-    if let Some(comp) = &p.estimated_compensation {
-        d.push(kv("Pay (est.)", comp_text(comp)));
+    if let Some(a) = p.apply_by {
+        d.push(Detail::Kv("Apply by".into(), dt(a), if open { by } else { Tone::Fg }));
     }
-    d.push(n.attached("Locations", p.location.as_slice()));
+    d.push(Detail::Gap);
+    d.push(Detail::Heading("Description".into()));
+    d.push(Detail::Text(p.description.as_str().into()));
+    d.push(n.attached("Location", p.location.as_slice()));
     d.push(n.attached("Contacts", &p.contacts));
     d.extend(ref_details(n, &p.tags, &p.resources));
-    d.push(Detail::Gap);
-    d.push(Detail::Heading("History".into()));
-    d.push(Detail::Text(
-        p.status_log
-            .iter()
-            .map(|e| format!("{}  {}", dt(e.on), crate::form::split_camel(e.status.as_str())))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    ));
     Item {
         id: p.meta.id,
         record: "JobProspect",
@@ -108,95 +117,101 @@ fn prospect_item(p: &JobProspectData, n: &Names, c: &dyn Clock) -> Item {
         cells: vec![
             Cell::text(p.role_title.as_str()),
             Cell::text(p.company_name.as_str()),
-            Cell::text(crate::form::split_camel(p.status.as_str())).tone(tone),
-            Cell::keyed(p.apply_by.map(dt_short).unwrap_or_default(), p.apply_by.map_or(Key::None, dt_key))
-                .tone(if late { Tone::Error } else { Tone::Fg }),
-            Cell::keyed(p.available_from.map(dt_short).unwrap_or_default(), p.available_from.map_or(Key::None, dt_key))
+            Cell::text(status.clone()).tone(tone),
+            Cell::keyed(p.apply_by.map(dt).unwrap_or_default(), p.apply_by.map_or(Key::None, dt_key)).tone(by),
+            Cell::keyed(p.available_from.map(dt).unwrap_or_default(), p.available_from.map_or(Key::None, dt_key))
                 .tone(if not_open { Tone::Warn } else { Tone::Dim }),
-            Cell::text(crate::form::split_camel(p.work_mode.as_str())).dim(),
-            Cell::text(p.estimated_compensation.as_ref().map(comp_text).unwrap_or_default()).dim(),
+            Cell::text(split_camel(p.work_mode.as_str())).dim(),
+            Cell::keyed(
+                pay.unwrap_or_default(),
+                p.estimated_compensation.as_ref().map_or(Key::None, |c| money_key(c.range.max())),
+            )
+            .dim(),
+            Cell::text(n.opt(&p.location)).dim(),
+            Cell::text(n.list(&p.tags)).dim(),
         ],
-        status: crate::form::split_camel(p.status.as_str()),
-        title: format!("{} @ {}", p.role_title.as_str(), p.company_name.as_str()),
+        status,
+        title: format!("{} · {}", p.role_title.as_str(), p.company_name.as_str()),
         details: d,
         archived: p.meta.archived_at.is_some(),
     }
 }
 
-/// `A─S─I─O` with the stages reached lit.
-fn track(a: &JobApplicationData) -> (String, Tone) {
+fn stage_tone(s: JobApplicationStatus) -> Tone {
     use JobApplicationStatus as S;
-    let reached = |s: S| a.status_log.iter().any(|e| e.status == s);
-    let letters = [(S::Applied, 'A'), (S::Screening, 'S'), (S::Interviewing, 'I'), (S::Offer, 'O')];
-    let mut s = String::new();
-    for (i, (st, l)) in letters.iter().enumerate() {
-        if i > 0 {
-            s.push('─');
-        }
-        s.push(if reached(*st) { *l } else { '·' });
+    match s {
+        S::Applied | S::Screening => Tone::Fg,
+        S::Interviewing => Tone::Accent,
+        S::Offer | S::Accepted => Tone::Ok,
+        S::Rejected => Tone::Error,
+        S::Declined | S::Withdrawn => Tone::Dim,
     }
-    let tone = match a.application_status {
-        S::Accepted => {
-            s.push_str(" ✓");
-            Tone::Ok
-        }
-        S::Rejected | S::Declined | S::Withdrawn => {
-            s.push_str(" ✗");
-            Tone::Dim
-        }
-        S::Offer => Tone::Warn,
-        _ => Tone::Accent,
-    };
-    (s, tone)
 }
 
-fn app_item(a: &JobApplicationData, pn: &HashMap<Id, (String, String)>, n: &Names, c: &dyn Clock) -> Item {
-    let (role, company) = pn.get(&a.job_prospect_id.id).cloned().unwrap_or_default();
-    let title = format!("{role} @ {company}");
-    let (stage, tone) = track(a);
-    let respond_late = a.response_required_by.is_some_and(|r| r < c.now_civil())
-        && a.application_status == JobApplicationStatus::Offer;
-    let mut d = vec![Detail::Heading(title.clone()), Detail::Gap];
-    d.push(Detail::Kv("Stage".into(), format!("{} {stage}", a.application_status.as_str()), tone));
+fn app_item(a: &JobApplicationData, prospect: Option<&JobProspectData>, n: &Names, c: &dyn Clock) -> Item {
+    let role = prospect.map(|p| p.role_title.as_str()).unwrap_or_default();
+    let company = prospect.map(|p| p.company_name.as_str()).unwrap_or_default();
+    let title = format!("{role} · {company}");
+    let stage = split_camel(a.application_status.as_str());
+    let tone = stage_tone(a.application_status);
+    let respond = a.response_required_by.map_or(Tone::Dim, |r| urgency(c, r));
+    let mut d = vec![Detail::Heading(role.into()), Detail::Text(company.into()), Detail::Gap];
+    d.push(Detail::Kv("Status".into(), stage.clone(), tone));
     d.push(kv("Applied", dt(a.applied_at)));
     if let Some(r) = a.response_required_by {
-        d.push(Detail::Kv("Respond by".into(), dt(r), if respond_late { Tone::Error } else { Tone::Warn }));
+        d.push(Detail::Kv("Respond by".into(), format!("{} ({})", dt(r), rel_days(c.today(), r.date())), respond));
     }
     if let Some(f) = a.last_feedback_date {
         d.push(kv("Last feedback", format!("{f} ({})", rel_days(c.today(), f))));
     }
-    d.push(n.attached("Tags", &a.tags));
     d.push(Detail::Gap);
-    d.push(Detail::Heading("Timeline".into()));
-    d.push(Detail::Text(
-        a.status_log.iter().map(|e| format!("{}  {}", dt(e.on), e.status.as_str())).collect::<Vec<_>>().join("\n"),
-    ));
+    d.push(Detail::Heading("Stage timeline".into()));
+    d.extend(a.status_log.iter().rev().enumerate().map(|(i, e)| {
+        let tone = if i == 0 { stage_tone(e.status) } else { Tone::Fg };
+        Detail::Kv(split_camel(e.status.as_str()), dt(e.on), tone)
+    }));
     d.push(Detail::Gap);
     d.push(Detail::Heading("Application".into()));
     d.push(Detail::Markdown(a.application_form.as_str().into()));
+    let linked =
+        prospect.map(|p| Linked { id: p.meta.id, title: title.clone(), detail: split_camel(p.status.as_str()) });
+    d.push(Detail::Attached("Prospect", linked.into_iter().collect()));
+    d.push(n.attached("Tags", &a.tags));
     Item {
         id: a.meta.id,
         record: "JobApplication",
         glyph: ("◆", tone),
         cells: vec![
             Cell::text(title.clone()),
-            Cell::text(stage).tone(tone),
-            Cell::keyed(a.applied_at.strftime("%Y-%m-%d").to_string(), dt_key(a.applied_at)).dim(),
+            Cell::text(stage.clone()).tone(tone),
+            Cell::keyed(a.applied_at.date().to_string(), dt_key(a.applied_at)).dim(),
             Cell::keyed(
-                a.response_required_by.map(dt_short).unwrap_or_default(),
+                a.response_required_by.map(dt).unwrap_or_default(),
                 a.response_required_by.map_or(Key::None, dt_key),
             )
-            .tone(if respond_late { Tone::Error } else { Tone::Warn }),
+            .tone(respond),
             Cell::keyed(
                 a.last_feedback_date.map(|d| d.to_string()).unwrap_or_default(),
                 a.last_feedback_date.map_or(Key::None, date_key),
             )
             .dim(),
+            Cell::text(n.list(&a.tags)).dim(),
         ],
-        status: a.application_status.as_str().into(),
+        status: stage,
         title,
         details: d,
         archived: a.meta.archived_at.is_some(),
+    }
+}
+
+/// Whole years and months from `a` to `b` (`2 yr 10 mo`), or days within the first month.
+fn time_between(a: Date, b: Date) -> String {
+    let Ok(s) = a.until((jiff::Unit::Year, b)) else { return String::new() };
+    match (s.get_years(), s.get_months()) {
+        (0, 0) => format!("{} d", s.get_days()),
+        (0, m) => format!("{m} mo"),
+        (y, 0) => format!("{y} yr"),
+        (y, m) => format!("{y} yr {m} mo"),
     }
 }
 
@@ -207,17 +222,31 @@ fn position_item(p: &JobPosition, company: &str, n: &Names, c: &dyn Clock) -> It
         PositionPhase::Upcoming => Tone::Accent,
         PositionPhase::Ended => Tone::Dim,
     };
-    let per = if p.pay_period == JobCompensationType::Hourly { "/h" } else { "/y" };
-    let pay = format!("{}{per}", money(&p.compensation));
-    let mut d = vec![Detail::Heading(format!("{} @ {company}", p.title.as_str())), Detail::Gap];
-    d.push(Detail::Kv("Phase".into(), format!("{phase:?}"), tone));
+    let pay = format!("{} / {}", money(&p.compensation), per(p.pay_period));
+    let end = p.end.map_or_else(|| "Present".into(), |e| e.to_string());
+    let today = c.today();
+    let until = p.end.filter(|e| *e < today).unwrap_or(today);
+    let end_tone = if p.end.is_none() { Tone::Ok } else { Tone::Fg };
+    let mut d = vec![Detail::Heading(p.title.as_str().into()), Detail::Text(company.into()), Detail::Gap];
+    d.push(Detail::Kv("Status".into(), format!("{phase:?}"), tone));
+    if until >= p.start {
+        let side = if p.end.is_some_and(|e| e < today) { "spent in the role" } else { "in the role" };
+        d.push(Detail::Big {
+            value: time_between(p.start, until),
+            unit: "",
+            icon: None,
+            side: vec![side.into()],
+            tone: Tone::Fg,
+        });
+        d.push(Detail::Gap);
+    }
     d.push(kv("Start", p.start.to_string()));
-    d.push(kv("End", p.end.map(|e| e.to_string()).unwrap_or_else(|| "open-ended".into())));
+    d.push(Detail::Kv("End".into(), end.clone(), end_tone));
     d.push(kv("Pay", pay.clone()));
-    d.push(kv("Hours / week", p.weekly_hours.normalize().to_string()));
-    d.push(kv("Work mode", crate::form::split_camel(p.work_mode.as_str())));
-    d.push(n.attached("Locations", p.location.as_slice()));
+    d.push(kv("Hours per week", p.weekly_hours.normalize().to_string()));
+    d.push(kv("Work mode", split_camel(p.work_mode.as_str())));
     d.push(n.attached("Contacts", &p.contacts));
+    d.push(n.attached("Location", p.location.as_slice()));
     d.extend(ref_details(n, &p.tags, &p.resources));
     Item {
         id: p.meta.id,
@@ -227,13 +256,15 @@ fn position_item(p: &JobPosition, company: &str, n: &Names, c: &dyn Clock) -> It
             Cell::text(p.title.as_str()),
             Cell::text(company),
             Cell::keyed(p.start.to_string(), date_key(p.start)),
-            Cell::keyed(p.end.map(|e| e.to_string()).unwrap_or_default(), p.end.map_or(Key::None, date_key)).dim(),
+            Cell::keyed(end, p.end.map_or(Key::None, date_key)).tone(end_tone),
             Cell::keyed(pay, money_key(&p.compensation)).dim(),
             Cell::keyed(
                 p.weekly_hours.normalize().to_string(),
                 Key::Num(p.weekly_hours.to_string().parse().unwrap_or(0.0)),
             )
             .dim(),
+            Cell::text(split_camel(p.work_mode.as_str())).dim(),
+            Cell::text(n.opt(&p.location)).dim(),
         ],
         status: format!("{phase:?}"),
         title: p.title.as_str().into(),
@@ -253,28 +284,38 @@ impl View for Career {
     fn columns(&self) -> Vec<Col> {
         match self.0 {
             Which::Prospects => vec![
-                always("Role", W::Flex(14)),
-                always("Company", W::Fixed(14)),
-                on("Status", W::Fixed(14)).badge(),
-                on("Apply by", W::Fixed(16)),
-                off("Opens", W::Fixed(16)),
-                on("Work mode", W::Fixed(8)),
-                off("Pay", W::Fixed(18)),
+                always("Role", W::Flex(16)).about("The job's title."),
+                always("Company", W::Fixed(16)).about("Who is hiring."),
+                on("Status", W::Fixed(16))
+                    .badge()
+                    .about("Where you are with it: researching, ready to apply, applied or abandoned."),
+                on("Apply by", W::Fixed(16)).about("The deadline for applying. Amber in its last week, red once past."),
+                off("Opens", W::Fixed(16)).about("When applications open. Amber until then."),
+                on("Work mode", W::Fixed(9)).about("On site, remote or hybrid."),
+                off("Pay", W::Fixed(26)).number().about("The expected pay, from and to, per hour or per year."),
+                off("Location", W::Fixed(14)).about("Where the work is done."),
+                off("Tags", W::Fixed(16)).about("Short labels for grouping prospects."),
             ],
             Which::Applications => vec![
-                always("Role and company", W::Flex(16)),
-                always("Stage", W::Fixed(10)).badge(),
-                on("Applied", W::Fixed(10)),
-                on("Respond by", W::Fixed(16)),
-                on("Last feedback", W::Fixed(10)),
+                always("Role and company", W::Flex(20)).about("What you applied for, and where."),
+                always("Stage", W::Fixed(14))
+                    .badge()
+                    .about("How far it has come, from applied to an offer, or how it ended."),
+                on("Applied", W::Fixed(10)).about("The day you sent it."),
+                on("Respond by", W::Fixed(16))
+                    .about("When the company expects your answer. Amber in its last week, red once past."),
+                off("Last feedback", W::Fixed(12)).about("The last day you heard from them."),
+                off("Tags", W::Fixed(16)).about("Short labels for grouping applications."),
             ],
             Which::Positions => vec![
-                always("Title", W::Flex(14)),
-                always("Company", W::Fixed(14)),
-                on("Start", W::Fixed(10)),
-                on("End", W::Fixed(10)),
-                off("Pay", W::Fixed(16)),
-                on("Hours", W::Fixed(5)),
+                always("Title", W::Flex(16)).about("The job's title."),
+                always("Company", W::Fixed(16)).about("Where you work or worked."),
+                on("Start", W::Fixed(10)).about("The first day."),
+                on("End", W::Fixed(10)).about("The last day, or Present while there is none."),
+                on("Pay", W::Fixed(21)).number().about("What it pays, per hour or per year."),
+                off("Hours", W::Fixed(5)).number().about("Hours per week."),
+                off("Work mode", W::Fixed(9)).about("On site, remote or hybrid."),
+                off("Location", W::Fixed(14)).about("Where the work is done."),
             ],
         }
     }
@@ -294,13 +335,13 @@ impl View for Career {
                 Ok(v.iter().map(|p| prospect_item(p, &n, c)).collect())
             }
             Which::Applications => {
-                let pn = prospect_names(cx)?;
+                let ps = prospects(cx)?;
                 let mut v: Vec<JobApplicationData> = all(cx, archived)?;
                 v.sort_by_key(|a| (a.application_status.is_terminal(), std::cmp::Reverse(a.applied_at)));
-                Ok(v.iter().map(|a| app_item(a, &pn, &n, c)).collect())
+                Ok(v.iter().map(|a| app_item(a, ps.get(&a.job_prospect_id.id), &n, c)).collect())
             }
             Which::Positions => {
-                let pn = prospect_names(cx)?;
+                let ps = prospects(cx)?;
                 let apps: HashMap<Id, Id> = all::<JobApplicationData>(cx, true)?
                     .into_iter()
                     .map(|a| (a.meta.id, a.job_prospect_id.id))
@@ -311,8 +352,8 @@ impl View for Career {
                     .map(|p| {
                         let company = apps
                             .get(&p.job_application_id.id)
-                            .and_then(|pid| pn.get(pid))
-                            .map(|x| x.1.clone())
+                            .and_then(|pid| ps.get(pid))
+                            .map(|p| p.company_name.as_str().to_string())
                             .unwrap_or_default();
                         position_item(p, &company, &n, c)
                     })
@@ -322,15 +363,13 @@ impl View for Career {
     }
     fn actions(&self) -> Vec<(Action, &'static str)> {
         match self.0 {
-            Which::Prospects => {
-                vec![
-                    (Action::MarkReady, "ready"),
-                    (Action::BackToResearch, "back to research"),
-                    (Action::Apply, "apply"),
-                    (Action::Abandon, "abandon"),
-                    (Action::Revive, "revive"),
-                ]
-            }
+            Which::Prospects => vec![
+                (Action::MarkReady, "ready"),
+                (Action::Apply, "apply"),
+                (Action::Revive, "revive"),
+                (Action::BackToResearch, "back to research"),
+                (Action::Abandon, "abandon"),
+            ],
             Which::Applications => vec![
                 (Action::NextStage, "next stage"),
                 (Action::RecordOffer, "offer"),
@@ -342,6 +381,25 @@ impl View for Career {
             ],
             Which::Positions => vec![(Action::EndPosition, "end")],
         }
+    }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        use Action::*;
+        let Some(it) = it else { return vec![] };
+        // The likeliest one first.
+        let ok: &[Action] = match (self.0, it.status.as_str()) {
+            (Which::Prospects, "Researching") => &[MarkReady, Abandon],
+            (Which::Prospects, "Ready to apply") => &[Apply, BackToResearch, Abandon],
+            (Which::Prospects, "Abandoned") => &[Revive],
+            (Which::Applications, "Applied" | "Screening") => &[NextStage, RecordFeedback, Reject, Withdraw],
+            // The next stage is the offer; NextStage also dates it.
+            (Which::Applications, "Interviewing") => &[RecordOffer, RecordFeedback, Reject, Withdraw, NextStage],
+            (Which::Applications, "Offer") => &[Accept, Decline, RecordFeedback, Withdraw, Reject],
+            // Without an end date the cell has nothing to sort by.
+            (Which::Positions, _) if it.cells[3].key == Key::None => &[EndPosition],
+            _ => &[],
+        };
+        let all = self.actions();
+        ok.iter().filter_map(|a| all.iter().find(|(x, _)| x == a).copied()).collect()
     }
     fn empty(&self) -> &'static str {
         match self.0 {
@@ -393,21 +451,24 @@ impl View for Career {
                 Ok(AnyJobProspect::ReadyToApply(p)) => Act::Form(Box::new(apply_form(cx, p))),
                 Ok(o) => Act::Err(format!(
                     "mark it ready first; it is {}",
-                    crate::form::split_camel(o.data().status.as_str()).to_lowercase()
+                    split_camel(o.data().status.as_str()).to_lowercase()
                 )),
                 Err(e) => Act::Err(store_msg(&e)),
             },
-            (Which::Applications, Action::NextStage) => Act::Ask(
-                Ask::new("moved to the next stage on", Kind::DateTime, "advance").prefill(dt(now)).limits(app_limits(
+            (Which::Applications, Action::NextStage) => {
+                Act::Ask(Ask::new(next_stage(it), Kind::DateTime, "advance").prefill(dt(now)).limits(app_limits(
                     cx,
                     id,
                     |a| a.status_log.last().map(|e| At::Moment(e.on)),
                     "must be after the previous stage",
-                )),
-            ),
-            (Which::Applications, Action::RecordOffer) => {
-                Act::Ask(Ask::new("respond by (empty = no deadline)", Kind::DateTime, "offer"))
+                )))
             }
+            (Which::Applications, Action::RecordOffer) => Act::Ask(
+                Ask::new("offer received: respond by", Kind::DateTime, "offer")
+                    .button("Save offer")
+                    .hint("empty if there is no deadline")
+                    .limits(Limits::any().after(At::Now, "must be in the future")),
+            ),
             (Which::Applications, Action::Accept) => match cx.db.peek(async |tx| tx.load_application(id).await) {
                 Ok(AnyJobApplication::Offer(a)) => match accept_form(cx, a) {
                     Ok(f) => Act::Form(Box::new(f)),
@@ -442,7 +503,7 @@ impl View for Career {
             (Which::Positions, Action::EndPosition) => {
                 Act::Ask(Ask::new("last day", Kind::Date, "end").prefill(c.today().to_string()).limits(
                     match get::<JobPosition>(cx, id) {
-                        Ok(Some(p)) => Limits::any().after(At::Day(p.start), "must be after the start"),
+                        Ok(Some(p)) => Limits::any().after(At::Day(p.start), "the end must be after the start"),
                         _ => Limits::any(),
                     },
                 ))
@@ -502,6 +563,16 @@ impl View for Career {
     }
 }
 
+/// What moving `it` on is called.
+fn next_stage(it: &Item) -> &'static str {
+    match it.status.as_str() {
+        "Applied" => "moved to screening on",
+        "Screening" => "started interviewing on",
+        "Interviewing" => "offer received on",
+        _ => "moved to the next stage on",
+    }
+}
+
 /// From a point in an application's history up to now.
 fn app_limits(cx: &Ctx<'_>, id: Id, first: fn(&JobApplicationData) -> Option<At>, why: &str) -> Limits {
     let Ok(Some(a)) = get::<JobApplicationData>(cx, id) else { return Limits::any().not_future(At::Now) };
@@ -547,8 +618,8 @@ fn app_step(
 const P_ROLE: usize = 0;
 const P_COMPANY: usize = 1;
 const P_DESC: usize = 2;
-const P_APPLY_BY: usize = 3;
-const P_OPENS: usize = 4;
+const P_OPENS: usize = 3;
+const P_APPLY_BY: usize = 4;
 const P_MODE: usize = 5;
 const P_PAY_MIN: usize = 6;
 const P_PAY_MAX: usize = 7;
@@ -571,10 +642,10 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
         d.is_none(),
     )
     .field(Field::new("Role", Kind::Text).req().saved(g(|d| Some(d.role_title.as_str().into()))))
-    .field(Field::new("Company", Kind::Text).req().saved(g(|d| Some(d.company_name.as_str().into()))))
+    .field(Field::new("Company", Kind::Text).thirds(1).req().saved(g(|d| Some(d.company_name.as_str().into()))))
     .field(Field::new("Description", Kind::Long).req().saved(g(|d| Some(d.description.as_str().into()))))
-    .field(Field::new("Apply by", Kind::DateTime).saved(g(|d| d.apply_by.map(dt))))
     .field(Field::new("Opens", Kind::DateTime).saved(g(|d| d.available_from.map(dt))))
+    .field(Field::new("Apply by", Kind::DateTime).saved(g(|d| d.apply_by.map(dt))))
     .field(
         Field::new("Work mode", Kind::Choice)
             .req()
@@ -618,7 +689,7 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     }
     let rules = [("JP1", P_LOC), ("JP2", P_PAY_MAX), ("R1", P_PAY_MAX), ("JP5", P_APPLY_BY), ("JP6", P_OPENS)];
     let f = f.limit(P_APPLY_BY, |p| match p.at(P_OPENS) {
-        Some(o) => Limits::any().after(At::Moment(o), "must be after it opens"),
+        Some(o) => Limits::any().after(At::Moment(o), "apply by must be after it opens"),
         None => Limits::any(),
     });
     Ok(f.rules(&rules).plan(cx.clock, move |v| {
@@ -630,6 +701,13 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
         let period = v.raw(P_PERIOD).and_then(|_| v.choice_as(P_PERIOD, JobCompensationType::parse));
         let loc = v.raw(P_LOC).and_then(|_| v.id(P_LOC)).map(Ref::new);
         let (contacts, tags, res) = (refs(v.ids(P_CONTACTS)), refs(v.ids(P_TAGS)), refs(v.ids(P_RES)));
+        needs_location(v, P_LOC, mode, loc.is_some());
+        if let (Some(lo), Some(hi)) = (&min, &max)
+            && lo.currency() == hi.currency()
+            && lo.amount() > hi.amount()
+        {
+            v.problem(Some(P_PAY_MAX), "pay from can't be more than pay to");
+        }
         v.stop()?;
         let comp = match (min, max) {
             (None, None) => None,
@@ -744,9 +822,26 @@ fn prospect_form(cx: &Ctx<'_>, p: Option<AnyJobProspect>) -> StoreResult<Form> {
     }))
 }
 
+/// Says so when a job that isn't remote has no location, before the core refuses it.
+fn needs_location(v: &mut Vals<'_>, field: usize, mode: Option<WorkMode>, has: bool) {
+    if !has && mode.is_some_and(|m| m != WorkMode::Remote) {
+        v.problem(Some(field), "add a location unless the job is remote");
+    }
+}
+
+/// Weekly hours, more than 0 and at most the 168 a week has.
+fn weekly_hours(v: &mut Vals<'_>, field: usize) -> Option<Decimal> {
+    let h = v.decimal(field)?;
+    if h <= Decimal::ZERO || h > Decimal::from(168) {
+        v.problem(Some(field), "hours per week must be more than 0 and at most 168");
+        return None;
+    }
+    Some(h)
+}
+
 /// The application form for a ReadyToApply prospect.
 fn apply_form(cx: &Ctx<'_>, p: JobProspect<idazmahai_core::career::ReadyToApply>) -> Form {
-    let title = format!("Apply — {} @ {}", p.data().role_title.as_str(), p.data().company_name.as_str());
+    let title = format!("Apply — {} · {}", p.data().role_title.as_str(), p.data().company_name.as_str());
     let f = Form::new(title, "application", true)
         .field(Field::new("Application", Kind::Long).req())
         .field(Field::new("Applied on", Kind::DateTime).req().prefill(dt(cx.clock.now_civil())));
@@ -819,7 +914,7 @@ fn app_form(cx: &Ctx<'_>, a: AnyJobApplication) -> StoreResult<Form> {
 
 fn position_end(p: &Peers<'_>) -> Limits {
     match p.date(1) {
-        Some(s) => Limits::any().after(At::Day(s), "must be after the start"),
+        Some(s) => Limits::any().after(At::Day(s), "the end must be after the start"),
         None => Limits::any(),
     }
 }
@@ -843,9 +938,12 @@ fn accept_form(cx: &Ctx<'_>, a: JobApplication<idazmahai_core::career::Offer>) -
         .range(1, 2)
         .field(Field::new("Pay", Kind::Money).req())
         .field(Field::new("Pay per", Kind::Choice).req().opts(period_opts()).prefill("Annually"))
-        .field(Field::new("Hours / week", Kind::Decimal).req().prefill("40"))
+        .field(Field::new("Hours per week", Kind::Decimal).req().prefill("40"))
         .field(Field::new("Work mode", Kind::Choice).req().opts(Opt::enums(WorkMode::ALL)).prefill(mode))
-        .field(Field::new("Location", Kind::Choice).opts(location_opts(cx)?).creates(Creates::Location));
+        .field(Field::new("Location", Kind::Choice).opts(location_opts(cx)?).creates(Creates::Location))
+        .field(Field::new("Contacts", Kind::Multi).opts(contact_opts(cx)?).creates(Creates::Contact))
+        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag))
+        .field(Field::new("Links", Kind::Multi).opts(resource_opts(cx)?).creates(Creates::Resource));
     if let Some(r) = role {
         f.fields[0] = f.fields[0].clone().prefill(r);
     }
@@ -859,7 +957,7 @@ fn accept_form(cx: &Ctx<'_>, a: JobApplication<idazmahai_core::career::Offer>) -
     let f = f
         .limit(1, |_| Limits::any().from(At::Today, "must be on or after the day you accept (today)"))
         .limit(2, position_end);
-    Ok(f.rules(&[("JPo2", 1), ("JPo3", 2)]).plan(cx.clock, move |v| position_plan_new(v, a.clone())))
+    Ok(f.rules(&[("JPo2", 2), ("JPo3", 3), ("JPo4", 7)]).plan(cx.clock, move |v| position_plan_new(v, a.clone())))
 }
 
 fn position_plan_new(v: &mut Vals<'_>, a: JobApplication<idazmahai_core::career::Offer>) -> Option<crate::form::Out> {
@@ -868,15 +966,13 @@ fn position_plan_new(v: &mut Vals<'_>, a: JobApplication<idazmahai_core::career:
     let (start, end) = (v.date(1), v.date(2));
     let pay = v.money(3, None);
     let per = v.choice_as(4, JobCompensationType::parse);
-    let hours = v.decimal(5);
+    let hours = weekly_hours(v, 5);
     let mode = v.choice_as(6, WorkMode::parse);
     let loc = v.raw(7).and_then(|_| v.id(7)).map(Ref::new);
+    let (contacts, tags, res) = (refs(v.ids(8)), refs(v.ids(9)), refs(v.ids(10)));
+    needs_location(v, 7, mode, loc.is_some());
     v.stop()?;
     let (title, start, pay, per, hours, mode) = (title?, start?, pay?, per?, hours?, mode?);
-    if hours <= Decimal::ZERO {
-        v.problem(Some(5), "must be more than 0");
-        return None;
-    }
     let n = NewJobPosition {
         title,
         start,
@@ -887,7 +983,16 @@ fn position_plan_new(v: &mut Vals<'_>, a: JobApplication<idazmahai_core::career:
         work_mode: mode,
         location: loc,
     };
-    let (after, pos) = v.ok(None, a.clone().try_accept(c, c.now_civil(), n))?;
+    let (after, mut pos) = v.ok(None, a.clone().try_accept(c, c.now_civil(), n))?;
+    if !contacts.is_empty() {
+        pos = v.at(8, pos.set_contacts(c, contacts))?;
+    }
+    if !tags.is_empty() {
+        pos = v.at(9, pos.set_tags(c, tags))?;
+    }
+    if !res.is_empty() {
+        pos = v.at(10, pos.set_resources(c, res))?;
+    }
     let id = pos.meta.id;
     Some(save(move |tx| {
         Box::pin(async move {
@@ -905,7 +1010,7 @@ fn position_form(cx: &Ctx<'_>, p: JobPosition) -> StoreResult<Form> {
         .range(1, 2)
         .field(Field::new("Pay", Kind::Money).req().saved(Some(money_input(&p.compensation))))
         .field(Field::new("Pay per", Kind::Choice).req().opts(period_opts()).saved(Some(p.pay_period.as_str())))
-        .field(Field::new("Hours / week", Kind::Decimal).req().saved(Some(p.weekly_hours.normalize().to_string())))
+        .field(Field::new("Hours per week", Kind::Decimal).req().saved(Some(p.weekly_hours.normalize().to_string())))
         .field(
             Field::new("Work mode", Kind::Choice)
                 .req()
@@ -931,16 +1036,17 @@ fn position_form(cx: &Ctx<'_>, p: JobPosition) -> StoreResult<Form> {
                 .creates(Creates::Resource)
                 .saved(keys(&p.resources)),
         );
-    Ok(f.limit(2, position_end).rules(&[("JPo3", 2)]).plan(cx.clock, move |v| {
+    Ok(f.limit(2, position_end).rules(&[("JPo2", 2), ("JPo3", 3), ("JPo4", 7)]).plan(cx.clock, move |v| {
         let c = v.clock;
         let title = v.text(0);
         let end = v.date(2);
         let pay = v.money(3, Some(p.compensation.currency()));
         let per = v.choice_as(4, JobCompensationType::parse);
-        let hours = v.decimal(5);
+        let hours = weekly_hours(v, 5);
         let mode = v.choice_as(6, WorkMode::parse);
         let loc = v.raw(7).and_then(|_| v.id(7)).map(Ref::new);
         let (contacts, tags, res) = (refs(v.ids(8)), refs(v.ids(9)), refs(v.ids(10)));
+        needs_location(v, 7, mode, loc.is_some());
         v.stop()?;
         let (title, pay, per, hours, mode) = (title?, pay?, per?, hours?, mode?);
         let mut cur = p.clone();
