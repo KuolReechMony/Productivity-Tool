@@ -58,6 +58,9 @@ method has a default that means "as usual":
 | `details` | a right panel of its own |
 | `bottom`, `bottom_key`, `locked` | a panel of its own under the table, and its keys |
 | `run` | an action the module does itself, from any key, button or command |
+| `details_share` | a wider right panel, for reading |
+| `input` | an input of its own for a field of a form (`OwnInput`): rows, an editor, a search |
+| `form_body`, `form_share` | the fields in another arrangement, or a taller form |
 | `key` | keys that only this module has |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.
