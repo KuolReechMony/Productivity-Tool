@@ -14,6 +14,7 @@ mod me;
 mod money;
 mod notifications;
 mod school;
+mod security;
 mod tasks;
 mod wikis;
 
@@ -21,6 +22,7 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyElement, Context, Window};
 use idazmahai_core::settings::Module;
+use idazmahai_engine::action::Action;
 use idazmahai_engine::form::Form;
 use idazmahai_engine::screen::Item;
 
@@ -66,6 +68,30 @@ pub trait ModuleUi {
         _cx: &mut Context<Shell>,
     ) -> Option<AnyElement> {
         None
+    }
+    /// A panel of the module's own under the main area, instead of the form or a question: asking
+    /// for a password, "Delete forever?". While it returns one, [`ModuleUi::bottom_key`] gets
+    /// the keys.
+    fn bottom(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// A key, before anything but the lock and the overlays sees it. `None`: no panel is open.
+    /// `Some(true)`: used. `Some(false)`: for the panel's input.
+    fn bottom_key(
+        &self,
+        _shell: &mut Shell,
+        _key: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<bool> {
+        None
+    }
+    /// The app is locking: forget anything secret, typed or shown.
+    fn locked(&self) {}
+    /// An action, however it was started (key, button, command palette), before the engine runs
+    /// it. True if the module does it itself.
+    fn run(&self, _shell: &mut Shell, _action: Action, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
+        false
     }
     /// The share of the width that the right panel takes (a page to read needs more).
     fn details_share(&self, _shell: &Shell) -> f32 {
@@ -113,6 +139,6 @@ pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
         Module::Checklists => Rc::new(lists::Ui),
         Module::Inventory => Rc::new(items::Ui),
         Module::Feeds => Rc::new(feeds::Ui),
-        Module::Account => Rc::new(me::Ui),
+        Module::Account => Rc::new(me::Ui::default()),
     }
 }

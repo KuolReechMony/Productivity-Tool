@@ -35,7 +35,7 @@ async fn auth_round_trip_with_totp() {
     let before = a.clone();
     let e = v().begin_totp_enrollment(&a, &k).unwrap();
     let b32 = e.base32.expose_secret().to_string();
-    v().confirm_totp(&mut a, st.clock(), &k, e, &code(&b32, st.clock().now())).unwrap();
+    v().confirm_totp(&mut a, st.clock(), &k, &e, &code(&b32, st.clock().now())).unwrap();
     tx.save_auth("enable_totp", &before, &a).await.unwrap();
     let loaded = AuthConfig::get(tx.conn(), a.meta.id).await.unwrap().unwrap();
     assert_eq!(loaded, a);
@@ -89,7 +89,7 @@ async fn no_secret_reaches_the_change_log() {
     let before = a.clone();
     let e = v().begin_totp_enrollment(&a, &k).unwrap();
     let b32 = e.base32.expose_secret().to_string();
-    let codes = v().confirm_totp(&mut a, st.clock(), &k, e, &code(&b32, st.clock().now())).unwrap();
+    let codes = v().confirm_totp(&mut a, st.clock(), &k, &e, &code(&b32, st.clock().now())).unwrap();
     tx.save_auth("enable_totp", &before, &a).await.unwrap();
     let before = a.clone();
     v().change_password(
@@ -128,7 +128,7 @@ async fn rule_au7_au8_recovery_escrows_round_trip() {
     let before = a.clone();
     let e = v().begin_totp_enrollment(&a, &k).unwrap();
     let b32 = e.base32.expose_secret().to_string();
-    let codes = v().confirm_totp(&mut a, st.clock(), &k, e, &code(&b32, st.clock().now())).unwrap();
+    let codes = v().confirm_totp(&mut a, st.clock(), &k, &e, &code(&b32, st.clock().now())).unwrap();
     tx.save_auth("enable_totp", &before, &a).await.unwrap();
     tx.commit().await.unwrap();
 

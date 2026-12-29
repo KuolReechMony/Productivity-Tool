@@ -20,6 +20,7 @@ use idazmahai_engine::workspace::Workspace;
 
 use crate::modules::ModuleUi;
 use crate::shell::Shell;
+use crate::stats::Period;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -35,6 +36,8 @@ pub enum Slot {
     Form(usize),
     /// The question.
     Ask,
+    /// A period to compare statistics over.
+    Period,
 }
 
 /// An input that a module draws itself for one field ([`ModuleUi::input`]): rows of ingredients, a
@@ -60,9 +63,9 @@ pub trait OwnInput {
 /// The input of one field.
 pub struct Editor {
     own: Option<Rc<dyn OwnInput>>,
-    line: Option<Entity<InputState>>,
+    pub(crate) line: Option<Entity<InputState>>,
     area: Option<Entity<TextareaState>>,
-    picker: Option<Picker>,
+    pub(crate) picker: Option<Picker>,
     _changes: Option<Subscription>,
 }
 
@@ -91,7 +94,7 @@ pub struct Asking {
 }
 
 impl Editor {
-    fn new(
+    pub(crate) fn new(
         slot: Slot,
         f: &Field,
         mode: DateMode,
@@ -100,6 +103,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
+        if matches!(slot, Slot::Form(_)) && f.segmented() {
+            return Self { own: None, line: None, area: None, picker: None, _changes: None };
+        }
         let list = matches!(f.kind, Kind::Choice | Kind::Multi);
         let picker = Picker::for_field_in(f, ws.clock().now_civil(), mode);
         let text = if list { String::new() } else { f.value().unwrap_or_default().to_string() };
@@ -134,7 +140,7 @@ impl Editor {
         Self { own: Some(own), line: None, area: None, picker: None, _changes: None }
     }
 
-    fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
         if let Some(o) = &self.own {
             o.focus(window, cx);
         } else if let Some(l) = &self.line {
@@ -155,7 +161,7 @@ impl Editor {
         }
     }
 
-    fn set_text(&self, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    pub(crate) fn set_text(&self, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
         if let Some(l) = &self.line {
             l.update(cx, |l, cx| l.set_value(text.to_string(), window, cx));
         } else if let Some(a) = &self.area {
@@ -225,20 +231,24 @@ fn full_problem(f: &Form, i: Option<usize>, message: &str) -> String {
 }
 
 /// The columns (out of three) a field takes.
-fn units(k: Kind) -> usize {
-    match k {
+fn units(f: &Field) -> usize {
+    if let Some(n) = f.thirds {
+        return n.into();
+    }
+    match f.kind {
         Kind::Long => 3,
         Kind::Text | Kind::Url => 2,
         _ => 1,
     }
 }
 
-/// The fields in rows of three columns, in order; a row's last field takes what is left.
-fn rows(fields: &[Field]) -> Vec<Vec<(usize, usize)>> {
+/// These fields, with their place in the form, in rows of three columns, in order; a
+/// row's last field takes what is left.
+fn rows<'a>(fields: impl Iterator<Item = (usize, &'a Field)>) -> Vec<Vec<(usize, usize)>> {
     let mut out: Vec<Vec<(usize, usize)>> = vec![];
     let mut left = 0;
-    for (i, f) in fields.iter().enumerate() {
-        let u = units(f.kind);
+    for (i, f) in fields {
+        let u = units(f);
         if u > left {
             if let Some(last) = out.last_mut().and_then(|r| r.last_mut()) {
                 last.1 += left;
@@ -262,6 +272,7 @@ impl Shell {
         match slot {
             Slot::Form(i) => self.editors.as_ref()?.items.get(i),
             Slot::Ask => self.asking.as_ref().map(|a| &a.editor),
+            Slot::Period => self.period.as_ref().map(|p| &p.editor),
         }
     }
 
@@ -269,6 +280,7 @@ impl Shell {
         match slot {
             Slot::Form(i) => self.editors.as_mut()?.items.get_mut(i)?.picker.as_mut(),
             Slot::Ask => self.asking.as_mut()?.editor.picker.as_mut(),
+            Slot::Period => self.period.as_mut()?.editor.picker.as_mut(),
         }
     }
 
@@ -285,11 +297,14 @@ impl Shell {
             InputEvent::Change => {
                 let now = self.ws.clock().now_civil();
                 if let Some(p) = self.picker(slot) {
-                    p.sync_from_text(&text, now);
+                    // Of a range, the calendar shows the end being typed.
+                    let day = if slot == Slot::Period { text.rsplit("..").next().unwrap_or(&text) } else { &text };
+                    p.sync_from_text(day, now);
                 }
                 match slot {
                     Slot::Form(_) => self.editors.iter_mut().for_each(|e| e.open = true),
                     Slot::Ask => self.asking.iter_mut().for_each(|a| a.open = true),
+                    Slot::Period => {}
                 }
                 if !self.editor(slot).is_some_and(Editor::is_list) {
                     self.stage(slot, &text, window, cx);
@@ -301,8 +316,9 @@ impl Shell {
     }
 
     /// Hands a value to the engine, which checks it.
-    fn stage(&mut self, slot: Slot, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn stage(&mut self, slot: Slot, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         match slot {
+            Slot::Period => self.type_period(value),
             Slot::Ask => {
                 let clock = self.ws.clock();
                 if let Some(a) = self.asking.as_mut() {
@@ -346,6 +362,10 @@ impl Shell {
         let clock = self.ws.clock();
         match slot {
             Slot::Ask => self.asking.as_ref()?.ask.day_problem(day, clock),
+            Slot::Period => {
+                let p = self.period.as_ref()?;
+                self.ws.period_day_problem(p.side, p.first(), day)
+            }
             Slot::Form(i) => self.ws.form.as_ref()?.day_problem(i, day, clock),
         }
     }
@@ -367,7 +387,10 @@ impl Shell {
     }
 
     fn pick_day(&mut self, slot: Slot, c: Calendar, window: &mut Window, cx: &mut Context<Self>) {
-        let text = c.text();
+        let text = match (slot, self.period.as_ref().and_then(Period::first)) {
+            (Slot::Period, Some(first)) => format!("{first}..{}", c.text()),
+            _ => c.text(),
+        };
         if let Some(p) = self.picker(slot) {
             *p = Picker::Calendar(c);
         }
@@ -422,12 +445,13 @@ impl Shell {
             match slot {
                 Slot::Form(_) => self.move_field(1, window, cx),
                 Slot::Ask => self.submit_answer(window, cx),
+                Slot::Period => {}
             }
         }
     }
 
     /// Keys of the calendar or list of `slot`. True if used.
-    fn picker_key(&mut self, slot: Slot, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn picker_key(&mut self, slot: Slot, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.picker(slot) {
             Some(Picker::Calendar(_)) => {
                 let (d, m) = match key {
@@ -514,6 +538,22 @@ impl Shell {
                     _ => {}
                 }
             }
+            _ if form.fields[at].segmented() => {
+                let f = &form.fields[at];
+                let n = f.opts.len();
+                let i = f.opts.iter().position(|o| Some(o.key.as_str()) == f.value());
+                let to = match key {
+                    "left" => Some(i.map_or(n - 1, |i| (i + n - 1) % n)),
+                    "right" | "space" => Some(i.map_or(0, |i| (i + 1) % n)),
+                    _ => key.parse::<usize>().ok().filter(|k| (1..=n).contains(k)).map(|k| k - 1),
+                };
+                match (key, to.map(|i| f.opts[i].key.clone())) {
+                    (_, Some(v)) => self.stage(slot, &v, window, cx),
+                    ("backspace" | "delete", _) if !f.required => self.stage(slot, "", window, cx),
+                    ("enter", _) => self.move_field(1, window, cx),
+                    _ => {}
+                }
+            }
             _ if self.picker_key(slot, key, window, cx) => {}
             "enter" if kind != Kind::Long => self.move_field(1, window, cx),
             _ => return false,
@@ -554,7 +594,7 @@ impl Shell {
         let ui = self.ui();
         let body = match ui.form_body(self, cx) {
             Some(own) => vec![own],
-            None => rows(&form.fields)
+            None => rows(form.fields.iter().enumerate().filter(|(i, _)| form.shown(*i)))
                 .into_iter()
                 .map(|r| {
                     let fields = r.into_iter().map(|(i, u)| {
@@ -593,7 +633,7 @@ impl Shell {
                 })))
         } else {
             let can = form.can_save() && !form.no_change;
-            let save = button("save", "Save", "Ctrl+S", if can { Btn::Main } else { Btn::Off });
+            let save = button("save", form.save_label, "Ctrl+S", if can { Btn::Main } else { Btn::Off });
             div()
                 .flex()
                 .flex_none()
@@ -672,7 +712,7 @@ impl Shell {
     /// arranges its form itself ([`ModuleUi::form_body`]).
     pub fn form_field(&self, i: usize, cx: &mut Context<Self>) -> Div {
         match (&self.ws.form, &self.editors) {
-            (Some(form), Some(ed)) => self.field(form, ed, i, cx),
+            (Some(form), Some(ed)) if form.shown(i) => self.field(form, ed, i, cx),
             _ => div(),
         }
     }
@@ -711,7 +751,7 @@ impl Shell {
             .children(problem.map(|m| div().pt_1().text_size(px(12.)).text_color(error()).child(m)))
     }
 
-    fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = self.editor(slot) else { return div().into_any_element() };
         let boxed = div()
             .flex()
@@ -725,7 +765,7 @@ impl Shell {
             let yes = f.value() == Some("yes");
             let id = match slot {
                 Slot::Form(i) => i,
-                Slot::Ask => usize::MAX,
+                Slot::Ask | Slot::Period => usize::MAX,
             };
             return boxed
                 .gap_2()
@@ -742,6 +782,9 @@ impl Shell {
         }
         if f.read_only {
             return boxed.px_2().text_color(dim()).child(f.display()).into_any_element();
+        }
+        if let (Slot::Form(i), true) = (slot, f.segmented()) {
+            return boxed.p(px(2.)).gap(px(2.)).children(self.segments(i, f, cx)).into_any_element();
         }
         if let Some(a) = &e.area {
             return boxed
@@ -776,11 +819,45 @@ impl Shell {
         boxed.when(figure, |d| d.font_family(MONO)).child(input).into_any_element()
     }
 
+    /// The answers of a [`Field::segmented`] choice, side by side.
+    fn segments(&self, i: usize, f: &Field, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        f.opts
+            .iter()
+            .enumerate()
+            .map(|(n, o)| {
+                let on = f.value() == Some(o.key.as_str());
+                let key = o.key.clone();
+                div()
+                    .id(("segment", i * 3 + n))
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .whitespace_nowrap()
+                    .map(|d| if on { d.bg(selected()).text_color(accent()) } else { d.text_color(dim()) })
+                    .when(!on, |d| d.hover(|s| s.text_color(fg())))
+                    .child(o.label.clone())
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        if let Some(e) = s.editors.as_mut() {
+                            e.at = i;
+                            window.blur(cx);
+                        }
+                        s.stage(Slot::Form(i), &key, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     // ───────────────────────────── pickers ─────────────────────────────
 
     /// The open calendar or list of `slot`, floating above its input (the form is at the
     /// bottom of the window, so there is always room there).
-    fn popover(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn popover(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let e = self.editor(slot)?;
         e.line.as_ref()?;
         let content = match e.picker.as_ref()? {
@@ -816,6 +893,7 @@ impl Shell {
                 .on_click(cx.listener(move |s, _, window, cx| s.move_day(slot, 0, months, window, cx)))
         };
         let why = self.day_problem(slot, c.cursor);
+        let from = if slot == Slot::Period { self.period.as_ref().and_then(Period::first) } else { None };
         let mut grid = div().grid().grid_cols(7).gap(px(2.));
         for w in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
             grid = grid.child(day_cell(w.into()).text_color(faint()));
@@ -831,8 +909,10 @@ impl Shell {
                     .map(|s| {
                         if blocked {
                             s.text_color(fade(faint(), 0.45)).line_through()
-                        } else if d == c.cursor {
+                        } else if d == c.cursor || Some(d) == from {
                             s.bg(accent()).text_color(bg())
+                        } else if from.is_some_and(|f| f < d && d < c.cursor) {
+                            s.bg(selected())
                         } else if d.month() != c.cursor.month() {
                             s.text_color(faint()).cursor_pointer().hover(|s| s.bg(raised()))
                         } else {
@@ -840,7 +920,12 @@ impl Shell {
                         }
                     })
                     .when(!blocked, |s| {
-                        s.on_click(cx.listener(move |s, _, window, cx| s.pick_day(slot, there.clone(), window, cx)))
+                        s.on_click(cx.listener(move |s, _, window, cx| {
+                            if let (Slot::Period, Some(p)) = (slot, s.period.as_mut()) {
+                                p.click(d);
+                            }
+                            s.pick_day(slot, there.clone(), window, cx);
+                        }))
                     }),
             );
         }
@@ -962,7 +1047,8 @@ impl Shell {
         }
         let look = Look { on: true, bad: a.problem.is_some(), edited: false };
         let ok = a.problem.is_none();
-        let go = button("answer", "OK", "↵", if ok { Btn::Main } else { Btn::Off });
+        let label = if a.ask.button.is_empty() { "OK" } else { a.ask.button };
+        let go = button("answer", label, "↵", if ok { Btn::Main } else { Btn::Off });
         let about = self.ws.selected().filter(|i| Some(i.id) == a.item).map(|i| i.title.clone());
         Some(
             div()
@@ -1002,9 +1088,11 @@ impl Shell {
                                 .children(a.open.then(|| self.popover(Slot::Ask, cx)).flatten())
                                 .child(self.input_box(Slot::Ask, &f, look, cx))
                                 .children(
-                                    a.problem
-                                        .as_ref()
-                                        .map(|m| div().text_size(px(12.)).text_color(error()).child(sentence(m))),
+                                    match &a.problem {
+                                        Some(m) => Some((sentence(m), error())),
+                                        None => Some((sentence(a.ask.hint), dim())).filter(|h| !h.0.is_empty()),
+                                    }
+                                    .map(|(m, color)| div().text_size(px(12.)).text_color(color).child(m)),
                                 ),
                         )
                         .child(if ok {
@@ -1069,6 +1157,11 @@ mod tests {
     fn fields_fill_rows_of_three() {
         let f = |k| Field::new("x", k);
         let v = [f(Kind::Text), f(Kind::Long), f(Kind::Date), f(Kind::Date), f(Kind::Text), f(Kind::Int)];
-        assert_eq!(rows(&v), [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]);
+        assert_eq!(
+            rows(v.iter().enumerate()),
+            [vec![(0, 3)], vec![(1, 3)], vec![(2, 1), (3, 2)], vec![(4, 2), (5, 1)]]
+        );
+        let v = [f(Kind::Text).thirds(1), f(Kind::Text), f(Kind::Text).thirds(3), f(Kind::Date)];
+        assert_eq!(rows(v.iter().enumerate()), [vec![(0, 1), (1, 2)], vec![(2, 3)], vec![(3, 3)]]);
     }
 }
