@@ -8,9 +8,10 @@ use std::collections::HashSet;
 use idazmahai_core::college::*;
 use idazmahai_core::inventory::Asset;
 use idazmahai_core::primitives::{Contact, Location, Resource, Tag};
+use idazmahai_core::recurrence::{Series, SeriesTarget};
 use idazmahai_core::rules::DomainError;
 use idazmahai_core::tasks::TzName;
-use idazmahai_core::time::{fmt_datetime, from_micros, parse_datetime, to_micros};
+use idazmahai_core::time::{Date, fmt_datetime, from_micros, parse_datetime, to_micros};
 use idazmahai_core::types::{Markdown, NonEmptyString, Percent};
 use idazmahai_core::{Id, Record, Ref};
 use rust_decimal::Decimal;
@@ -457,8 +458,58 @@ impl<'s> WriteTx<'s> {
         self.save_raw(action, b, a).await
     }
 
-    /// `trash_with_children()`: sessions, assignments and requirements, then the course (avoids L5).
+    /// The Active series that make a course's sessions or assignments and weren't stopped, oldest
+    /// first.
+    pub async fn course_series(&mut self, course: Id, target: SeriesTarget) -> StoreResult<Vec<Series>> {
+        let target = target.as_str();
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM series WHERE parent_id = ? AND target = ? AND trashed_at IS NULL
+                 AND archived_at IS NULL AND stopped_at IS NULL ORDER BY created_at, id"#,
+            course.0,
+            target
+        )
+        .fetch_all(self.conn())
+        .await?;
+        let mut out = vec![];
+        for id in ids {
+            out.extend(Series::get(self.conn(), Id(id)).await?);
+        }
+        Ok(out)
+    }
+
+    /// Before the dates of a course change: trashes the untouched sessions of its series that would
+    /// fall outside them, which **CO3** would refuse.
+    pub async fn clear_sessions_outside(&mut self, course: Id, start: Date, end: Date) -> StoreResult<()> {
+        let (s, e, now) = (start.to_string(), end.to_string(), fmt_datetime(self.clock().now_civil()));
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM course_sessions WHERE course_id = ? AND trashed_at IS NULL
+                 AND archived_at IS NULL AND series_id IS NOT NULL AND series_detached = 0 AND status = 'Scheduled'
+                 AND attended = 0 AND start > ? AND (substr(start, 1, 10) < ? OR substr("end", 1, 10) > ?)"#,
+            course.0,
+            now,
+            s,
+            e
+        )
+        .fetch_all(self.conn())
+        .await?;
+        for id in ids {
+            let _: CourseSessionData = self.trash(Id(id)).await?;
+        }
+        Ok(())
+    }
+
+    /// `trash_with_children()`: sessions, assignments and requirements, with the series that make
+    /// them, then the course (avoids L5).
     pub async fn trash_course_with_children(&mut self, id: Id) -> StoreResult<()> {
+        let series = sqlx::query_scalar!(
+            r#"SELECT id as "id: uuid::Uuid" FROM series WHERE parent_id = ? AND trashed_at IS NULL"#,
+            id.0
+        )
+        .fetch_all(self.conn())
+        .await?;
+        for s in series {
+            let _: Series = self.trash(Id(s)).await?;
+        }
         for (table, kind) in [("course_sessions", 0), ("assignments", 1), ("course_requirements", 2)] {
             let q = format!("SELECT id FROM {table} WHERE course_id = ? AND trashed_at IS NULL");
             let rows: Vec<uuid::Uuid> =
@@ -520,7 +571,7 @@ impl<'s> WriteTx<'s> {
     }
 
     /// **AG5**: weights of the course's Live assignments (with `v` in place of its old version) total ≤ 100.
-    async fn check_weights(&mut self, v: &AssignmentData) -> StoreResult<()> {
+    pub(crate) async fn check_weights(&mut self, v: &AssignmentData) -> StoreResult<()> {
         let others = sqlx::query_scalar!(
             "SELECT weight FROM assignments WHERE course_id = ? AND id != ? AND trashed_at IS NULL AND weight IS NOT NULL",
             v.course_id.id.0,

@@ -214,9 +214,13 @@ str_enum! {
     pub enum SessionKind {
         /// Lecture.
         Lecture,
+        /// Discussion section.
+        Discussion,
+        /// Recitation.
+        Recitation,
         /// Lab.
         Lab,
-        /// Tutorial or recitation.
+        /// Tutorial.
         Tutorial,
         /// Seminar.
         Seminar,

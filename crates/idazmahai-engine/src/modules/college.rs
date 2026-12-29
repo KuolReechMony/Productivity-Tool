@@ -9,17 +9,21 @@ use idazmahai_core::college::{
     NewAssignment, NewCourseSession, RequirementKind, RequirementStatus, SessionKind, SessionStatus,
 };
 use idazmahai_core::inventory::Asset;
+use idazmahai_core::recurrence::{
+    AssignmentTemplate, Day, NewSeries, Offsets, Repeat, RepeatFrom, Series, SeriesEnd, SeriesLink, SeriesTarget,
+};
 use idazmahai_core::settings::Module;
 use idazmahai_core::tasks::TaskData;
-use idazmahai_core::time::{Clock, Date};
+use idazmahai_core::time::{Clock, Date, DateTime, Span, SpanVal};
 use idazmahai_core::types::Percent;
 use idazmahai_core::{DomainError, DomainResult, Id, Ref};
 use idazmahai_store::StoreResult;
 use rust_decimal::Decimal;
 
 use super::common::*;
+use super::schedule;
 use crate::action::Action;
-use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, START_OF_DAY, plain, save, split_camel};
+use crate::form::{Creates, END_OF_DAY, Field, Form, Kind, Opt, Out, START_OF_DAY, Vals, plain, save, split_camel};
 use crate::input::fmt_span;
 use crate::limits::{At, Limits};
 use crate::options::{Allowed, Choice};
@@ -44,6 +48,35 @@ pub fn views() -> Vec<Box<dyn View>> {
         .map(|w| Box::new(School(w)) as Box<dyn View>)
         .collect()
 }
+
+/// The course form's field for what kind the first session of the schedule is
+/// ([`schedule::PER`] fields each).
+pub const SCHEDULE: usize = 6;
+/// The course form's field for the syllabus.
+pub const SYLLABUS: usize = SCHEDULE + schedule::SLOTS * schedule::PER;
+/// The course form's field for the instructors.
+pub const INSTRUCTORS: usize = SYLLABUS + 1;
+/// The course form's field for the tags.
+pub const COURSE_TAGS: usize = SYLLABUS + 2;
+/// The course form's field for the links.
+pub const COURSE_LINKS: usize = SYLLABUS + 3;
+
+/// The assignment form's field for how often it repeats.
+pub const REPEATS: usize = 6;
+/// The assignment form's field for the last due date.
+pub const UNTIL: usize = 7;
+/// The assignment form's field for numbering the titles.
+pub const NUMBER: usize = 8;
+/// The assignment form's field for changing the later ones as well.
+pub const SCOPE: usize = 9;
+/// The assignment form's field for the tags.
+pub const TAGS: usize = 10;
+/// The assignment form's field for the links.
+pub const LINKS: usize = 11;
+/// The line of an assignment or session that repeats.
+const REPEATING: &str = "Repeats";
+const ONCE: &str = "once";
+const THIS: &str = "this";
 
 /// Key of the option for the current term.
 const TERM: &str = "term";
@@ -113,7 +146,22 @@ fn progress(work: &[&AssignmentData], sessions: &[&CourseSessionData], c: &dyn C
     })
 }
 
-fn course_item(co: &Course, work: Vec<Linked>, going: Option<Detail>, n: &Names, c: &dyn Clock) -> Item {
+/// How the series of `link` repeats, if there is one.
+fn repeats(link: Option<SeriesLink>, all: &HashMap<Id, Series>) -> Option<Detail> {
+    let link = link?;
+    let s = all.get(&link.series_id.id).filter(|s| running(s))?;
+    let own = if link.detached { ", this one changed" } else { "" };
+    Some(kv(REPEATING, format!("{}{own}", schedule::how_often(&s.pattern))))
+}
+
+fn course_item(
+    co: &Course,
+    (work, met): (Vec<Linked>, Vec<Linked>),
+    going: Option<Detail>,
+    weekly: &[&Series],
+    n: &Names,
+    c: &dyn Clock,
+) -> Item {
     let phase = co.phase(c);
     let name = match phase {
         CoursePhase::Running => "Active",
@@ -133,7 +181,14 @@ fn course_item(co: &Course, work: Vec<Linked>, going: Option<Detail>, n: &Names,
     d.push(kv("Term", co.term.as_str()));
     d.push(kv("Start", co.start.to_string()));
     d.push(kv("End", co.end.to_string()));
+    let weekly: Vec<_> = weekly.iter().filter_map(|s| schedule::describe(s)).collect();
+    if !weekly.is_empty() {
+        d.push(Detail::Heading("Schedule".into()));
+        d.extend(weekly.into_iter().map(|(k, when)| kv(&split_camel(k.as_str()), when)));
+        d.push(Detail::Gap);
+    }
     d.push(n.attached("Instructors", &co.instructors));
+    d.push(Detail::Attached("Sessions", met));
     d.push(Detail::Attached("Assignments", work));
     d.push(n.attached("Location", co.location.as_slice()));
     d.extend(ref_details(n, &co.tags, &co.resources));
@@ -163,14 +218,25 @@ fn course_item(co: &Course, work: Vec<Linked>, going: Option<Detail>, n: &Names,
     }
 }
 
-fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
+/// Its title, or its kind if it has none.
+fn session_name(s: &CourseSessionData) -> String {
+    s.title.as_ref().map_or_else(|| split_camel(s.kind.as_str()), |t| t.as_str().to_string())
+}
+
+fn session_item(
+    s: &CourseSessionData,
+    cs: &HashMap<Id, Course>,
+    all: &HashMap<Id, Series>,
+    n: &Names,
+    c: &dyn Clock,
+) -> Item {
     let (glyph, status) = match s.status {
         SessionStatus::Cancelled => (("✗", Tone::Dim), "Cancelled"),
         _ if s.attended => (("✓", Tone::Ok), "Attended"),
         _ if s.missed(c) => (("!", Tone::Error), "Missed"),
         _ => (("○", Tone::Accent), "Scheduled"),
     };
-    let title = s.title.as_ref().map(|t| t.as_str().to_string()).unwrap_or_else(|| split_camel(s.kind.as_str()));
+    let title = session_name(s);
     let course = code(cs, s.course_id.id);
     let kind = split_camel(s.kind.as_str());
     let len = s.start.until(s.end).ok();
@@ -183,9 +249,7 @@ fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &
     d.push(kv("End", dt(s.end)));
     d.push(kv("Length", length.clone()));
     d.push(Detail::Kv("Attendance".into(), status.into(), glyph.1));
-    if s.series.is_some() {
-        d.push(kv("Series", "made by a recurring series"));
-    }
+    d.extend(repeats(s.series, all));
     d.push(n.attached("Location", s.location.as_slice()));
     d.push(n.attached("Links", &s.resources));
     if let Some(x) = &s.notes {
@@ -199,7 +263,7 @@ fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &
         glyph,
         cells: vec![
             Cell::keyed(dt(s.start), dt_key(s.start)),
-            Cell::text(course),
+            Cell::text(course.clone()),
             Cell::text(kind).dim(),
             Cell::text(s.title.as_ref().map(|t| t.as_str()).unwrap_or("")),
             Cell::text(status).tone(glyph.1),
@@ -207,13 +271,20 @@ fn session_item(s: &CourseSessionData, cs: &HashMap<Id, Course>, n: &Names, c: &
             Cell::keyed(length, minutes).dim(),
         ],
         status: status.into(),
-        title,
+        title: format!("{course} · {title}"),
         details: d,
         archived: s.meta.archived_at.is_some(),
     }
 }
 
-fn assignment_item(a: &AssignmentData, tasks: Vec<Linked>, cs: &HashMap<Id, Course>, n: &Names, c: &dyn Clock) -> Item {
+fn assignment_item(
+    a: &AssignmentData,
+    tasks: Vec<Linked>,
+    cs: &HashMap<Id, Course>,
+    all: &HashMap<Id, Series>,
+    n: &Names,
+    c: &dyn Clock,
+) -> Item {
     let (phase, tone, glyph) = match (a.status, a.phase(c)) {
         (AssignmentStatus::Submitted, _) if a.grade.is_some() => ("Graded", Tone::Ok, "✓"),
         (AssignmentStatus::Submitted, _) => ("Submitted", Tone::Ok, "✓"),
@@ -243,6 +314,7 @@ fn assignment_item(a: &AssignmentData, tasks: Vec<Linked>, cs: &HashMap<Id, Cour
         if open { due } else { Tone::Fg },
     ));
     d.push(Detail::Kv("Original due date".into(), dt(a.original_due), Tone::Dim));
+    d.extend(repeats(a.series, all));
     d.push(kv("Weight", percent(&a.weight).unwrap_or_else(|| "—".into())));
     d.push(Detail::Kv(
         "Grade".into(),
@@ -354,7 +426,7 @@ impl View for School {
             Which::Sessions => vec![
                 always("When", W::Fixed(16)).about("When it starts."),
                 always("Course", W::Fixed(10)).about("The course it belongs to."),
-                on("Kind", W::Fixed(12)).about("Lecture, lab, tutorial, seminar, exam, office hours or other."),
+                on("Kind", W::Fixed(12)).about("Lecture, discussion, recitation, lab, exam and so on."),
                 on("Title", W::Flex(14)).about("What it is about."),
                 on("Attendance", W::Fixed(13))
                     .badge()
@@ -388,6 +460,7 @@ impl View for School {
         let c = cx.clock;
         let mut n = Names::load(cx)?;
         let cs = courses(cx)?;
+        let series: HashMap<Id, Series> = all::<Series>(cx, false)?.into_iter().map(|s| (s.meta.id, s)).collect();
         match self.0 {
             Which::Courses => {
                 let sessions: Vec<CourseSessionData> = all(cx, false)?;
@@ -403,14 +476,22 @@ impl View for School {
                     .map(|co| {
                         let mut own: Vec<_> = asg.iter().filter(|a| a.course_id.id == co.meta.id).collect();
                         own.sort_by_key(|a| a.due);
-                        let met: Vec<_> = sessions.iter().filter(|s| s.course_id.id == co.meta.id).collect();
+                        let mut met: Vec<_> = sessions.iter().filter(|s| s.course_id.id == co.meta.id).collect();
+                        met.sort_by_key(|s| s.start);
+                        let of = |s: &&Series| {
+                            s.parent_id == Some(co.meta.id) && s.target == SeriesTarget::CourseSession && running(s)
+                        };
+                        let mut weekly: Vec<&Series> = series.values().filter(of).collect();
+                        weekly.sort_by_key(|s| schedule::place(s));
                         let going = progress(&own, &met, c);
                         let work = own.into_iter().map(|a| Linked {
                             id: a.meta.id,
                             title: a.title.as_str().into(),
                             detail: format!("due {}", dt(a.due)),
                         });
-                        course_item(co, work.collect(), going, &n, c)
+                        let held =
+                            met.iter().map(|s| Linked { id: s.meta.id, title: session_name(s), detail: dt(s.start) });
+                        course_item(co, (work.collect(), held.collect()), going, &weekly, &n, c)
                     })
                     .collect())
             }
@@ -424,7 +505,7 @@ impl View for School {
                         .cmp(&rank(b))
                         .then_with(|| if rank(a).1 { b.start.cmp(&a.start) } else { a.start.cmp(&b.start) })
                 });
-                Ok(v.iter().map(|s| session_item(s, &cs, &n, c)).collect())
+                Ok(v.iter().map(|s| session_item(s, &cs, &series, &n, c)).collect())
             }
             Which::Assignments => {
                 let mut v: Vec<AssignmentData> = all(cx, archived)?;
@@ -439,7 +520,7 @@ impl View for School {
                     })
                     .collect()
                 };
-                Ok(v.iter().map(|a| assignment_item(a, of(a.meta.id), &cs, &n, c)).collect())
+                Ok(v.iter().map(|a| assignment_item(a, of(a.meta.id), &cs, &series, &n, c)).collect())
             }
             Which::Requirements => {
                 for a in all::<Asset>(cx, true)? {
@@ -470,6 +551,7 @@ impl View for School {
                 (Action::Extend, "extend"),
                 (Action::Grade, "grade"),
                 (Action::MakeTask, "make task"),
+                (Action::StopRepeating, "stop repeating"),
             ],
             Which::Requirements => vec![
                 (Action::Acquire, "acquired"),
@@ -499,12 +581,14 @@ impl View for School {
             _ => &[],
         };
         let all = self.actions();
-        ok.iter().filter_map(|a| all.iter().find(|(x, _)| x == a).copied()).collect()
+        let repeats = it.details.iter().any(|d| matches!(d, Detail::Kv(k, ..) if k == REPEATING));
+        let stop = (self.0 == Which::Assignments && repeats).then_some(&StopRepeating);
+        ok.iter().chain(stop).filter_map(|a| all.iter().find(|(x, _)| x == a).copied()).collect()
     }
     fn empty(&self) -> &'static str {
         match self.0 {
             Which::Courses => "no courses yet",
-            Which::Sessions => "no sessions yet (they need a course)",
+            Which::Sessions => "no sessions yet (set up a course's weekly sessions in the course)",
             Which::Assignments => "no assignments yet (they need a course)",
             Which::Requirements => "no books or materials listed",
         }
@@ -583,6 +667,16 @@ impl View for School {
                         .prefill(now.map(|g| g.to_string()).unwrap_or_default())
                         .button("Save grade")
                         .hint("empty clears it"),
+                )
+            }
+            (Which::Assignments, Action::StopRepeating) => {
+                let Ok(Some(l)) = get::<AssignmentData>(cx, id).map(|a| a.and_then(|a| a.series)) else {
+                    return Act::Unhandled;
+                };
+                let next = l.occurrence.tomorrow().unwrap_or(l.occurrence);
+                Act::from(
+                    cx.db.write(async |tx| tx.change_course_series(l.series_id.id, next, None).await),
+                    "stopped repeating; the later ones are in the trash",
                 )
             }
             (Which::Assignments, Action::MakeTask) => {
@@ -736,7 +830,12 @@ fn req_step(
 
 fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
     let g = |f: fn(&Course) -> Option<String>| co.as_ref().and_then(f);
-    let mut f = Form::new(
+    let mut sched = match &co {
+        Some(x) => cx.db.peek(async |tx| tx.course_series(x.meta.id, SeriesTarget::CourseSession).await)?,
+        None => vec![],
+    };
+    sched.sort_by_key(schedule::place);
+    let f = Form::new(
         co.as_ref().map_or("New course".into(), |x| format!("Edit course — {}", x.code.as_str())),
         "course",
         co.is_none(),
@@ -752,21 +851,22 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
             .opts(location_opts(cx)?)
             .creates(Creates::Location)
             .saved(g(|x| key(&x.location))),
-    )
-    .field(Field::new("Syllabus", Kind::Long).saved(g(|x| x.syllabus.as_ref().map(|s| s.as_str().into()))))
-    .field(
-        Field::new("Instructors", Kind::Multi)
-            .opts(contact_opts(cx)?)
-            .creates(Creates::Contact)
-            .saved(g(|x| keys(&x.instructors))),
-    )
-    .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|x| keys(&x.tags))))
-    .field(
-        Field::new("Links", Kind::Multi)
-            .opts(resource_opts(cx)?)
-            .creates(Creates::Resource)
-            .saved(g(|x| keys(&x.resources))),
     );
+    let mut f = schedule::fields(f, SCHEDULE, &sched, &location_opts(cx)?)
+        .field(Field::new("Syllabus", Kind::Long).saved(g(|x| x.syllabus.as_ref().map(|s| s.as_str().into()))))
+        .field(
+            Field::new("Instructors", Kind::Multi)
+                .opts(contact_opts(cx)?)
+                .creates(Creates::Contact)
+                .saved(g(|x| keys(&x.instructors))),
+        )
+        .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|x| keys(&x.tags))))
+        .field(
+            Field::new("Links", Kind::Multi)
+                .opts(resource_opts(cx)?)
+                .creates(Creates::Resource)
+                .saved(g(|x| keys(&x.resources))),
+        );
     if co.is_none() {
         if let Some(t) = current_term(cx) {
             f.fields[2] = f.fields[2].clone().prefill(t);
@@ -784,9 +884,10 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
         let (code, title, term) = (v.text(0), v.text(1), v.text(2));
         let (start, end) = (v.date(3), v.date(4));
         let loc = v.raw(5).and_then(|_| v.id(5)).map(Ref::new);
-        let syl = v.markdown(6);
-        let instr = refs(v.ids(7));
-        let (tags, res) = (refs(v.ids(8)), refs(v.ids(9)));
+        let syl = v.markdown(SYLLABUS);
+        let instr = refs(v.ids(INSTRUCTORS));
+        let (tags, res) = (refs(v.ids(COURSE_TAGS)), refs(v.ids(COURSE_LINKS)));
+        let slots = schedule::read(v, SCHEDULE);
         v.stop()?;
         let (code, title, term, start, end) = (code?, title?, term?, start?, end?);
         if end < start {
@@ -806,37 +907,51 @@ fn course_form(cx: &Ctx<'_>, co: Option<Course>) -> StoreResult<Form> {
             None => (v.ok(None, Course::try_new(c, code, title, term, start, end))?, None),
         };
         let new = before.is_none();
-        if v.changed(6) || (new && syl.is_some()) {
-            cur = v.at(6, cur.try_set_syllabus(c, syl))?;
+        if v.changed(SYLLABUS) || (new && syl.is_some()) {
+            cur = v.at(SYLLABUS, cur.try_set_syllabus(c, syl))?;
             out.push(("set_syllabus", cur.clone()));
         }
-        if v.changed(7) || (new && !instr.is_empty()) {
-            cur = v.at(7, cur.set_instructors(c, instr))?;
+        if v.changed(INSTRUCTORS) || (new && !instr.is_empty()) {
+            cur = v.at(INSTRUCTORS, cur.set_instructors(c, instr))?;
             out.push(("set_instructors", cur.clone()));
         }
         if v.changed(5) || (new && loc.is_some()) {
             cur = v.at(5, cur.set_location(c, loc))?;
             out.push(("set_location", cur.clone()));
         }
-        if v.changed(8) || (new && !tags.is_empty()) {
-            cur = v.at(8, cur.set_tags(c, tags))?;
+        if v.changed(COURSE_TAGS) || (new && !tags.is_empty()) {
+            cur = v.at(COURSE_TAGS, cur.set_tags(c, tags))?;
             out.push(("set_tags", cur.clone()));
         }
-        if v.changed(9) || (new && !res.is_empty()) {
-            cur = v.at(9, cur.set_resources(c, res))?;
+        if v.changed(COURSE_LINKS) || (new && !res.is_empty()) {
+            cur = v.at(COURSE_LINKS, cur.set_resources(c, res))?;
             out.push(("set_resources", cur.clone()));
         }
+        let plan = schedule::plan(v, SCHEDULE, &slots, &sched, &cur, before.as_ref())?;
         match before {
             None => {
                 let id = cur.meta.id;
                 Some(save(move |tx| {
                     Box::pin(async move {
                         tx.create_course(&cur).await?;
+                        plan.after(tx).await?;
                         Ok(Some(id))
                     })
                 }))
             }
-            Some(b) => Some(save_steps!(b.clone(), out, b.meta.id, save_course)),
+            Some(_) if out.is_empty() && plan.is_empty() => Some(Out::NoChange),
+            Some(b) => Some(save(move |tx| {
+                Box::pin(async move {
+                    plan.before(tx, b.meta.id).await?;
+                    let mut prev = &b;
+                    for (action, next) in &out {
+                        tx.save_course(action, prev, next).await?;
+                        prev = next;
+                    }
+                    plan.after(tx).await?;
+                    Ok(Some(b.meta.id))
+                })
+            })),
         }
     }))
 }
@@ -998,6 +1113,16 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
     let d = a.as_ref().map(|a| a.data().clone());
     let g = |f: fn(&AssignmentData) -> Option<String>| d.as_ref().and_then(f);
     let cs = courses(cx)?;
+    let repeats = [(ONCE, "Doesn't repeat"), ("1", "Every week"), ("2", "Every 2 weeks"), ("month", "Every month")]
+        .map(|(k, l)| Opt::new(k, l));
+    let scope = [(THIS, "Only this"), ("later", "This and later")].map(|(k, l)| Opt::new(k, l));
+    // The series it can be changed with.
+    let series =
+        match d.as_ref().and_then(|d| d.series.filter(|l| !l.detached && d.status == AssignmentStatus::Pending)) {
+            Some(l) => get::<Series>(cx, l.series_id.id)?.filter(running),
+            None => None,
+        };
+    let (is_new, joined) = (d.is_none(), series.is_some());
     let mut f = Form::new(
         d.as_ref().map_or("New assignment".into(), |d| format!("Edit assignment — {}", d.title.as_str())),
         "assignment",
@@ -1011,6 +1136,10 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
     .field(Field::new("Opens", Kind::DateTime).req().saved(g(|d| Some(dt(d.opens_at)))))
     .field(Field::new("Due", Kind::DateTime).req().saved(g(|d| Some(dt(d.due)))))
     .field(Field::new("Weight", Kind::Percent).saved(g(|d| d.weight.map(|w| w.to_string()))))
+    .field(Field::new("Repeats", Kind::Choice).opts(repeats.to_vec()).saved(Some(ONCE)))
+    .field(Field::new("Last due by", Kind::Date))
+    .field(Field::new("Number them", Kind::Bool).saved(Some("yes")))
+    .field(Field::new("Change", Kind::Choice).opts(scope.to_vec()).saved(Some(THIS)))
     .field(Field::new("Tags", Kind::Multi).opts(tag_opts(cx)?).creates(Creates::Tag).saved(g(|d| keys(&d.tags))))
     .field(
         Field::new("Links", Kind::Multi)
@@ -1032,6 +1161,21 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         AssignmentStatus::Excused => Some("unexcuse it to change an excused assignment"),
     });
     let was_due = d.as_ref().map(|d| d.due);
+    let ends: HashMap<Id, Date> = cs.iter().map(|(id, c)| (*id, c.end)).collect();
+    f = f.show_if(REPEATS, move |_| is_new).show_if(SCOPE, move |_| joined);
+    for i in [UNTIL, NUMBER] {
+        f = f.show_if(i, move |p| is_new && p.choice(REPEATS).is_some_and(|r| r != ONCE));
+    }
+    f = f.limit(UNTIL, move |p| {
+        let mut l = Limits::any();
+        if let Some(due) = p.date(4) {
+            l = l.from(At::Day(due), "must not be before the first is due");
+        }
+        match p.id(0).and_then(|c| ends.get(&c)) {
+            Some(end) => l.until(At::Day(*end), format!("the course ends on {end}")),
+            None => l,
+        }
+    });
     let f = f.limit(3, move |_| fixed.map_or(Limits::any(), Limits::fixed)).limit(4, move |p| {
         if let Some(why) = fixed {
             return Limits::fixed(why);
@@ -1052,7 +1196,11 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         let instr = v.markdown(2);
         let (opens, due) = (v.datetime(3, START_OF_DAY), v.datetime(4, END_OF_DAY));
         let weight = v.percent(5);
-        let (tags, res) = (refs(v.ids(6)), refs(v.ids(7)));
+        let (tags, res) = (refs(v.ids(TAGS)), refs(v.ids(LINKS)));
+        let repeat = v.raw(REPEATS).filter(|r| *r != ONCE);
+        let until = v.raw(UNTIL).and_then(|_| v.date(UNTIL));
+        let number = v.bool(NUMBER);
+        let later = v.raw(SCOPE).is_some_and(|x| x != THIS);
         if weight.as_ref().is_some_and(|w| w.value() > 100.into()) {
             v.problem(Some(5), "weight must be between 0 and 100 %");
         }
@@ -1067,13 +1215,25 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
                 v.problem(Some(0), "pick one from the list");
                 return None;
             };
+            if let Some(every) = repeat {
+                let t = AssignmentTemplate {
+                    title,
+                    instructions: instr,
+                    weight,
+                    first_number: number.then_some(1),
+                    tags,
+                    resources: res,
+                };
+                let s = repeated(v, &course, t, every, (opens, due), until)?;
+                return Some(save(move |tx| Box::pin(async move { Ok(tx.create_series(&s).await?.first().copied()) })));
+            }
             let n = NewAssignment { title, instructions: instr, opens_at: opens, due, weight };
             let mut na = v.ok(None, Assignment::try_new(c, &course, n))?;
             if !tags.is_empty() {
-                na = v.at(6, na.set_tags(c, tags))?;
+                na = v.at(TAGS, na.set_tags(c, tags))?;
             }
             if !res.is_empty() {
-                na = v.at(7, na.set_resources(c, res))?;
+                na = v.at(LINKS, na.set_resources(c, res))?;
             }
             let id = na.data().meta.id;
             return Some(save(move |tx| {
@@ -1088,16 +1248,36 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         macro_rules! lists {
             ($s:expr) => {{
                 let mut s = $s;
-                if v.changed(6) {
-                    s = v.at(6, s.set_tags(c, tags.clone()))?;
+                if v.changed(TAGS) {
+                    s = v.at(TAGS, s.set_tags(c, tags.clone()))?;
                     out.push(("set_tags", s.data().clone()));
                 }
-                if v.changed(7) {
-                    s = v.at(7, s.set_resources(c, res.clone()))?;
+                if v.changed(LINKS) {
+                    s = v.at(LINKS, s.set_resources(c, res.clone()))?;
                     out.push(("set_resources", s.data().clone()));
                 }
                 let _ = s;
             }};
+        }
+        if later && let Some(old) = &series {
+            if ![1, 2, 3, 4, 5, TAGS, LINKS].iter().any(|&i| v.changed(i)) {
+                return Some(Out::NoChange);
+            }
+            if v.changed(3) {
+                v.problem(Some(3), "can only change for this one");
+                return None;
+            }
+            let id = before.meta.id;
+            let new =
+                AssignmentTemplate { title, instructions: instr, weight, first_number: None, tags, resources: res };
+            let (from, s) = later_ones(v, old, &before, new, due)?;
+            let old = old.meta.id;
+            return Some(save(move |tx| {
+                Box::pin(async move {
+                    tx.change_course_series(old, from, Some(&s)).await?;
+                    Ok(Some(id))
+                })
+            }));
         }
         let details = [1, 2, 3, 5].iter().any(|&i| v.changed(i));
         match any.clone() {
@@ -1133,6 +1313,109 @@ fn assignment_form(cx: &Ctx<'_>, a: Option<AnyAssignment>) -> StoreResult<Form> 
         }
         Some(save_steps!(before.clone(), out, before.meta.id, save_assignment))
     }))
+}
+
+/// Whether a series still goes on.
+fn running(s: &Series) -> bool {
+    s.meta.is_active() && s.stopped_at.is_none()
+}
+
+/// The days between opening and the due date, and the rest of the time.
+fn due_after(opens: DateTime, due: DateTime) -> Option<Span> {
+    opens.until((jiff::Unit::Day, due)).ok()
+}
+
+/// The series of a new assignment that repeats: it opens and is due the same time apart, `every`
+/// so often, and the last one is due by `until`, or by the end of the course.
+fn repeated(
+    v: &mut Vals<'_>,
+    course: &Course,
+    t: AssignmentTemplate,
+    every: &str,
+    (opens, due): (DateTime, DateTime),
+    until: Option<Date>,
+) -> Option<Series> {
+    let c = v.clock;
+    let first = opens.date();
+    if first < course.start {
+        v.problem(Some(3), format!("the course starts on {}", course.start));
+        return None;
+    }
+    let weekly = |n| Repeat::Weekly { every_n_weeks: n, days: vec![Day::of(first)] };
+    let pattern = match every {
+        "1" => weekly(1),
+        "2" => weekly(2),
+        _ => Repeat::MonthlyOnDay { every_n_months: 1, day: first.day().unsigned_abs() },
+    };
+    let last = until.unwrap_or(course.end);
+    let end = last.saturating_sub(Span::new().days((due.date() - first).get_days()));
+    if end < first {
+        v.problem(Some(4), format!("the course ends on {}", course.end));
+        return None;
+    }
+    let s = Series::try_new(
+        c,
+        NewSeries {
+            target: SeriesTarget::Assignment,
+            parent_id: Some(course.meta.id),
+            template: serde_json::to_value(t).expect("plain data"),
+            offsets: Offsets { due: due_after(opens, due).map(SpanVal), ..Offsets::default() },
+            pattern,
+            anchor: opens,
+            end: SeriesEnd::Until(end),
+            mode: RepeatFrom::Schedule,
+            horizon: Some(schedule::horizon(c, course.end)),
+        },
+    );
+    let s = v.ok(Some(REPEATS), s)?;
+    let all = s.due_dates(end);
+    if let Some(d) = all.last() {
+        let due = d.saturating_add(Span::new().days((due.date() - first).get_days()));
+        let n = all.len();
+        v.warnings.push(format!("makes {n} assignment{}, the last due {due}", if n == 1 { "" } else { "s" }));
+    }
+    Some(s)
+}
+
+/// The series that goes on from assignment `a` with the fields of `t` and a due date `due`.
+fn later_ones(
+    v: &mut Vals<'_>,
+    old: &Series,
+    a: &AssignmentData,
+    mut t: AssignmentTemplate,
+    due: DateTime,
+) -> Option<(Date, Series)> {
+    let from = a.series?.occurrence;
+    let was: AssignmentTemplate = serde_json::from_value(old.template.clone()).ok()?;
+    if was.first_number.is_some() {
+        // `Problem set 3` is number 3 of `Problem set`, and stays that under another name.
+        let number =
+            |s: &str| s.rsplit_once(' ').and_then(|(name, n)| Some((name.to_string(), n.parse::<u32>().ok()?)));
+        let (_, n) = number(a.title.as_str())?;
+        t.first_number = Some(n);
+        if let Some((name, m)) = number(t.title.as_str())
+            && m == n
+        {
+            t.title = v.at(1, idazmahai_core::types::NonEmptyString::parse(name))?;
+        }
+    }
+    let mut offsets = old.offsets.clone();
+    offsets.due = due_after(a.opens_at, due).map(SpanVal);
+    let s = Series::try_new(
+        v.clock,
+        NewSeries {
+            target: old.target,
+            parent_id: old.parent_id,
+            template: serde_json::to_value(t).expect("plain data"),
+            offsets,
+            pattern: old.pattern.clone(),
+            anchor: from.to_datetime(old.anchor.time()),
+            end: old.end,
+            mode: old.mode,
+            horizon: Some(old.horizon),
+        },
+    );
+    Some((from, v.ok(None, s)?))
 }
 
 fn requirement_form(cx: &Ctx<'_>, r: Option<AnyCourseRequirement>) -> StoreResult<Form> {

@@ -1,7 +1,6 @@
 //! Series storage and generation.
 //!
-//! Targets implemented so far: Task and Event. Instances are ordinary records carrying a
-//! [`SeriesLink`]; `(series_id, occurrence)` is unique per table (**SE3**).
+//! Instances are ordinary records carrying a [`SeriesLink`]; `(series_id, occurrence)` is unique per table (**SE3**).
 
 use idazmahai_core::checklists::Checklist;
 use idazmahai_core::college::{AssignmentData, Course, CourseSessionData};
@@ -103,7 +102,8 @@ link_sql!(
 
 impl Repo for Series {
     const TABLE: &'static str = T;
-    const TYPED_API: Option<&'static str> = Some("create_series / skip_occurrence / stop_series / edit_future");
+    const TYPED_API: Option<&'static str> =
+        Some("create_series / skip_occurrence / stop_series / edit_future / change_course_series");
     async fn insert(tx: &mut WriteTx<'_>, v: &Self) -> StoreResult<()> {
         let (id, c, u, a, t) = meta_cols(&v.meta);
         let r = row(v);
@@ -735,6 +735,123 @@ impl<'s> WriteTx<'s> {
         }
         self.generate_series(new.meta.id).await?;
         Ok(new.meta.id)
+    }
+
+    /// Replaces a session or assignment series by `new` from `from` on ("this and following", with
+    /// new times, days and dates as well), or just ends it there. Untouched instances whose date
+    /// `new` still has are updated in place, so what was added to them stays; other untouched ones
+    /// are trashed. An instance that was edited on its own, attended, cancelled, handed in or
+    /// deleted, or a session that has begun, stays as it is, and `new` leaves its date out.
+    pub async fn change_course_series(&mut self, id: Id, from: Date, new: Option<&Series>) -> StoreResult<()> {
+        let s = self.series(id).await?;
+        let course = match new {
+            Some(n) if (n.target, n.parent_id) != (s.target, s.parent_id) => {
+                return Err(DomainError::rule("SE6", "a series stays with its course").into());
+            }
+            Some(n) => self.series_course(n).await?,
+            None => None,
+        };
+        let mut new = new.cloned().zip(course);
+        let (mut reused, mut dropped, mut kept) = (vec![], vec![], vec![]);
+        for i in self.instances_from(&s, from).await? {
+            let on = new.as_ref().is_some_and(|(n, _)| {
+                let until = |e: SeriesEnd| !matches!(e, SeriesEnd::Until(d) if i.occurrence > d);
+                n.pattern.matches(i.occurrence, n.anchor_date()) && until(n.end)
+            });
+            if !i.movable || self.has_begun(&s, i.id).await? {
+                kept.push(i.occurrence);
+            } else if on && !s.skipped.contains(&i.occurrence) {
+                reused.push(i);
+            } else {
+                dropped.push(i.id);
+            }
+        }
+        if let Some((n, course)) = &mut new {
+            kept.extend(s.skipped.iter().copied());
+            kept.extend(n.skipped.iter().copied());
+            kept.retain(|d| n.pattern.matches(*d, n.anchor_date()));
+            kept.sort();
+            kept.dedup();
+            n.skipped = kept;
+            n.validate(self.clock())?;
+            n.check_template(self.clock(), Some(course))?;
+            self.create_raw(n).await?;
+        }
+        for i in dropped {
+            self.trash_instance(&s, i).await?;
+        }
+        if let Some((n, course)) = &new {
+            for i in reused {
+                self.move_course_instance(n, course, i.id, i.occurrence).await?;
+            }
+        }
+        if from > s.anchor_date() {
+            let after = s.clone().try_stop(self.clock(), from)?;
+            self.save_raw("stop", &s, &after).await?;
+        } else {
+            let _: Series = self.trash(id).await?;
+        }
+        if let Some((n, _)) = &new {
+            self.generate_series(n.meta.id).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether this is a session that has started, or is over.
+    async fn has_begun(&mut self, s: &Series, id: Id) -> StoreResult<bool> {
+        if s.target != SeriesTarget::CourseSession {
+            return Ok(false);
+        }
+        let d = CourseSessionData::get(self.conn(), id)
+            .await?
+            .ok_or(StoreError::NotFound { record_type: "CourseSession", id })?;
+        Ok(d.start.to_zoned(d.tz.tz()).is_ok_and(|z| z.timestamp() <= self.clock().now()))
+    }
+
+    /// Gives an untouched session or assignment what the series `new` would make for `d`.
+    async fn move_course_instance(&mut self, new: &Series, course: &Course, id: Id, d: Date) -> StoreResult<()> {
+        let clock = self.store.clock.clone();
+        let clock = &*clock;
+        if new.target == SeriesTarget::CourseSession {
+            let b = CourseSessionData::get(self.conn(), id)
+                .await?
+                .ok_or(StoreError::NotFound { record_type: "CourseSession", id })?;
+            let f = new.build_session(clock, course, d)?.into_data();
+            let mut a = CourseSessionData {
+                kind: f.kind,
+                title: f.title,
+                start: f.start,
+                end: f.end,
+                tz: f.tz,
+                location: f.location,
+                series: f.series,
+                ..b.clone()
+            };
+            a.meta.touch(clock);
+            a.validate(clock.now())?;
+            return self.save_raw("edit_future", &b, &a).await;
+        }
+        let b = AssignmentData::get(self.conn(), id)
+            .await?
+            .ok_or(StoreError::NotFound { record_type: "Assignment", id })?;
+        let f = new.build_assignment(clock, course, d)?.into_data();
+        if f.due < b.due {
+            return Err(DomainError::rule("AG1", "an extension must move the due date later").into());
+        }
+        let mut a = AssignmentData {
+            title: f.title,
+            instructions: f.instructions,
+            due: f.due,
+            weight: f.weight,
+            tags: f.tags,
+            resources: f.resources,
+            series: f.series,
+            ..b.clone()
+        };
+        a.meta.touch(clock);
+        a.validate(clock.now())?;
+        self.check_weights(&a).await?;
+        self.save_raw("edit_future", &b, &a).await
     }
 
     /// Re-applies the new template/offsets to an untouched instance and links it to `new`.

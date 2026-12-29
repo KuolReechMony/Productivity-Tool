@@ -60,22 +60,21 @@ str_enum! {
     }
 }
 str_enum! {
-    /// The record type a series generates. Only `Task` and `Event` are implemented; the
-    /// others are reserved and rejected by [`Series::check_template`].
+    /// The record type a series generates.
     pub enum SeriesTarget {
         /// Generates [`Task`]s.
         Task,
         /// Generates [`Event`]s.
         Event,
-        /// Course sessions (not implemented yet).
+        /// Generates a course's sessions.
         CourseSession,
-        /// Assignments (not implemented yet).
+        /// Generates a course's assignments.
         Assignment,
-        /// Finance transactions, e.g. subscription billing (not implemented yet).
+        /// Finance transactions, e.g. subscription billing.
         Transaction,
-        /// Budget periods (not implemented yet).
+        /// Budget periods.
         Budget,
-        /// Checklist runs (not implemented yet).
+        /// Checklist runs.
         ChecklistRun,
     }
 }
@@ -92,7 +91,7 @@ str_enum! {
 
 impl Day {
     /// The weekday of `d` (relies on `ALL` being in Monday-first order).
-    fn of(d: Date) -> Self {
+    pub fn of(d: Date) -> Self {
         Self::ALL[d.weekday().to_monday_zero_offset() as usize]
     }
 }
@@ -271,7 +270,7 @@ impl Repeat {
 pub struct Series {
     /// Record header.
     pub meta: Meta,
-    /// What kind of record each occurrence becomes (only Task and Event are generated so far).
+    /// What kind of record each occurrence becomes.
     pub target: SeriesTarget,
     /// Course for sessions/assignments, Subscription for billing, Checklist for runs.
     pub parent_id: Option<Id>,
@@ -512,9 +511,12 @@ impl Series {
         })
     }
 
-    /// `stop(from)`: `stopped_at = from`, `end = Until(from − 1 day)`.
+    /// `stop(from)`: `stopped_at = from`, `end = Until(from − 1 day)`, or its own end if that is sooner.
     pub fn try_stop(self, clock: &dyn Clock, from: Date) -> DomainResult<Self> {
-        let until = from.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?;
+        let mut until = from.yesterday().map_err(|e| DomainError::invalid("date", e.to_string()))?;
+        if let SeriesEnd::Until(d) = self.end {
+            until = until.min(d);
+        }
         if until < self.anchor_date() {
             return Err(DomainError::rule("SE1", "stop after the first occurrence, or trash the series"));
         }
@@ -724,6 +726,15 @@ pub struct AssignmentTemplate {
     #[serde(default)]
     /// Weight of each instance (**AG5** is checked for the whole series).
     pub weight: Option<Percent>,
+    #[serde(default)]
+    /// Puts a number after each title, counting from this one (`Problem set 3`).
+    pub first_number: Option<u32>,
+    #[serde(default)]
+    /// Tags of each instance.
+    pub tags: Vec<Ref<Tag>>,
+    #[serde(default)]
+    /// Resources of each instance.
+    pub resources: Vec<Ref<Resource>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,13 +857,19 @@ impl Series {
     pub fn build_assignment(&self, clock: &dyn Clock, course: &Course, d: Date) -> DomainResult<Assignment<Pending>> {
         self.ensure(SeriesTarget::Assignment)?;
         let t: AssignmentTemplate = template(&self.template)?;
+        let title = match t.first_number {
+            Some(n) => NonEmptyString::parse(format!("{} {}", t.title.as_str(), n.saturating_add(self.index_of(d))))?,
+            None => t.title,
+        };
         let opens_at = self.occurrence_at(d);
         let due = shift(opens_at, Some(self.offsets.due.unwrap_or(SpanVal(jiff::Span::new().days(7)))))?;
         let a = Assignment::try_new(
             clock,
             course,
-            NewAssignment { title: t.title, instructions: t.instructions, opens_at, due, weight: t.weight },
-        )?;
+            NewAssignment { title, instructions: t.instructions, opens_at, due, weight: t.weight },
+        )?
+        .set_tags(clock, t.tags)?
+        .set_resources(clock, t.resources)?;
         Ok(a.with_series(self.link(d)))
     }
 

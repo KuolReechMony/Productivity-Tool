@@ -145,6 +145,7 @@ pub const fn usual(a: Action) -> &'static str {
         Extend | MoreServings => "+",
         Grade => "%",
         MakeTask | ToggleUnits | EnableTwoFactor | TestKey => "t",
+        StopRepeating => "Q",
         MarkNotNeeded => "N",
         FewerServings | RemoveLastViewing => "-",
         ResetServings => "=",

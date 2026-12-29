@@ -14,6 +14,7 @@ pub mod inventory;
 pub mod match_view;
 pub mod notifications;
 pub mod nutrition;
+pub mod schedule;
 pub mod stat_defs;
 pub mod tasks;
 pub mod trash;
