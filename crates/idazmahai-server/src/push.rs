@@ -111,14 +111,14 @@ impl Push {
         Ok(token)
     }
 
-    /// Wakes the phone at `device` for alert `alert`. `Ok(false)` if the app is gone from there.
+    /// Wakes the phone with the installation id `device` for alert `alert`. `Ok(false)` if the app is gone from there.
     pub fn wake(&self, device: &str, alert: i64) -> Result<bool> {
         let headers = [
             ("authorization".to_string(), format!("Bearer {}", self.access()?)),
             ("content-type".to_string(), "application/json".to_string()),
         ];
         let message = json!({"message": {
-            "token": device,
+            "fid": device,
             "data": {"alert": alert.to_string()},
             "android": {"priority": "HIGH", "ttl": "7200s"},
         }});
@@ -174,6 +174,7 @@ mod tests {
         assert_eq!(sent[1].0, "https://fcm.googleapis.com/v1/projects/p/messages:send");
         let m: Value = serde_json::from_str(&sent[1].1).unwrap();
         assert_eq!(m["message"]["data"], json!({"alert": "7"}));
+        assert_eq!(m["message"]["fid"], "phone");
         assert!(m["message"]["notification"].is_null());
     }
 

@@ -17,3 +17,6 @@ To try the app without touching your data, start it with `--data-dir` and an emp
   put it in the app menu with its icon. It needs a Vulkan driver and glibc 2.39 or newer (Fedora 40, Ubuntu 24.04).
 - **Windows:** unpack `idazmahai-windows-x86_64.zip` and run `idazmahai.exe`. It isn't signed, so
   Windows may ask before it opens.
+- **Android** (9 or newer): open `idazmahai-android.apk` on the phone. It needs the server.
+- **Server**, for a computer that is always on: `idazmahai-server-…`. `SERVER.md` in it says how to
+  set up the server, the Cloudflare Tunnel and the phone.

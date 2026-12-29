@@ -277,6 +277,8 @@ idazmahai-engine  everything an interface needs and no interface: the workspace 
                   search, actions, forms), every module's views, statistics and notifications,
                   paths, config, doctor/backup, feed clients and the sync worker (`feeds/`).
 idazmahai-app     the desktop app: draws the engine with gpui and passes on what is typed.
+idazmahai-server  the server: runs the engine's feeds and alerts on a database of its own and serves
+                  them over HTTP (axum) to the desktop app and the phone.
 xtask             `cargo xtask rule-coverage`.
 ```
 `core` depends on nothing in the workspace; `store` and `vault` depend only on `core`;
@@ -341,6 +343,18 @@ not run on a window's drawing thread.
 with a recorded double for tests; `feeds/call.rs` adds the key and logs the call;
 `bbs.rs`, `omdb.rs`, `openmeteo.rs` read the providers' JSON leniently; `jobs.rs` sets up the
 integrations, tracking lists and jobs and runs them; `worker.rs` is the background thread.
+
+### Server and phone
+Everything both sides must agree on is in the engine's `remote/`: `mod.rs` has what the desktop
+sends (`Snapshot`: what is due, everything dated, tracked films, places, options) and gets back
+(`News`: film changes made on the phone, and alerts), `client.rs` the desktop's side, `phone.rs` what
+the phone gets, and `alerts.rs` what is worth an alert. The desktop owns every record; the server keeps
+the last snapshot and changes nothing in it but films, which the desktop then does itself.
+
+While connected, the desktop's feed requests go through the server (`client::Through`), which
+answers from what it has or asks the provider. If the server can't answer, the desktop asks the
+provider itself. The phone keeps a connection open (server-sent events) while it is on screen and is
+otherwise woken through Firebase or looks every 15 minutes. `docs/SERVER.md` says how to set it all up.
 
 ### Tests
 Core tests run the rules with a fake clock; store tests open a fresh database per test and

@@ -1,0 +1,11 @@
+# For this user only: ~/.config/systemd/user/idazmahai-server.service (see docs/SERVER.md).
+[Unit]
+Description=Idazmahai server
+
+[Service]
+ExecStart=%h/.local/bin/idazmahai-server
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

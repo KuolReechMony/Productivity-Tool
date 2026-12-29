@@ -1,7 +1,7 @@
 name: ci
 
 # Minutes are limited, and Windows ones cost more than Linux ones. So experimental only gets the
-# Linux job; main also gets Windows and the release, and only after Linux has passed.
+# Linux and Android jobs; main also gets Windows and the release, and only after Linux has passed.
 on:
   push:
     branches: [main, experimental]
@@ -75,6 +75,51 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The phone app: tests, lint and the APK. Signed with the key in the repository's secrets, if there
+  # is one (docs/SERVER.md).
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: ./gradlew --console=plain testDebugUnitTest lintDebug
+      - name: Build the APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE: ${{ github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/key.jks"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/key.jks"
+          else
+            echo "Signed with a throwaway key: updates need the app uninstalled first." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          ./gradlew --console=plain --no-configuration-cache assembleRelease
+          rm -f "$RUNNER_TEMP/key.jks"
+          cp app/build/outputs/apk/release/app-release.apk ../idazmahai-android.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: idazmahai-android
+          path: idazmahai-android.apk
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-screens
+          path: android/app/build/screens
+          retention-days: 3
+
   windows:
     needs: linux
     if: github.ref == 'refs/heads/main'
@@ -117,31 +162,37 @@ jobs:
       - name: Libraries gpui links to
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
-      - run: cargo build --release --locked -p idazmahai-app
+      - run: cargo build --release --locked -p idazmahai-app -p idazmahai-server
       - name: Pack
         run: |
-          mkdir idazmahai
+          mkdir idazmahai idazmahai-server
           cp README.md idazmahai/
+          cp docs/SERVER.md idazmahai-server/
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/idazmahai.exe idazmahai/
+            cp target/release/idazmahai-server.exe idazmahai-server/
             7z a "idazmahai-${{ matrix.name }}.zip" idazmahai
+            7z a "idazmahai-server-${{ matrix.name }}.zip" idazmahai-server
           else
             cp target/release/idazmahai idazmahai/
             cp crates/idazmahai-app/assets/app/{install.sh,idazmahai.desktop,idazmahai.svg} idazmahai/
+            cp target/release/idazmahai-server crates/idazmahai-server/assets/idazmahai-server.service idazmahai-server/
             tar czf "idazmahai-${{ matrix.name }}.tar.gz" idazmahai
+            tar czf "idazmahai-server-${{ matrix.name }}.tar.gz" idazmahai-server
           fi
           ./idazmahai/idazmahai --version
+          ./idazmahai-server/idazmahai-server --version
       - uses: actions/upload-artifact@v7
         with:
           name: idazmahai-${{ matrix.name }}
-          path: idazmahai-${{ matrix.name }}.*
+          path: idazmahai-*${{ matrix.name }}.*
           if-no-files-found: error
           retention-days: 3
 
   # `rolling` always holds the newest main that passed everything. A version of its own is
   # released once, when the version in Cargo.toml goes up.
   release:
-    needs: [linux, windows, build]
+    needs: [linux, android, windows, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,6 +204,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: idazmahai-*
           merge-multiple: true
       - name: Publish
         run: |

@@ -31,7 +31,7 @@ pub struct Device {
     /// The mark of the password it logged in with ([`password_mark`]): another password logs
     /// every device out.
     pub password: String,
-    /// Where Firebase reaches it.
+    /// Its Firebase installation id, by which it is woken.
     #[serde(default)]
     pub push: Option<String>,
     /// When it logged in, in seconds since 1970.

@@ -4,6 +4,14 @@ An app for tasks, events, money, job search, school, recipes, wikis, checklists,
 belongings and live feeds (soccer, F1, films, weather), for Linux and Windows, written in Rust.
 Everything is stored locally; secrets are encrypted.
 
+| | |
+|---|---|
+| `crates/idazmahai-app` | the desktop app, for Linux and Windows |
+| `crates/idazmahai-server` | an optional server for a computer of your own: fetches the feeds once for all devices and sends alerts |
+| `android` | the phone app and its widgets: notifications, the calendar, sport, weather and films |
+
+[`docs/SERVER.md`](docs/SERVER.md) says how to set up the server and the phone.
+
 The desktop app, `crates/idazmahai-app`, is built with [gpui](https://www.gpui.rs) on top of
 `idazmahai-engine` and is **still in progress**: every module can be used, but some screens
 (statistics, security, app settings) aren't finished. It opens the database and `config.toml` of
@@ -66,9 +74,11 @@ cargo test --workspace
 cargo xtask rule-coverage --strict        # every rule in RULES has a rule_<id>_… test
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check                          # licences and advisories
+cd android && ./gradlew testDebugUnitTest lintDebug      # the phone app
 ```
 
-When a push to `main` passes all of them, GitHub publishes Linux and Windows builds: the `rolling`
+When a push to `main` passes all of them, GitHub publishes builds for Linux,
+Windows and Android: the `rolling`
 pre-release always holds the newest one, and a new `version` in `Cargo.toml` (after 0.3.0, the
 terminal app's last) also gets a release of its own.
 

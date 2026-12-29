@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Idazmahai</string>
+    <string name="calendar_widget">Two weeks</string>
+    <string name="calendar_widget_about">Everything with a date in the next two weeks</string>
+    <string name="sports_widget">Soccer and F1</string>
+    <string name="sports_widget_about">The next matches and races</string>
+</resources>

@@ -118,7 +118,7 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl App {
-    /// Opens the server's folder `dir`. The receiver is for [`App::sync`].
+    /// Opens the server's folder `dir`. The receiver is for [`App::sync_forever`].
     pub fn open(
         dir: &Path,
         clock: Arc<dyn Clock>,
