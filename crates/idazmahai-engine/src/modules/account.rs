@@ -655,15 +655,12 @@ fn contact_form(cx: &Ctx<'_>, p: Option<Contact>) -> StoreResult<Form> {
         names.check(v, 0, name.as_ref().map(|n| n.as_str()), |n| format!("you already have a contact called {n}"));
         emails.check(v, 1, email.as_ref().map(|e| e.as_str()), |n| format!("{n} has this e-mail address already"));
         phones.check(v, 2, phone.as_ref().map(|p| p.as_str()), |n| format!("{n} has this phone number already"));
-        // A number and its hours go together.
-        match (v.raw(2), v.raw(3)) {
-            (Some(_), None) => v.problem(Some(3), "add reachable hours for this phone number"),
-            (None, Some(_)) => v.problem(Some(2), "add the phone number for these hours"),
-            _ => {}
+        if v.raw(2).is_none() && v.raw(3).is_some() {
+            v.problem(Some(2), "add the phone number for these hours");
         }
         v.stop()?;
         let name = name?;
-        let phone = phone.zip(hours);
+        let phone = phone.map(|p| (p, hours));
         let after = match &p {
             None => v.ok(None, Contact::try_new(c, name, email, phone))?,
             Some(p) => {

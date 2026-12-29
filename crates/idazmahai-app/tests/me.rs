@@ -54,14 +54,14 @@ fn a_time_zone_is_picked_from_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_contact_needs_hours_with_its_number(cx: &mut TestAppContext) {
+fn a_contact_s_hours_are_optional(cx: &mut TestAppContext) {
     let ui = open("Contacts", Recorded::new(), cx);
     ui.press("n", cx);
     ui.input("Iker Zubizarreta", cx);
     ui.press("tab", cx);
     ui.input("iker@", cx);
-    ui.press("tab", cx);
-    ui.input("+34 629 140 773", cx);
+    ui.press("tab tab", cx);
+    ui.input("Mo-Fr 09:00-18:00", cx);
     ui.press("ctrl-s", cx);
     let problems = ui.read(cx, |s| {
         s.ws.form.as_ref().unwrap().problems.iter().map(|p| (p.field, p.message.clone())).collect::<Vec<_>>()
@@ -70,12 +70,13 @@ fn a_contact_needs_hours_with_its_number(cx: &mut TestAppContext) {
         problems,
         [
             (Some(1), "this is not a valid e-mail address".into()),
-            (Some(3), "add reachable hours for this phone number".into())
+            (Some(2), "add the phone number for these hours".into())
         ]
     );
-    ui.press("tab", cx);
-    ui.input("Mo-Fr 09:00-18:00", cx);
-    ui.press("shift-tab shift-tab", cx);
+    // The number is enough without the hours.
+    ui.press("ctrl-a backspace shift-tab", cx);
+    ui.input("+34 629 140 773", cx);
+    ui.press("shift-tab", cx);
     ui.input("example.com", cx);
     ui.press("ctrl-s", cx);
     assert_eq!(cell(&ui, "Iker Zubizarreta", 1, cx), "iker@example.com");
