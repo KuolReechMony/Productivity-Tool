@@ -17,6 +17,28 @@ use super::http::Http;
 use super::jobs::{self, Outcome};
 use crate::data::Db;
 
+/// One title search that can be sent to another thread. It opens its own database connection,
+/// like the worker, and holds a copy of the data key only until it is done.
+pub struct FilmSearch {
+    path: PathBuf,
+    clock: Arc<dyn Clock>,
+    http: Arc<dyn Http>,
+    key: DataKey,
+}
+
+impl FilmSearch {
+    /// A search with the key and transport of `net`.
+    pub fn new(db: &Db, clock: Arc<dyn Clock>, net: &Net) -> Self {
+        Self { path: db.path().to_path_buf(), clock, http: net.http.clone(), key: net.key.clone() }
+    }
+
+    /// Asks the provider and waits for its answer.
+    pub fn run(self, title: &str) -> Result<Vec<super::omdb::Hit>, String> {
+        let db = Db::open(&self.path, self.clock).map_err(|e| format!("{e:#}"))?;
+        jobs::search_films(&db, &Net::new(self.http, self.key), title.trim())
+    }
+}
+
 /// Requests to the worker.
 pub enum Cmd {
     /// Run the jobs of one feed (`Some`) or of all (`None`) now, whatever the schedule.

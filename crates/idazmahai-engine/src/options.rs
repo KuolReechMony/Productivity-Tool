@@ -122,6 +122,7 @@ pub fn of(m: &ModuleDef) -> Vec<Choice> {
     let mut out = match m.module {
         Module::Nutrition => modules::nutrition::options(),
         Module::Wikis => modules::wikis::options(),
+        Module::College => modules::college::options(),
         _ => vec![],
     };
     let tabs = m.views.iter().map(|v| v.name().to_string()).collect();
