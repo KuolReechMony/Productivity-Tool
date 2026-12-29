@@ -5,7 +5,7 @@ use std::ops::Range;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Div, FontWeight, Window, div, px, uniform_list};
 use idazmahai_engine::action::Action;
-use idazmahai_engine::screen::{Cell, Col, Look, Tone, W};
+use idazmahai_engine::screen::{Cell, Col, Look, Show, Tone, W};
 
 use crate::shell::Shell;
 use crate::theme::*;
@@ -15,7 +15,11 @@ use crate::widgets::*;
 fn slot(c: &Col) -> Div {
     let d = div().flex().items_center().px_3().overflow_hidden();
     let d = match c.width {
-        W::Fixed(n) => d.w(px(f32::from(n) * 7.4 + 24.)).flex_shrink(1.),
+        // Where there is no room for all, the columns that are always shown stay whole.
+        W::Fixed(n) => {
+            let shrink = if c.show == Show::Always { 0. } else { 1. };
+            d.w(px(f32::from(n) * 7.4 + 24.)).flex_shrink(shrink)
+        }
         W::Flex(n) => d.flex_1().min_w(px(f32::from(n) * 7.4)),
     };
     if c.look == Look::Number { d.justify_end() } else { d }
