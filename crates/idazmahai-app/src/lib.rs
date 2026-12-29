@@ -18,6 +18,7 @@ pub mod keys;
 pub mod modules;
 pub mod palette;
 pub mod shell;
+pub mod states;
 pub mod table;
 pub mod theme;
 pub mod widgets;

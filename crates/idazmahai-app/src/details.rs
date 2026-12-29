@@ -19,8 +19,13 @@ const BUTTONS: usize = 4;
 impl Shell {
     /// The right panel of a view.
     pub fn right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.attached.is_none()
+            && let Some(own) = self.ui().side(self, window, cx)
+        {
+            return own;
+        }
         let Some(item) = self.ws.selected().cloned() else {
-            return div().size_full().flex().child(empty("Nothing selected")).into_any_element();
+            return self.nothing_selected();
         };
         if let Some((kind, row)) = self.attached {
             let list = self.attachments().into_iter().find(|(k, _)| *k == kind).map(|(_, v)| v).unwrap_or_default();

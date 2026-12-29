@@ -20,6 +20,8 @@ pub struct Config {
     pub data: Data,
     /// Columns switched on or off, per table (see [`crate::columns`]).
     pub columns: crate::columns::Tables,
+    /// The other choices of each module's settings (see [`crate::options`]).
+    pub options: crate::options::Values,
 }
 
 /// `[security]` settings.

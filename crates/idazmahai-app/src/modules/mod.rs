@@ -25,6 +25,16 @@ use idazmahai_engine::screen::Item;
 
 use crate::shell::Shell;
 
+/// A row that a module adds to its Settings tab.
+pub struct Setting {
+    /// Its name.
+    pub name: &'static str,
+    /// What it does, in a sentence.
+    pub about: &'static str,
+    /// What it is now.
+    pub value: String,
+}
+
 /// How one module differs from the shared layout. Each method returns `None` (or `false`) for
 /// "as usual", so a module overrides only what it needs, and can check [`Shell::view_name`] to do it
 /// in one tab only.
@@ -39,6 +49,10 @@ pub trait ModuleUi {
     }
     /// A bar between the tabs and the table (filters, a unit switch).
     fn toolbar(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// The whole right panel, whether or not a row is selected (a list of the week's events).
+    fn side(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
         None
     }
     /// The right panel for the selected row, instead of its saved values and history. The
@@ -62,6 +76,21 @@ pub trait ModuleUi {
     ) -> Option<AnyElement> {
         None
     }
+    /// Keys to show first in the status bar and in the list of keys, as in [`crate::keys::TABLE`].
+    fn hints(&self, _shell: &Shell) -> Vec<(&'static str, &'static str)> {
+        vec![]
+    }
+    /// What the left of the status bar says, instead of the number of rows and the selection.
+    fn status(&self, _shell: &Shell) -> Option<String> {
+        None
+    }
+    /// Settings that aren't columns or config values (a saved place), listed under the module's
+    /// options. Pressing one calls [`ModuleUi::press_setting`] with its place in the list.
+    fn settings(&self, _shell: &Shell) -> Vec<Setting> {
+        vec![]
+    }
+    /// One of [`ModuleUi::settings`] was pressed.
+    fn press_setting(&self, _shell: &mut Shell, _i: usize, _window: &mut Window, _cx: &mut Context<Shell>) {}
     /// A key, named as in [`crate::keys::name`], before the table sees it. True if it was used.
     /// Not called while a form, a question or the search has the keys.
     fn key(&self, _shell: &mut Shell, _key: &str, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {

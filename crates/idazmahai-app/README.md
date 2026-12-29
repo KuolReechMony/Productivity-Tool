@@ -51,9 +51,27 @@ method has a default that means "as usual":
 | `extra` | a block under the saved values, such as figures or steps |
 | `details` | a right panel of its own |
 | `key` | keys that only this module has |
+| `side` | the whole right panel, also when no row is selected |
+| `hints` | keys to show in the status bar and the list of keys |
+| `status` | what the left of the status bar says |
+| `settings`, `press_setting` | rows of the Settings tab that aren't columns or options (a saved place) |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.
 A module that needs more room becomes a folder (`src/modules/events/mod.rs`, …).
+
+## Settings of a module
+
+The Settings tab lists the columns of the module's tables, then its options. Every module has
+"Default tab" and "Default sort". To add one, write an `options()` in the engine's module file and
+add it to `of` in `crates/idazmahai-engine/src/options.rs`:
+
+```rust
+Choice::new("currency", "Default currency", "For amounts typed without one.", Allowed::Typed(Kind::Currency))
+```
+
+A view reads what was chosen with `cx.options.get(Module::Finance, "currency")`, `None` being the
+default. `Choice::under("Heading")` puts options in a list of their own. A module with several
+tables gets a section for each, which folds.
 
 ## Rules
 
@@ -72,5 +90,5 @@ A module that needs more room becomes a folder (`src/modules/events/mod.rs`, …
 
 Stay in `src/modules/<module>.rs` here and `src/modules/<module>.rs` in the engine. The shared
 files (`shell.rs`, `table.rs`, `details.rs`, `form.rs`, `keys.rs`, `modules/common.rs`) belong to
-everyone: keep a change there small, and general rather than for one module. Add tests of a
-module's screens as `tests/<module>.rs`, not to `tests/ui.rs`.
+everyone, as do `states.rs`, `palette.rs` and `column_settings.rs`: keep a change there small, and general rather than for one module. Add tests of a
+module's screens as `tests/<module>.rs`, not to `tests/ui.rs`; `tests/common` drives the app by keys.
