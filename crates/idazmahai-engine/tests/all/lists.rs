@@ -175,6 +175,9 @@ fn food_that_expires_is_listed_until_it_is_used_up() {
         t.answer(day);
         t.ok();
     }
+    t.go(Module::Notifications, "Calendar");
+    let food = t.ws.rows.iter().filter(|r| r.cells[1].text == "Food expires");
+    assert_eq!(food.map(|r| r.cells[0].text.as_str()).collect::<Vec<_>>(), ["2026-12-14", "2026-12-16"]);
     t.go(Module::Notifications, "Food");
     assert_eq!((t.cell(0, 0), t.cell(0, 2), t.cell(0, 3)), ("Today", "Food expiring", "Bread"));
     t.done(Action::UseUp);

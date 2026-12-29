@@ -1,5 +1,5 @@
 //! Everything with a date in one calendar: tasks, events, course sessions, assignments, money,
-//! deadlines, checklist steps, documents, lent items, matches and race weekends. [`between`]
+//! deadlines, checklist steps, food, documents, lent items, matches and race weekends. [`between`]
 //! lists it, for the Calendar of Notifications here and for the calendar on the phone, which
 //! shows no more than what an [`Entry`] has: what it is, when, its type and where.
 
@@ -17,6 +17,7 @@ use idazmahai_core::finance::{
     SubscriptionStatus,
 };
 use idazmahai_core::inventory::{Document, LentItemData};
+use idazmahai_core::nutrition::Grocery;
 use idazmahai_core::settings::Module;
 use idazmahai_core::tasks::{TaskData, TaskStatus, TzName};
 use idazmahai_core::time::{Date, DateTime, Span, Time, Timestamp, instant};
@@ -172,6 +173,12 @@ pub fn between(cx: &Ctx<'_>, from: Timestamp, to: Timestamp) -> StoreResult<Vec<
     for d in all::<Document>(cx, false)? {
         if let Some(on) = d.expires {
             let e = entry(Module::Inventory, "Documents", d.meta.id, "Document expires", d.title.as_str(), day(on));
+            push(Entry { all_day: true, ..e });
+        }
+    }
+    for g in all::<Grocery>(cx, false)? {
+        for on in g.at_home().filter_map(|p| p.expires_on) {
+            let e = entry(Module::Nutrition, "Groceries", g.meta.id, "Food expires", g.title.as_str(), day(on));
             push(Entry { all_day: true, ..e });
         }
     }
