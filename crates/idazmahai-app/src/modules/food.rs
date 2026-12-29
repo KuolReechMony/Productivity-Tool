@@ -268,9 +268,8 @@ impl ModuleUi for Ui {
     fn form_body(&self, shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
         let mut field = |i: usize| shell.form_field(i, cx);
         let left = div()
-            .w(relative(0.4))
             .flex_none()
-            .pr_4()
+            .map(|d| if narrow() { d.pb_4() } else { d.w(relative(0.4)).pr_4() })
             .flex()
             .flex_col()
             .gap_2()
@@ -279,17 +278,15 @@ impl ModuleUi for Ui {
             .child(div().flex().gap_2().children(NUMBERS.map(|n| div().flex_1().min_w_0().child(field(n.0)))))
             .children(REST.map(&mut field));
         let right = div()
-            .flex_1()
             .min_w_0()
-            .pl_4()
-            .border_l_1()
+            .map(|d| if narrow() { d.flex_none().pt_4().border_t_1() } else { d.flex_1().pl_4().border_l_1() })
             .border_color(line())
             .flex()
             .flex_col()
             .gap_4()
             .child(field(nutrition::INGR))
             .child(field(nutrition::STEPS));
-        Some(div().flex().min_h_full().child(left).child(right).into_any_element())
+        Some(div().flex().when(narrow(), |d| d.flex_col()).min_h_full().child(left).child(right).into_any_element())
     }
 
     fn form_share(&self, _: &Shell) -> Option<f32> {

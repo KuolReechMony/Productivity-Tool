@@ -1,12 +1,15 @@
 //! Events: Upcoming · Today · Past · Cancelled · Calendar (one week at a time).
+//!
+//! The Calendar also has the week's course sessions. Their rows, actions and form are School's own.
 
 use std::cell::{Cell as Slot, RefCell};
 use std::collections::HashMap;
 
 use idazmahai_core::Id;
+use idazmahai_core::college::{CourseSessionData, SessionStatus};
 use idazmahai_core::events::{AnyEvent, Event, EventData, EventState, EventStatus, NewEvent};
 use idazmahai_core::settings::Module;
-use idazmahai_core::time::{Clock, Date, DateTime, Span, Time, Timestamp};
+use idazmahai_core::time::{Clock, Date, DateTime, Span, Time, Timestamp, instant};
 use idazmahai_store::StoreResult;
 
 use super::common::*;
@@ -20,8 +23,12 @@ use crate::screen::*;
 
 /// Key of the option for the day weeks start on.
 const WEEK_STARTS: &str = "week_starts";
-/// Key of the option for the hours the calendar shows.
-const HOURS: &str = "hours";
+/// Key of the option for the hours the calendar opens with.
+const OPENS: &str = "calendar_opens";
+/// Its value for all of the day.
+const WHOLE_DAY: &str = "Whole day";
+/// The record name of a course session, whose rows come from School.
+pub const SESSION: &str = "CourseSession";
 /// The day after which the week's number is counted: a week belongs to the year of its Thursday.
 const THURSDAY: i64 = 3;
 
@@ -36,10 +43,10 @@ pub fn options() -> Vec<Choice> {
             pick(&["Monday", "Sunday"]),
         ),
         Choice::new(
-            HOURS,
-            "Visible hours",
-            "The hours the calendar shows. It shows more in a week that has an event outside them.",
-            pick(&["08:00 – 20:00", "06:00 – 22:00", "00:00 – 24:00"]),
+            OPENS,
+            "Calendar opens with",
+            "The hours in view when you open the calendar. The rest of the day is a scroll or a key away.",
+            pick(&["07:00 – 17:00", WHOLE_DAY]),
         ),
     ]
 }
@@ -53,13 +60,9 @@ pub fn week_of(day: Date, options: &Options) -> Date {
     day.saturating_sub(Span::new().days(i64::from(back)))
 }
 
-/// The hours the calendar shows, first and last (exclusive).
-pub fn visible_hours(options: &Options) -> (i8, i8) {
-    match options.get(Module::Events, HOURS) {
-        Some("06:00 – 22:00") => (6, 22),
-        Some("00:00 – 24:00") => (0, 24),
-        _ => (8, 20),
-    }
+/// Whether the calendar opens with the whole day in view, and not only its working hours.
+pub fn opens_whole(options: &Options) -> bool {
+    options.get(Module::Events, OPENS) == Some(WHOLE_DAY)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,10 @@ impl Week {
     /// Its last day.
     pub fn last(&self) -> Date {
         self.first().saturating_add(Span::new().days(6))
+    }
+    /// Whether something between `start` and `end` is in it.
+    fn has(&self, start: DateTime, end: DateTime) -> bool {
+        start.date() <= self.last() && end > self.first().to_datetime(Time::midnight())
     }
     /// Its number in the year.
     pub fn number(&self) -> i8 {
@@ -131,13 +138,19 @@ pub struct Events {
     which: Which,
     /// Only used by the Calendar.
     week: Week,
+    /// School's list of course sessions, for the Calendar.
+    sessions: Option<Box<dyn View>>,
 }
 
 /// The Events sub-views.
 pub fn views() -> Vec<Box<dyn View>> {
     [Which::Upcoming, Which::Today, Which::Past, Which::Cancelled, Which::Calendar]
         .into_iter()
-        .map(|which| Box::new(Events { which, week: Week::default() }) as Box<dyn View>)
+        .map(|which| {
+            let mut school = super::college::views().into_iter();
+            let sessions = (which == Which::Calendar).then(|| school.find(|v| v.name() == "Sessions")).flatten();
+            Box::new(Events { which, week: Week::default(), sessions }) as Box<dyn View>
+        })
         .chain([super::recurring::events()])
         .collect()
 }
@@ -244,6 +257,48 @@ fn item(e: &EventData, c: &dyn Clock, n: &Names) -> Item {
     }
 }
 
+impl Events {
+    /// The view that a row is from, if it isn't an event.
+    fn school(&self, it: Option<&Item>) -> Option<&dyn View> {
+        it.filter(|i| i.record == SESSION).and(self.sessions.as_deref())
+    }
+
+    /// The course sessions of the week, as rows of this table, with when they start and end.
+    fn course_sessions(&self, cx: &Ctx<'_>, archived: bool, n: &Names) -> StoreResult<Vec<(Item, DateTime, DateTime)>> {
+        let Some(view) = &self.sessions else { return Ok(vec![]) };
+        let here = |t: Timestamp| t.to_zoned(cx.clock.tz()).datetime();
+        let mut found: HashMap<Id, (CourseSessionData, DateTime, DateTime)> = HashMap::new();
+        for s in all::<CourseSessionData>(cx, archived)? {
+            let (a, b) = (here(instant(s.start, &s.tz.tz())), here(s.end_at()));
+            if s.status != SessionStatus::Cancelled && self.week.has(a, b) {
+                found.insert(s.meta.id, (s, a, b));
+            }
+        }
+        if found.is_empty() {
+            return Ok(vec![]);
+        }
+        let row = |mut i: Item| {
+            let (s, a, b) = found.remove(&i.id)?;
+            let length = s.end.duration_since(s.start).as_mins();
+            let links = s.resources.len();
+            i.cells = vec![
+                Cell::keyed(dt(s.start), dt_key(s.start)),
+                Cell::text(i.title.clone()),
+                Cell::text(i.status.clone()).tone(i.glyph.1),
+                Cell::keyed(fmt_span(&s.start.until(s.end).unwrap_or_default()), Key::Num(length as f64)).dim(),
+                Cell::text(n.opt(&s.location)).dim(),
+                Cell::text("").dim(),
+                Cell::keyed(dt(s.end), dt_key(s.end)).dim(),
+                Cell::text(s.tz.as_str()).dim(),
+                Cell::keyed(if links == 0 { String::new() } else { links.to_string() }, Key::Num(links as f64)).dim(),
+                when(cx.clock, Some(s.meta.created_at)),
+            ];
+            Some((i, a, b))
+        };
+        Ok(view.load(cx, archived)?.into_iter().filter_map(row).collect())
+    }
+}
+
 impl View for Events {
     fn name(&self) -> &'static str {
         match self.which {
@@ -280,7 +335,6 @@ impl View for Events {
         let here = |t: Timestamp| t.to_zoned(c.tz()).datetime();
         let first = week_of(self.week.day.get().unwrap_or(today), cx.options);
         self.week.first.set(first);
-        let last = self.week.last();
         let mut v: Vec<&EventData> = evs
             .iter()
             .filter(|e| match self.which {
@@ -289,19 +343,20 @@ impl View for Events {
                 Which::Upcoming => e.end_at() > now,
                 Which::Today => e.start.date() <= today && e.end.date() >= today,
                 Which::Past => e.end_at() <= now,
-                Which::Calendar => {
-                    here(e.start_at()).date() <= last && here(e.end_at()) > first.to_datetime(Time::midnight())
-                }
+                Which::Calendar => self.week.has(here(e.start_at()), here(e.end_at())),
             })
             .collect();
         match self.which {
             Which::Upcoming | Which::Today => v.sort_by_key(|e| e.start),
-            Which::Calendar => v.sort_by_key(|e| (e.start_at(), e.end_at())),
             _ => v.sort_by_key(|e| std::cmp::Reverse(e.start)),
         }
         if self.which == Which::Calendar {
-            *self.week.times.borrow_mut() =
-                v.iter().map(|e| (e.meta.id, (here(e.start_at()), here(e.end_at())))).collect();
+            let event = |e: &EventData| (item(e, c, &n), here(e.start_at()), here(e.end_at()));
+            let mut rows: Vec<_> = v.into_iter().map(event).collect();
+            rows.extend(self.course_sessions(cx, archived, &n)?);
+            rows.sort_by_key(|(_, a, b)| (*a, *b));
+            *self.week.times.borrow_mut() = rows.iter().map(|(i, a, b)| (i.id, (*a, *b))).collect();
+            return Ok(rows.into_iter().map(|r| r.0).collect());
         }
         Ok(v.into_iter().map(|e| item(e, c, &n)).collect())
     }
@@ -318,6 +373,11 @@ impl View for Events {
         ]
     }
     fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        if let Some(v) = self.school(it) {
+            let mut k = v.actions_for(it);
+            k.push((Action::OpenInModule, "open in School"));
+            return k;
+        }
         let state = it.and_then(|i| State::ALL.into_iter().find(|s| s.name() == i.status));
         state.map(State::actions).unwrap_or_default()
     }
@@ -342,10 +402,19 @@ impl View for Events {
         form(cx, None, slot).map(Some)
     }
     fn edit_form(&self, cx: &Ctx<'_>, it: &Item) -> StoreResult<Option<Form>> {
+        if let Some(v) = self.school(Some(it)) {
+            return v.edit_form(cx, it);
+        }
         let id = it.id;
         form(cx, Some(cx.db.peek(async |tx| tx.load_event(id).await)?), None).map(Some)
     }
     fn act(&self, cx: &Ctx<'_>, action: Action, it: Option<&Item>) -> Act {
+        if let Some(v) = self.school(it) {
+            return match (action, it) {
+                (Action::OpenInModule, Some(i)) => Act::Open { module: Module::College, view: "Sessions", id: i.id },
+                _ => v.act(cx, action, it),
+            };
+        }
         let Some(it) = it else { return Act::Unhandled };
         let c = cx.clock;
         match action {
@@ -371,6 +440,9 @@ impl View for Events {
             },
             _ => Act::Unhandled,
         }
+    }
+    fn answer(&self, cx: &Ctx<'_>, tag: &'static str, it: Option<&Item>, text: &str) -> Act {
+        self.school(it).map_or(Act::Unhandled, |v| v.answer(cx, tag, it, text))
     }
 }
 

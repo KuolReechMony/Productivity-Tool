@@ -28,3 +28,4 @@ pub mod stats;
 pub mod table;
 pub mod theme;
 pub mod widgets;
+pub mod window;

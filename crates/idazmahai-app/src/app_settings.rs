@@ -542,7 +542,7 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(220.))
+            .w(px(if narrow() { 150. } else { 220. }))
             .h_full()
             .bg(bar())
             .border_r_1()
@@ -644,7 +644,12 @@ impl Shell {
                             .children(middle),
                     ),
             )
-            .child(div().w(relative(0.32)).h_full().children(rows.get(self.app.row).map(|r| self.setting_about(r))))
+            .child(
+                div()
+                    .w(relative(if narrow() { 0.27 } else { 0.32 }))
+                    .h_full()
+                    .children(rows.get(self.app.row).map(|r| self.setting_about(r))),
+            )
             .into_any_element()
     }
 
@@ -691,6 +696,8 @@ impl Shell {
             .justify_between()
             .gap_4()
             .px_4()
+            // The control goes below its name where there is no room beside it.
+            .when(narrow() && !small, |d| d.flex_col().items_start().gap_2())
             .map(|d| if small { d.min_h(ROW) } else { d.py_3() })
             .border_b_1()
             .border_color(line())

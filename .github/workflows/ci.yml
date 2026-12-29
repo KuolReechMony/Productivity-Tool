@@ -1,12 +1,17 @@
 name: ci
+
+# Minutes are limited, and Windows ones cost more than Linux ones. So experimental only gets the
+# Linux job; main also gets Windows and the release, and only after Linux has passed.
 on:
   push:
-  pull_request:
+    branches: [main, experimental]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
 
 # A newer push to a branch replaces its older run.
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,81 +20,76 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
-  # Formatting needs no build, so it runs on its own. A formatting slip then no longer
-  # fails the build job before it can save the cargo cache.
-  fmt:
+  # Every check, in one job: each job is billed as whole minutes and sets itself up again.
+  linux:
     runs-on: ubuntu-latest
     steps:
+      # Both branches are often pushed with the same commit, which main's own run checks.
+      - name: Is this commit on main already?
+        id: main
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" ]; then
+            echo "checked=true" >> "$GITHUB_OUTPUT"
+            echo "main has this commit, so its run checks it." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@v7
+        if: steps.main.outputs.checked != 'true'
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.main.outputs.checked != 'true'
         with:
-          components: rustfmt
+          components: rustfmt, clippy, llvm-tools-preview
       - run: cargo fmt --all --check
-
-  # Licences, RustSec advisories, wildcard/duplicate bans, sources (deny.toml).
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
-  # Line coverage, reported in the job summary (not a gate).
-  coverage:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
+        if: steps.main.outputs.checked != 'true'
       - uses: Swatinem/rust-cache@v2
+        if: steps.main.outputs.checked != 'true'
         with:
+          # Only main saves caches, and every branch uses them, so that other branches can't push
+          # them out of the 10 GB there is.
           shared-key: coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@cargo-llvm-cov
-      - name: Libraries gpui links to
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
-      - run: cargo llvm-cov --workspace --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
-
-  test:
-    strategy:
-      # Let every OS finish (and save its cache) even if another one fails.
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      # The tests link the whole desktop app many times over, which can fill the runner's disk.
-      - name: Make room on the disk
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        if: steps.main.outputs.checked != 'true'
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # One cache per OS, shared by every branch: branches restore main's cache and
-          # only main writes it, so feature branches can't evict it from the 10 GB quota.
-          shared-key: ${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          tool: cargo-deny,cargo-llvm-cov
+      - name: Licences, advisories and sources (deny.toml)
+        if: steps.main.outputs.checked != 'true'
+        run: cargo deny check
       - name: Libraries gpui links to
-        if: matrix.os == 'ubuntu-latest'
+        if: steps.main.outputs.checked != 'true'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Every rule has a test
+        if: steps.main.outputs.checked != 'true'
+        run: cargo xtask rule-coverage --strict
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --workspace
-      # Every public item is documented (missing_docs is denied by clippy above); this also
-      # catches broken intra-doc links. Linux only: the docs are the same on every OS.
-      - if: matrix.os == 'ubuntu-latest'
+        if: steps.main.outputs.checked != 'true'
+      - name: Tests, with their coverage in the summary
+        if: steps.main.outputs.checked != 'true'
+        shell: bash
+        run: cargo llvm-cov --workspace --summary-only | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Links in the docs
+        if: steps.main.outputs.checked != 'true'
         run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      # Every rule in idazmahai_core::rules::RULES needs a test named rule_<id>_…, and no test
-      # may name an unknown id.
-      - run: cargo xtask rule-coverage --strict
 
-  # The app as people get it. Only main is released; built beside the checks to save time, and
-  # published below once they have all passed.
+  windows:
+    needs: linux
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-latest
+      - run: cargo test --workspace
+
+  # The app as people get it. Only main is released.
   build:
+    needs: linux
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     strategy:
       matrix:
@@ -127,6 +127,7 @@ jobs:
             7z a "idazmahai-${{ matrix.name }}.zip" idazmahai
           else
             cp target/release/idazmahai idazmahai/
+            cp crates/idazmahai-app/assets/app/{install.sh,idazmahai.desktop,idazmahai.svg} idazmahai/
             tar czf "idazmahai-${{ matrix.name }}.tar.gz" idazmahai
           fi
           ./idazmahai/idazmahai --version
@@ -140,7 +141,7 @@ jobs:
   # `rolling` always holds the newest main that passed everything. A version of its own is
   # released once, when the version in Cargo.toml goes up.
   release:
-    needs: [fmt, deny, coverage, test, build]
+    needs: [linux, windows, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

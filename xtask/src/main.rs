@@ -2,7 +2,8 @@
 //!
 //! Rule coverage: every rule in `idazmahai_core::rules::RULES` must have at least one test
 //! whose name contains `rule_<id>_` (lower-case, `-` → `_`). Prints a table; `--strict` exits
-//! non-zero when any rule is uncovered or a test names an id that is not in the list.
+//! non-zero when any rule is uncovered, a test names an id that is not in the list, or a file in
+//! `tests/all` is missing from its `main.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -84,9 +85,30 @@ fn rule_coverage(args: &[String]) {
     if !missing.is_empty() {
         println!("missing: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
     }
-    if strict && (!missing.is_empty() || !stale.is_empty()) {
+    let unused = unused_tests(&root.join("crates"));
+    if !unused.is_empty() {
+        println!("test files that don't run, add them to the main.rs beside them: {}", unused.join(", "));
+    }
+    if strict && !(missing.is_empty() && stale.is_empty() && unused.is_empty()) {
         std::process::exit(1);
     }
+}
+
+/// Files in a crate's `tests/all` that its `main.rs` doesn't name: they would never be compiled.
+fn unused_tests(crates: &Path) -> Vec<String> {
+    let mut out = vec![];
+    for c in fs::read_dir(crates).into_iter().flatten().flatten() {
+        let all = c.path().join("tests/all");
+        let main = fs::read_to_string(all.join("main.rs")).unwrap_or_default();
+        for f in fs::read_dir(&all).into_iter().flatten().flatten().map(|f| f.path()) {
+            let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let rust = f.extension().is_some_and(|x| x == "rs");
+            if rust && name != "main" && !main.lines().any(|l| l == format!("mod {name};")) {
+                out.push(f.display().to_string());
+            }
+        }
+    }
+    out
 }
 
 /// The letter prefix of a rule ID (`FT10` → `FT`), for `--only`.

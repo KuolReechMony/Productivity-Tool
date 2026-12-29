@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Idazmahai
+Comment=A keyboard-first productivity app
+Exec=idazmahai
+Icon=idazmahai
+Terminal=false
+Categories=Office;ProjectManagement;
+StartupWMClass=idazmahai

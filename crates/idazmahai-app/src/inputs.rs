@@ -565,7 +565,7 @@ impl OwnInput for Stepper {
             let (line, step, range) = (self.line.clone(), self.step, (self.least, self.most));
             div()
                 .id((id, i))
-                .px_2()
+                .px(px(6.))
                 .flex_none()
                 .cursor_pointer()
                 .text_color(dim())
@@ -590,7 +590,7 @@ impl OwnInput for Stepper {
             .bg(if look.bad { error_bg() } else { raised() })
             .font_family(MONO)
             .child(press("less", "−", false, cx))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.line).appearance(false)))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.line).appearance(false).px_0()))
             .child(press("more", "+", true, cx))
             .into_any_element()
     }
