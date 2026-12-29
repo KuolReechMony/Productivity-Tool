@@ -133,7 +133,7 @@ impl View for Recipes {
         vec![
             always("Title", W::Flex(16)),
             always("Time", W::Fixed(7)),
-            on("Serves", W::Fixed(6)),
+            on("Serves", W::Fixed(6)).number(),
             on("Tags", W::Fixed(16)),
             on("Last cooked", W::Fixed(16)),
         ]

@@ -185,7 +185,7 @@ impl View for Items {
             Which::Assets => vec![
                 always("Title", W::Flex(16)),
                 on("Location", W::Fixed(16)),
-                on("Documents", W::Fixed(5)),
+                on("Documents", W::Fixed(5)).number(),
                 on("Tags", W::Fixed(16)),
             ],
             Which::Documents => vec![

@@ -62,6 +62,10 @@ fn status_name(t: &TaskData, c: &dyn Clock) -> String {
 fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> Item {
     let overdue = t.is_overdue(c);
     let mut d = vec![Detail::Heading(t.title.as_str().into()), Detail::Gap];
+    if let Some(desc) = &t.description {
+        d.push(Detail::Markdown(desc.as_str().into()));
+        d.push(Detail::Gap);
+    }
     d.push(Detail::Kv("Status".into(), status_name(t, c), glyph(t, c).1));
     d.push(Detail::Kv(
         "Due".into(),
@@ -83,14 +87,16 @@ fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> 
     if let Some(w) = &t.waiting_on {
         d.push(Detail::Kv("Waiting on".into(), w.as_str().into(), Tone::Warn));
     }
+    d.push(n.attached("Tags", &t.tags));
     d.push(n.attached("Locations", &t.locations));
     let task = |x: &TaskData| Linked { id: x.meta.id, title: x.title.as_str().into(), detail: status_name(x, c) };
     d.push(Detail::Attached("Depends on", t.depends_on.iter().filter_map(|r| all.get(&r.id)).map(task).collect()));
-    d.push(Detail::Attached(
-        "Blocks",
-        all.values().filter(|x| x.depends_on.iter().any(|r| r.id == t.meta.id)).map(task).collect(),
-    ));
-    d.extend(ref_details(n, &t.tags, &t.resources));
+    d.push(n.attached("Links", &t.resources));
+    let blocks: Vec<Linked> =
+        all.values().filter(|x| x.depends_on.iter().any(|r| r.id == t.meta.id)).map(task).collect();
+    if !blocks.is_empty() {
+        d.push(Detail::Attached("Blocks", blocks));
+    }
     if t.series.is_some() {
         d.push(kv("Series", "made by a recurring series"));
     }
@@ -100,17 +106,13 @@ fn item(t: &TaskData, c: &dyn Clock, n: &Names, all: &HashMap<Id, TaskData>) -> 
         d.push(kv("Reopened from", x.title.as_str()));
     }
     d.push(kv("Time zone", t.tz.as_str()));
-    if let Some(desc) = &t.description {
-        d.push(Detail::Gap);
-        d.push(Detail::Markdown(desc.as_str().into()));
-    }
     Item {
         id: t.meta.id,
         record: "Task",
         glyph: glyph(t, c),
         cells: vec![
             Cell::text(t.title.as_str()),
-            Cell::text(status_name(t, c)).tone(glyph(t, c).1),
+            Cell::text(crate::form::split_camel(t.status.as_str())).tone(glyph(t, c).1),
             Cell::keyed(dt(t.due_date), dt_key(t.due_date)).tone(if overdue { Tone::Error } else { Tone::Fg }),
             Cell::text(n.list(&t.tags)).dim(),
             Cell::text(n.list(&t.locations)).dim(),
@@ -162,11 +164,13 @@ impl View for Tasks {
     fn columns(&self) -> Vec<Col> {
         vec![
             always("Title", W::Flex(16)).about("What has to be done."),
-            always("Status", W::Fixed(18)).about("Where it stands: todo, in progress, waiting, done or cancelled."),
+            always("Status", W::Fixed(18))
+                .badge()
+                .about("Where it stands: todo, in progress, waiting, done or cancelled."),
             always("Due", W::Fixed(16)).about("When it has to be finished. Red once it is overdue."),
             on("Tags", W::Fixed(16)).about("Short labels for grouping tasks."),
             on("Locations", W::Fixed(14)).about("Where it can be done."),
-            on("Estimate", W::Fixed(8)).about("How long it should take."),
+            on("Estimate", W::Fixed(8)).number().about("How long it should take."),
             off("Available from", W::Fixed(16)).about("The earliest time it can be started."),
             off("Review date", W::Fixed(11)).about("When to look at it again."),
             off("Waiting on", W::Fixed(16)).about("Who or what is holding it up."),
@@ -216,6 +220,18 @@ impl View for Tasks {
             (Action::Reopen, "reopen"),
             (Action::Duplicate, "duplicate"),
         ]
+    }
+    fn actions_for(&self, it: Option<&Item>) -> Vec<(Action, &'static str)> {
+        use Action::*;
+        // The glyph tells the state apart even when the status shown is "Overdue".
+        let ok: &[Action] = match it.map(|i| i.glyph.0) {
+            None => &[],
+            Some("●") => &[Start, Cancel, MarkReviewed, Duplicate],
+            Some("◐") => &[Complete, Wait, Cancel, MarkReviewed, Duplicate],
+            Some("◌") => &[Complete, Resume, Cancel, MarkReviewed, Duplicate],
+            Some(_) => &[Reopen, Duplicate],
+        };
+        self.actions().into_iter().filter(|(a, _)| ok.contains(a)).collect()
     }
     fn empty(&self) -> &'static str {
         "no tasks here"

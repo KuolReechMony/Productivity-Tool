@@ -105,6 +105,17 @@ pub enum Show {
     Off,
 }
 
+/// How a column's cells look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Plain text.
+    Text,
+    /// A number, lined up on the right.
+    Number,
+    /// A state, set apart from the text around it.
+    Badge,
+}
+
 /// A column of a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Col {
@@ -114,6 +125,8 @@ pub struct Col {
     pub width: W,
     /// Whether it can be switched off.
     pub show: Show,
+    /// How its cells look.
+    pub look: Look,
     /// What it holds, in a sentence, for the module's settings.
     pub about: &'static str,
 }
@@ -124,21 +137,31 @@ impl Col {
         self.about = about;
         self
     }
+    /// Its cells are numbers.
+    pub const fn number(mut self) -> Self {
+        self.look = Look::Number;
+        self
+    }
+    /// Its cells are states.
+    pub const fn badge(mut self) -> Self {
+        self.look = Look::Badge;
+        self
+    }
 }
 
 /// A column that is always in the table.
 pub const fn always(name: &'static str, width: W) -> Col {
-    Col { name, width, show: Show::Always, about: "" }
+    Col { name, width, show: Show::Always, look: Look::Text, about: "" }
 }
 
 /// A column that can be switched off.
 pub const fn on(name: &'static str, width: W) -> Col {
-    Col { name, width, show: Show::On, about: "" }
+    Col { name, width, show: Show::On, look: Look::Text, about: "" }
 }
 
 /// A column that can be switched on.
 pub const fn off(name: &'static str, width: W) -> Col {
-    Col { name, width, show: Show::Off, about: "" }
+    Col { name, width, show: Show::Off, look: Look::Text, about: "" }
 }
 
 /// Something attached to a record: a tag, a link, a place, another record.

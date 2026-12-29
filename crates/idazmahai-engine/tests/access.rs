@@ -122,3 +122,30 @@ fn secrets_are_saved_to_new_files_only() {
     assert!(saved.contains(&t.phrase) && saved.contains("kuol"));
     assert!(t.ws.save_secret(SecretKind::RecoveryKey, &pw(&t.phrase), &file).is_err(), "never overwrites");
 }
+
+#[test]
+fn a_recovery_key_is_checked_word_by_word() {
+    use idazmahai_engine::workspace::check_recovery_words as check;
+    let phrase = fresh().phrase;
+    assert_eq!(check(&pw(&phrase)), Ok(24));
+    assert_eq!(check(&pw("")), Ok(0));
+    assert_eq!(check(&pw("ab")), Ok(1), "still typing");
+    assert_eq!(check(&pw("ab ")), Err("word 1 is not in the word list".into()));
+    assert_eq!(check(&pw("abandon xqzpt zoo")), Err("word 2 is not in the word list".into()));
+    let mut w: Vec<&str> = phrase.split(' ').collect();
+    w.push("zoo");
+    assert!(check(&pw(&w.join(" "))).is_err(), "25 words");
+}
+
+#[test]
+fn login_tries_run_out_and_come_back() {
+    let mut t = fresh();
+    t.ws.lock();
+    assert_eq!((t.ws.login_tries().left, t.ws.login_tries().failed), (5, false));
+    for left in [4, 3, 2, 1] {
+        t.ws.unlock(&pw("wrong wrong"), None).unwrap_err();
+        assert_eq!((t.ws.login_tries().left, t.ws.login_tries().wait), (left, 0));
+    }
+    t.ws.unlock(&pw("wrong wrong"), None).unwrap_err();
+    assert_eq!(t.ws.login_tries().wait, 30);
+}

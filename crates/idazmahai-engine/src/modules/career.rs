@@ -254,7 +254,7 @@ impl View for Career {
             Which::Prospects => vec![
                 always("Role", W::Flex(14)),
                 always("Company", W::Fixed(14)),
-                on("Status", W::Fixed(14)),
+                on("Status", W::Fixed(14)).badge(),
                 on("Apply by", W::Fixed(16)),
                 off("Opens", W::Fixed(16)),
                 on("Work mode", W::Fixed(8)),
@@ -262,7 +262,7 @@ impl View for Career {
             ],
             Which::Applications => vec![
                 always("Role and company", W::Flex(16)),
-                always("Stage", W::Fixed(10)),
+                always("Stage", W::Fixed(10)).badge(),
                 on("Applied", W::Fixed(10)),
                 on("Respond by", W::Fixed(16)),
                 on("Last feedback", W::Fixed(10)),

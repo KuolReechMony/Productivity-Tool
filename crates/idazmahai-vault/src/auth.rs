@@ -103,6 +103,30 @@ pub fn check_new_password(new: &SecretString) -> DomainResult<()> {
     Ok(())
 }
 
+/// Checks a 24-word recovery key as it is typed, and returns how many words there are. Fails on a
+/// word that isn't in the word list (the last one only once it is finished), on a 25th word, and
+/// on 24 words that can't be a key.
+pub fn check_recovery_key(phrase: &SecretString) -> DomainResult<usize> {
+    let text = phrase.expose_secret();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let list = bip39::Language::English;
+    for (i, w) in words.iter().enumerate() {
+        let w = Zeroizing::new(w.to_lowercase());
+        let typing = i + 1 == words.len() && words.len() < 24 && !text.ends_with(char::is_whitespace);
+        let known = if typing { !list.words_by_prefix(&w).is_empty() } else { list.find_word(&w).is_some() };
+        if !known {
+            return Err(DomainError::invalid("recovery key", format!("word {} is not in the word list", i + 1)));
+        }
+    }
+    match words.len() {
+        24 => recovery_key_entropy(phrase)
+            .map(|_| 24)
+            .map_err(|_| DomainError::invalid("recovery key", "a word is wrong or out of place")),
+        n if n > 24 => Err(DomainError::invalid("recovery key", "a recovery key has 24 words")),
+        n => Ok(n),
+    }
+}
+
 impl Vault {
     /// A vault with the production Argon2id cost ([`KdfParams::RECOMMENDED`]).
     pub fn new() -> Self {

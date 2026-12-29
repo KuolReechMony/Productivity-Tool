@@ -15,10 +15,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use idazmahai_core::auth::LOCKOUT_AFTER;
 use idazmahai_core::settings::Module;
 use idazmahai_core::time::Clock;
 use idazmahai_core::{DomainResult, Id};
-use idazmahai_vault::{DataKey, TotpEnrollment, Vault, check_new_password};
+use idazmahai_vault::{DataKey, TotpEnrollment, Vault, check_new_password, check_recovery_key};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::account::Account;
@@ -165,6 +166,25 @@ pub fn check_password_pair(new: &SecretString, again: Option<&SecretString>) -> 
     }
 }
 
+/// Checks a recovery key as it is typed, and returns how many of its 24 words there are.
+pub fn check_recovery_words(words: &SecretString) -> Result<usize, String> {
+    check_recovery_key(words).map_err(|e| match e {
+        idazmahai_core::DomainError::Invalid { message, .. } => message,
+        e => plain(&e),
+    })
+}
+
+/// How logging in stands after failed tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginTries {
+    /// Tries left before the next wait (at least 1).
+    pub left: u16,
+    /// A try has failed since the last login.
+    pub failed: bool,
+    /// Nothing can be tried for this many more seconds (0: go ahead).
+    pub wait: i64,
+}
+
 impl Workspace {
     /// Opens the workspace on `db`, locked (or waiting for setup on the first run).
     pub fn new(db: Db, vault: Vault) -> anyhow::Result<Self> {
@@ -264,6 +284,18 @@ impl Workspace {
             (false, _) => Access::Setup,
             (true, None) => Access::Locked,
             (true, Some(_)) => Access::Open,
+        }
+    }
+
+    /// How many tries are left, or how long to wait. Resetting the password waits too.
+    pub fn login_tries(&self) -> LoginTries {
+        let auth = self.db.block_on(self.account().load()).ok().flatten();
+        let (failed, until) = auth.map_or((0, None), |a| (a.failed_attempts, a.locked_until));
+        let now = self.clock.now();
+        LoginTries {
+            left: LOCKOUT_AFTER.saturating_sub(failed).max(1),
+            failed: failed > 0,
+            wait: until.filter(|u| *u > now).map_or(0, |u| (u.as_millisecond() - now.as_millisecond() + 999) / 1000),
         }
     }
 
@@ -777,6 +809,15 @@ impl Workspace {
         });
         if let Some(m) = problem {
             self.toast(m, true);
+        }
+    }
+
+    /// Stages `value` in field `i` of the open form as it is typed. What is wrong is in
+    /// [`Form::problems`]; no message is shown.
+    pub fn type_into(&mut self, i: usize, value: &str) {
+        if let Some(f) = self.form.as_mut() {
+            f.sel = i;
+            f.stage(value, &*self.clock);
         }
     }
 

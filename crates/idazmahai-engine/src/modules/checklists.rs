@@ -163,8 +163,8 @@ impl View for Lists {
         } else {
             vec![
                 always("Title", W::Flex(16)),
-                always("Steps", W::Fixed(6)),
-                on("Runs", W::Fixed(5)),
+                always("Steps", W::Fixed(6)).number(),
+                on("Runs", W::Fixed(5)).number(),
                 on("Tags", W::Fixed(16)),
             ]
         }

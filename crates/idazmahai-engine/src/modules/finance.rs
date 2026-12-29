@@ -353,7 +353,7 @@ impl View for FinanceView {
             Which::Transactions => vec![
                 always("Date", W::Fixed(10)),
                 always("Description", W::Flex(14)),
-                always("Amount", W::Fixed(15)),
+                always("Amount", W::Fixed(15)).number(),
                 on("Account", W::Fixed(16)),
                 on("Budget", W::Fixed(14)),
                 on("Tags", W::Fixed(14)),
@@ -361,7 +361,7 @@ impl View for FinanceView {
             Which::Accounts => vec![
                 always("Title", W::Flex(14)),
                 on("Type", W::Fixed(10)),
-                always("Balance", W::Fixed(12)),
+                always("Balance", W::Fixed(12)).number(),
                 always("Currency", W::Fixed(4)),
                 on("Institute", W::Fixed(14)),
                 on("Review date", W::Fixed(10)),
@@ -369,20 +369,20 @@ impl View for FinanceView {
             Which::Budgets => vec![
                 always("Title", W::Flex(14)),
                 on("Period", W::Fixed(13)),
-                always("Amount", W::Fixed(10)),
-                always("Spent", W::Fixed(10)),
-                always("Left", W::Fixed(10)),
-                on("Phase", W::Fixed(8)),
+                always("Amount", W::Fixed(10)).number(),
+                always("Spent", W::Fixed(10)).number(),
+                always("Left", W::Fixed(10)).number(),
+                on("Phase", W::Fixed(8)).badge(),
             ],
             Which::Subscriptions => vec![
                 always("Title", W::Flex(14)),
-                always("Amount", W::Fixed(13)),
+                always("Amount", W::Fixed(13)).number(),
                 always("Next billing", W::Fixed(10)),
                 on("Account", W::Fixed(14)),
-                on("Status", W::Fixed(9)),
+                on("Status", W::Fixed(9)).badge(),
             ],
             Which::Institutes => {
-                vec![always("Title", W::Flex(16)), always("Type", W::Fixed(14)), on("Accounts", W::Fixed(8))]
+                vec![always("Title", W::Flex(16)), always("Type", W::Fixed(14)), on("Accounts", W::Fixed(8)).number()]
             }
         }
     }

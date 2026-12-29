@@ -1,0 +1,88 @@
+//! What each module adds to the shared layout. The layout (`shell`) already shows every module:
+//! its tabs, table, details, attachments, forms and column settings all come from the engine. A
+//! module's file here only says where it differs, by overriding a method of [`ModuleUi`].
+//!
+//! See `README.md` in this crate for how to change a module's screens.
+
+mod career;
+mod events;
+mod feeds;
+mod food;
+mod items;
+mod lists;
+mod me;
+mod money;
+mod notifications;
+mod school;
+mod tasks;
+mod wikis;
+
+use std::rc::Rc;
+
+use gpui_kit::{AnyElement, Context, Window};
+use idazmahai_core::settings::Module;
+use idazmahai_engine::screen::Item;
+
+use crate::shell::Shell;
+
+/// How one module differs from the shared layout. Each method returns `None` (or `false`) for
+/// "as usual", so a module overrides only what it needs, and can check [`Shell::view_name`] to do it
+/// in one tab only.
+pub trait ModuleUi {
+    /// The module's icon in `assets/icons`, without `.svg`.
+    fn icon(&self) -> &'static str;
+    /// The module's full name, for the top bar and the rail.
+    fn title(&self) -> &'static str;
+    /// The main area under the tabs, instead of the table.
+    fn main(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// A bar between the tabs and the table (filters, a unit switch).
+    fn toolbar(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// The right panel for the selected row, instead of its saved values and history. The
+    /// attached lists still open over it.
+    fn details(
+        &self,
+        _shell: &mut Shell,
+        _item: &Item,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<AnyElement> {
+        None
+    }
+    /// More blocks under the saved values, above the history (a run's steps, a balance).
+    fn extra(
+        &self,
+        _shell: &mut Shell,
+        _item: &Item,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<AnyElement> {
+        None
+    }
+    /// A key, named as in [`crate::keys::name`], before the table sees it. True if it was used.
+    /// Not called while a form, a question or the search has the keys.
+    fn key(&self, _shell: &mut Shell, _key: &str, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
+        false
+    }
+}
+
+/// The interface of a module.
+pub fn ui(m: Module) -> Rc<dyn ModuleUi> {
+    match m {
+        Module::Notifications => Rc::new(notifications::Ui),
+        Module::Tasks => Rc::new(tasks::Ui),
+        Module::Events => Rc::new(events::Ui),
+        Module::Finance => Rc::new(money::Ui),
+        Module::Career => Rc::new(career::Ui),
+        Module::College => Rc::new(school::Ui),
+        Module::Nutrition => Rc::new(food::Ui),
+        Module::Wikis => Rc::new(wikis::Ui),
+        Module::Checklists => Rc::new(lists::Ui),
+        Module::Inventory => Rc::new(items::Ui),
+        Module::Feeds => Rc::new(feeds::Ui),
+        Module::Account => Rc::new(me::Ui),
+    }
+}

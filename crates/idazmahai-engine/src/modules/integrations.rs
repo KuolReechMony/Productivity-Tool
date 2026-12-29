@@ -103,9 +103,9 @@ impl View for Integrations {
         vec![
             always("Provider", W::Fixed(14)),
             on("Used for", W::Flex(10)),
-            always("Status", W::Fixed(12)),
+            always("Status", W::Fixed(12)).badge(),
             always("Key", W::Fixed(18)),
-            off("Calls", W::Fixed(6)),
+            off("Calls", W::Fixed(6)).number(),
         ]
     }
     fn load(&self, cx: &Ctx<'_>, _archived: bool) -> StoreResult<Vec<Item>> {

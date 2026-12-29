@@ -243,7 +243,7 @@ impl View for School {
                 always("Title", W::Flex(14)),
                 on("Term", W::Fixed(10)),
                 on("Dates", W::Fixed(13)),
-                on("Phase", W::Fixed(9)),
+                on("Phase", W::Fixed(9)).badge(),
             ],
             Which::Sessions => vec![
                 always("When", W::Fixed(16)),
@@ -256,9 +256,9 @@ impl View for School {
                 always("Due", W::Fixed(16)),
                 always("Course", W::Fixed(10)),
                 always("Title", W::Flex(14)),
-                on("Phase", W::Fixed(14)),
-                on("Weight", W::Fixed(6)),
-                on("Grade", W::Fixed(6)),
+                on("Phase", W::Fixed(14)).badge(),
+                on("Weight", W::Fixed(6)).number(),
+                on("Grade", W::Fixed(6)).number(),
                 off("Opens", W::Fixed(16)),
             ],
             Which::Requirements => vec![
@@ -266,7 +266,7 @@ impl View for School {
                 always("Course", W::Fixed(10)),
                 on("Kind", W::Fixed(10)),
                 on("Need", W::Fixed(8)),
-                always("Status", W::Fixed(10)),
+                always("Status", W::Fixed(10)).badge(),
             ],
         }
     }
