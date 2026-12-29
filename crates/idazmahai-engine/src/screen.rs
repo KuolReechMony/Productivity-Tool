@@ -24,6 +24,8 @@ pub struct Ctx<'a> {
     pub net: Option<&'a crate::feeds::call::Net>,
     /// What the user chose in the modules' settings.
     pub options: &'a crate::options::Options,
+    /// The background sync, if it runs: slow fetches go there instead of holding up the caller.
+    pub worker: Option<&'a crate::feeds::worker::Worker>,
 }
 
 /// Semantic colour.
