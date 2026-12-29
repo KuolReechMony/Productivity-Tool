@@ -470,6 +470,10 @@ pub trait View {
     fn lifecycle(&self) -> bool {
         true
     }
+    /// Rows have a form to edit them ([`View::edit_form`]).
+    fn editable(&self) -> bool {
+        self.lifecycle()
+    }
     /// Rows are pages shown one at a time through [`View::chart`] (weather days), with the
     /// details always open.
     fn paged(&self) -> bool {

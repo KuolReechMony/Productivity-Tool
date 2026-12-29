@@ -19,7 +19,7 @@ use idazmahai_engine::workspace::{Access, Next, Workspace};
 use crate::access::Gate;
 use crate::form::{Asking, Editors};
 use crate::keys;
-use crate::modules::{self, ModuleUi};
+use crate::modules::{self, DETAILS, ModuleUi};
 use crate::palette::Palette;
 use crate::theme::*;
 use crate::widgets::*;
@@ -283,7 +283,8 @@ impl Shell {
         }
         if self.ws.form.is_some() && self.editors.is_none() {
             self.close_search(window, cx);
-            self.editors = Some(Editors::new(&self.ws, window, cx));
+            let ui = self.ui();
+            self.editors = Some(Editors::new(&self.ws, &*ui, window, cx));
         }
         match (&self.asking, &self.editors) {
             (Some(a), _) => a.focus(window, cx),
@@ -728,6 +729,7 @@ impl Shell {
                 .child(Input::new(i).appearance(false))
         });
         let right = if self.settings { self.column_about() } else { self.right_panel(window, cx) };
+        let left = 1. - if self.settings { DETAILS } else { ui.details_share(self) };
         let bottom = if self.asking.is_some() { self.asking_panel(cx) } else { self.form_panel(cx) };
         div()
             .size_full()
@@ -746,7 +748,7 @@ impl Shell {
                             .flex()
                             .child(
                                 div()
-                                    .w(gpui_kit::relative(0.65))
+                                    .w(gpui_kit::relative(left))
                                     .h_full()
                                     .flex()
                                     .flex_col()

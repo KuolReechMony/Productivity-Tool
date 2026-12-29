@@ -65,7 +65,13 @@ impl Shell {
             _ => None,
         };
         let mut actions = self.ws.actions();
+        // The one thing to do next: finishing it, or else what the view offers first.
+        let main = actions.iter().position(|(a, _)| *a == Action::Complete).unwrap_or(0);
+        let main = actions.get(main).map(|x| x.0);
         actions.truncate(BUTTONS);
+        if actions.len() < BUTTONS && self.ws.view().editable() && !actions.iter().any(|(a, _)| *a == Action::Edit) {
+            actions.push((Action::Edit, "edit"));
+        }
         div()
             .flex()
             .flex_none()
@@ -82,8 +88,8 @@ impl Shell {
             .child(div().flex().flex_wrap().justify_end().gap_1().children(actions.into_iter().enumerate().map(
                 |(i, (a, label))| {
                     let look = match a {
-                        Action::Complete => Btn::Main,
                         Action::Cancel | Action::Abandon | Action::DeleteForever | Action::RevokeKey => Btn::Danger,
+                        a if Some(a) == main => Btn::Main,
                         _ => Btn::Plain,
                     };
                     button(("action", i), sentence(label), &keys::shown(keys::key(a)), look)

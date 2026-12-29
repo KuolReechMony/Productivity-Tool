@@ -50,6 +50,9 @@ method has a default that means "as usual":
 | `toolbar` | a bar between the tabs and the table |
 | `extra` | a block under the saved values, such as figures or steps |
 | `details` | a right panel of its own |
+| `details_share` | a wider right panel, for reading |
+| `input` | an input of its own for a field of a form (`OwnInput`): rows, an editor, a search |
+| `form_body`, `form_share` | the fields in another arrangement, or a taller form |
 | `key` | keys that only this module has |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.
