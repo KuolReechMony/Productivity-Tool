@@ -56,7 +56,8 @@ cargo run -p idazmahai-app -- --data-dir /tmp/try   # with a throwaway database
 cargo doc --workspace --no-deps --open     # API reference; start at idazmahai_engine::workspace
 ```
 
-Checks (CI runs the same on Linux and Windows; all must pass before anything lands on `main`):
+Checks. To save minutes, CI runs all of them on Linux for `main` and `experimental`, and only the
+tests on Windows, for `main`. So run them here before a push:
 
 ```sh
 cargo fmt --all --check

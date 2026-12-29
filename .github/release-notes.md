@@ -13,7 +13,7 @@ in place and open the version you had.
 
 To try the app without touching your data, start it with `--data-dir` and an empty folder.
 
-- **Linux:** unpack `idazmahai-linux-x86_64.tar.gz` and run `idazmahai`. It needs a Vulkan
-  driver and glibc 2.39 or newer (Fedora 40, Ubuntu 24.04).
+- **Linux:** unpack `idazmahai-linux-x86_64.tar.gz` and run `idazmahai`, or `install.sh` to
+  put it in the app menu with its icon. It needs a Vulkan driver and glibc 2.39 or newer (Fedora 40, Ubuntu 24.04).
 - **Windows:** unpack `idazmahai-windows-x86_64.zip` and run `idazmahai.exe`. It isn't signed, so
   Windows may ask before it opens.

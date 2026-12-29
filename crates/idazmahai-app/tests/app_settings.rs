@@ -1,6 +1,8 @@
 //! The app settings, driven by keys. One test, because the look and the keys are the same for the
 //! whole process.
 
+// On its own, because it changes the look and the keys of the whole program.
+#[path = "all/common/mod.rs"]
 mod common;
 
 use common::Ui;
