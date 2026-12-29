@@ -157,6 +157,7 @@ impl Shell {
             self.overlay = None;
             self.asking = None;
             self.period = None;
+            self.uis.iter().for_each(|u| u.locked());
             self.attached = None;
             self.close_search(window, cx);
             self.gate.locked(&self.ws, idle, window, cx);
@@ -279,6 +280,10 @@ impl Shell {
             self.open_period(Side::A, window, cx);
             return;
         }
+        if self.ui().run(self, a, window, cx) {
+            cx.notify();
+            return;
+        }
         let next = self.ws.run(a);
         self.follow(next, window, cx);
     }
@@ -382,6 +387,9 @@ impl Shell {
         if key == "ctrl-k" {
             self.overlay = Some(Overlay::Palette(Palette::new(window, cx)));
             return true;
+        }
+        if let Some(used) = self.ui().bottom_key(self, key, window, cx) {
+            return used;
         }
         if self.asking.is_some() {
             return self.asking_key(key, window, cx);
@@ -755,7 +763,10 @@ impl Shell {
         } else {
             self.right_panel(window, cx)
         };
-        let bottom = if self.asking.is_some() {
+        let own = ui.bottom(self, window, cx);
+        let bottom = if own.is_some() {
+            own
+        } else if self.asking.is_some() {
             self.asking_panel(cx)
         } else if self.period.is_some() {
             self.period_panel(cx)

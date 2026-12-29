@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyElement, Context, Window};
 use idazmahai_core::settings::Module;
+use idazmahai_engine::action::Action;
 use idazmahai_engine::screen::Item;
 
 use crate::shell::Shell;
@@ -61,6 +62,30 @@ pub trait ModuleUi {
         _cx: &mut Context<Shell>,
     ) -> Option<AnyElement> {
         None
+    }
+    /// A panel of the module's own under the main area, instead of the form or a question: asking
+    /// for a password, "Delete forever?". While it returns one, [`ModuleUi::bottom_key`] gets
+    /// the keys.
+    fn bottom(&self, _shell: &mut Shell, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyElement> {
+        None
+    }
+    /// A key, before anything but the lock and the overlays sees it. `None`: no panel is open.
+    /// `Some(true)`: used. `Some(false)`: for the panel's input.
+    fn bottom_key(
+        &self,
+        _shell: &mut Shell,
+        _key: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Shell>,
+    ) -> Option<bool> {
+        None
+    }
+    /// The app is locking: forget anything secret, typed or shown.
+    fn locked(&self) {}
+    /// An action, however it was started (key, button, command palette), before the engine runs
+    /// it. True if the module does it itself.
+    fn run(&self, _shell: &mut Shell, _action: Action, _window: &mut Window, _cx: &mut Context<Shell>) -> bool {
+        false
     }
     /// A key, named as in [`crate::keys::name`], before the table sees it. True if it was used.
     /// Not called while a form, a question or the search has the keys.

@@ -427,6 +427,7 @@ impl Shell {
                 .bg(bar())
                 .border_t_1()
                 .border_color(line())
+                .children(self.popover(Slot::Period, cx))
                 .child(
                     div()
                         .flex()
@@ -446,7 +447,7 @@ impl Shell {
                         .flex()
                         .items_start()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().children(self.popover(Slot::Period, cx)).child(self.input_box(
+                        .child(div().flex_1().min_w_0().child(self.input_box(
                             Slot::Period,
                             &field,
                             Look { on: true, bad: !good, edited: false },
