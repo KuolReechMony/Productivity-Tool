@@ -310,9 +310,13 @@ impl Ui {
                         }
                     }
                     Err(m) => {
-                        let m = if m.contains("key was rejected") { "The provider refused this key".into() } else { m };
+                        let refused = m.contains("key was rejected");
+                        let m = if refused { "The provider refused this key".into() } else { m };
                         match &mut state.borrow_mut().panel {
-                            Some(Panel::Key(k)) if typing => k.problem = Some(m),
+                            Some(Panel::Key(k)) if typing && refused => k.problem = Some(m),
+                            Some(Panel::Key(k)) if typing => {
+                                k.problem = Some(format!("The key is saved, but the test failed: {m}"));
+                            }
                             _ => shell.ws.toast(m, true),
                         }
                     }

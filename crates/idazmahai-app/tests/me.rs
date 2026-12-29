@@ -136,7 +136,7 @@ fn a_contact_needs_hours_with_its_number(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_key_is_tested_and_stays_hidden(cx: &mut TestAppContext) {
-    let http = Recorded::new().route("i=tt0111161&apikey=bad", 401, "{}").route(
+    let http = Recorded::new().route("i=tt0111161&apikey=bad", 401, "{}").route("apikey=down", 503, "{}").route(
         "i=tt0111161&apikey=good",
         200,
         r#"{"Response":"True","Title":"The Shawshank Redemption"}"#,
@@ -151,6 +151,10 @@ fn a_key_is_tested_and_stays_hidden(cx: &mut TestAppContext) {
     assert_eq!(ui.cell("OMDb", 2, cx), "Failing", "a refused key shows at once");
     ui.press("j", cx);
     assert_eq!(ui.read(cx, |s| s.ws.cursor), omdb, "the form stays open, and has the keys");
+    ui.press("ctrl-a", cx);
+    ui.input("down", cx);
+    ui.press("ctrl-s", cx);
+    assert_eq!(ui.cell("OMDb", 2, cx), "Failing", "and so does a provider that is down");
     ui.press("ctrl-a", cx);
     ui.input("good0123456789", cx);
     ui.press("ctrl-s", cx);

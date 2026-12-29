@@ -62,8 +62,9 @@ pub fn key_ending(cx: &Ctx<'_>, id: Id) -> Option<String> {
     Some(format!("****{}", cred.fingerprint.as_str().trim_start_matches('…')))
 }
 
-/// The provider turned the key down at the last call.
-fn refused(cx: &Ctx<'_>, id: Id) -> StoreResult<bool> {
+/// The last call failed: the provider turned the key down, broke, or couldn't be reached (no
+/// status).
+fn failed(cx: &Ctx<'_>, id: Id) -> StoreResult<bool> {
     let last: Option<Option<i64>> = cx.db.read(async |c| {
         Ok(sqlx::query_scalar(
             "SELECT status FROM api_calls WHERE integration_id = ? ORDER BY at DESC, id DESC LIMIT 1",
@@ -72,7 +73,7 @@ fn refused(cx: &Ctx<'_>, id: Id) -> StoreResult<bool> {
         .fetch_optional(c)
         .await?)
     })?;
-    Ok(matches!(last.flatten(), Some(401 | 403)))
+    Ok(last.is_some_and(|status| matches!(status, None | Some(401 | 403 | 500..))))
 }
 
 fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
@@ -91,7 +92,7 @@ fn row(cx: &Ctx<'_>, i: &Integration, jobs: &[FetchJob]) -> StoreResult<Item> {
         (("○", Tone::Warn), "Needs a key")
     } else if !i.enabled {
         (("○", Tone::Dim), "Off")
-    } else if refused(cx, id)? || mine().any(|j| j.consecutive_failures > 0) {
+    } else if failed(cx, id)? || mine().any(|j| j.consecutive_failures > 0) {
         (("!", Tone::Error), "Failing")
     } else {
         (("●", Tone::Ok), "Working")
