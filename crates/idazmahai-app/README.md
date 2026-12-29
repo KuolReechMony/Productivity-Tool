@@ -50,6 +50,8 @@ method has a default that means "as usual":
 | `toolbar` | a bar between the tabs and the table |
 | `extra` | a block under the saved values, such as figures or steps |
 | `details` | a right panel of its own |
+| `bottom`, `bottom_key`, `locked` | a panel of its own under the table, and its keys |
+| `run` | an action the module does itself, from any key, button or command |
 | `key` | keys that only this module has |
 
 Check `shell.view_name()` to do it in one tab only. `src/modules/tasks.rs` is the worked example.

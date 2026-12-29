@@ -17,6 +17,7 @@ use idazmahai_engine::screen::{Ask, Tone};
 use idazmahai_engine::workspace::Workspace;
 
 use crate::shell::Shell;
+use crate::stats::Period;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -32,13 +33,15 @@ pub enum Slot {
     Form(usize),
     /// The question.
     Ask,
+    /// A period to compare statistics over.
+    Period,
 }
 
 /// The input of one field.
 pub struct Editor {
-    line: Option<Entity<InputState>>,
+    pub(crate) line: Option<Entity<InputState>>,
     area: Option<Entity<TextareaState>>,
-    picker: Option<Picker>,
+    pub(crate) picker: Option<Picker>,
     _changes: Option<Subscription>,
 }
 
@@ -67,7 +70,7 @@ pub struct Asking {
 }
 
 impl Editor {
-    fn new(
+    pub(crate) fn new(
         slot: Slot,
         f: &Field,
         mode: DateMode,
@@ -106,7 +109,7 @@ impl Editor {
         out
     }
 
-    fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
         if let Some(l) = &self.line {
             l.update(cx, |l, cx| l.focus(window, cx));
         } else if let Some(a) = &self.area {
@@ -125,7 +128,7 @@ impl Editor {
         }
     }
 
-    fn set_text(&self, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    pub(crate) fn set_text(&self, text: &str, window: &mut Window, cx: &mut Context<Shell>) {
         if let Some(l) = &self.line {
             l.update(cx, |l, cx| l.set_value(text.to_string(), window, cx));
         } else if let Some(a) = &self.area {
@@ -229,6 +232,7 @@ impl Shell {
         match slot {
             Slot::Form(i) => self.editors.as_ref()?.items.get(i),
             Slot::Ask => self.asking.as_ref().map(|a| &a.editor),
+            Slot::Period => self.period.as_ref().map(|p| &p.editor),
         }
     }
 
@@ -236,6 +240,7 @@ impl Shell {
         match slot {
             Slot::Form(i) => self.editors.as_mut()?.items.get_mut(i)?.picker.as_mut(),
             Slot::Ask => self.asking.as_mut()?.editor.picker.as_mut(),
+            Slot::Period => self.period.as_mut()?.editor.picker.as_mut(),
         }
     }
 
@@ -252,11 +257,14 @@ impl Shell {
             InputEvent::Change => {
                 let now = self.ws.clock().now_civil();
                 if let Some(p) = self.picker(slot) {
-                    p.sync_from_text(&text, now);
+                    // Of a range, the calendar shows the end being typed.
+                    let day = if slot == Slot::Period { text.rsplit("..").next().unwrap_or(&text) } else { &text };
+                    p.sync_from_text(day, now);
                 }
                 match slot {
                     Slot::Form(_) => self.editors.iter_mut().for_each(|e| e.open = true),
                     Slot::Ask => self.asking.iter_mut().for_each(|a| a.open = true),
+                    Slot::Period => {}
                 }
                 if !self.editor(slot).is_some_and(Editor::is_list) {
                     self.stage(slot, &text, window, cx);
@@ -268,8 +276,9 @@ impl Shell {
     }
 
     /// Hands a value to the engine, which checks it.
-    fn stage(&mut self, slot: Slot, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn stage(&mut self, slot: Slot, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         match slot {
+            Slot::Period => self.type_period(value),
             Slot::Ask => {
                 let clock = self.ws.clock();
                 if let Some(a) = self.asking.as_mut() {
@@ -297,6 +306,10 @@ impl Shell {
         let clock = self.ws.clock();
         match slot {
             Slot::Ask => self.asking.as_ref()?.ask.day_problem(day, clock),
+            Slot::Period => {
+                let p = self.period.as_ref()?;
+                self.ws.period_day_problem(p.side, p.first(), day)
+            }
             Slot::Form(i) => self.ws.form.as_ref()?.day_problem(i, day, clock),
         }
     }
@@ -318,7 +331,10 @@ impl Shell {
     }
 
     fn pick_day(&mut self, slot: Slot, c: Calendar, window: &mut Window, cx: &mut Context<Self>) {
-        let text = c.text();
+        let text = match (slot, self.period.as_ref().and_then(Period::first)) {
+            (Slot::Period, Some(first)) => format!("{first}..{}", c.text()),
+            _ => c.text(),
+        };
         if let Some(p) = self.picker(slot) {
             *p = Picker::Calendar(c);
         }
@@ -373,12 +389,13 @@ impl Shell {
             match slot {
                 Slot::Form(_) => self.move_field(1, window, cx),
                 Slot::Ask => self.submit_answer(window, cx),
+                Slot::Period => {}
             }
         }
     }
 
     /// Keys of the calendar or list of `slot`. True if used.
-    fn picker_key(&mut self, slot: Slot, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn picker_key(&mut self, slot: Slot, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.picker(slot) {
             Some(Picker::Calendar(_)) => {
                 let (d, m) = match key {
@@ -630,7 +647,7 @@ impl Shell {
             .children(problem.map(|m| div().pt_1().text_size(px(12.)).text_color(error()).child(m)))
     }
 
-    fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn input_box(&self, slot: Slot, f: &Field, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = self.editor(slot) else { return div().into_any_element() };
         let border = match look {
             Look { bad: true, .. } => error(),
@@ -650,7 +667,7 @@ impl Shell {
             let yes = f.value() == Some("yes");
             let id = match slot {
                 Slot::Form(i) => i,
-                Slot::Ask => usize::MAX,
+                Slot::Ask | Slot::Period => usize::MAX,
             };
             return boxed
                 .gap_2()
@@ -705,7 +722,7 @@ impl Shell {
 
     /// The open calendar or list of `slot`, floating above its input (the form is at the
     /// bottom of the window, so there is always room there).
-    fn popover(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn popover(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
         let e = self.editor(slot)?;
         e.line.as_ref()?;
         let content = match e.picker.as_ref()? {
@@ -741,6 +758,7 @@ impl Shell {
                 .on_click(cx.listener(move |s, _, window, cx| s.move_day(slot, 0, months, window, cx)))
         };
         let why = self.day_problem(slot, c.cursor);
+        let from = if slot == Slot::Period { self.period.as_ref().and_then(Period::first) } else { None };
         let mut grid = div().grid().grid_cols(7).gap(px(2.));
         for w in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
             grid = grid.child(day_cell(w.into()).text_color(faint()));
@@ -756,8 +774,10 @@ impl Shell {
                     .map(|s| {
                         if blocked {
                             s.text_color(fade(faint(), 0.45)).line_through()
-                        } else if d == c.cursor {
+                        } else if d == c.cursor || Some(d) == from {
                             s.bg(accent()).text_color(bg())
+                        } else if from.is_some_and(|f| f < d && d < c.cursor) {
+                            s.bg(selected())
                         } else if d.month() != c.cursor.month() {
                             s.text_color(faint()).cursor_pointer().hover(|s| s.bg(raised()))
                         } else {
@@ -765,7 +785,12 @@ impl Shell {
                         }
                     })
                     .when(!blocked, |s| {
-                        s.on_click(cx.listener(move |s, _, window, cx| s.pick_day(slot, there.clone(), window, cx)))
+                        s.on_click(cx.listener(move |s, _, window, cx| {
+                            if let (Slot::Period, Some(p)) = (slot, s.period.as_mut()) {
+                                p.click(d);
+                            }
+                            s.pick_day(slot, there.clone(), window, cx);
+                        }))
                     }),
             );
         }
@@ -951,10 +976,10 @@ impl Shell {
 }
 
 /// How an input's box is drawn.
-struct Look {
-    on: bool,
-    bad: bool,
-    edited: bool,
+pub(crate) struct Look {
+    pub(crate) on: bool,
+    pub(crate) bad: bool,
+    pub(crate) edited: bool,
 }
 
 fn day_cell(text: String) -> Div {
