@@ -3,9 +3,12 @@
 //! the providers' keys; it fetches the feeds once for everyone and sends alerts. What is changed
 //! on the phone comes back as [`Command`]s.
 //!
-//! This is what they say to each other; [`client`] is the desktop's side of it.
+//! This is what they say to each other. [`client`] is the desktop's side of it, and [`phone`] and
+//! [`alerts`] are what the server makes of it all.
 
+pub mod alerts;
 pub mod client;
+pub mod phone;
 
 use idazmahai_core::Id;
 use idazmahai_core::feeds::{FilmEntry, WeatherLocation};
@@ -14,9 +17,11 @@ use idazmahai_core::settings::Module;
 use idazmahai_core::time::{Date, Span, Timestamp};
 use idazmahai_core::types::NonEmptyString;
 use idazmahai_store::StoreResult;
+use idazmahai_store::queries::live;
 use serde::{Deserialize, Serialize};
 
 use crate::data::Db;
+use crate::feeds::call::Source;
 use crate::modules::agenda;
 use crate::modules::common::all;
 use crate::modules::feeds::film_card;
@@ -100,6 +105,8 @@ pub struct Snapshot {
     pub fahrenheit: bool,
     /// Weeks start on Sunday.
     pub sunday_first: bool,
+    /// The modules whose items Notifications leaves out: no alerts for those either.
+    pub muted: Vec<String>,
     /// What needs handling, oldest first.
     pub due: Vec<Due>,
     /// The calendar, without matches and races: the server has newer ones.
@@ -227,7 +234,9 @@ pub fn snapshot(cx: &Ctx<'_>, applied_through: i64) -> StoreResult<Snapshot> {
         l.unit = None;
         WeatherPlace { location: l }
     });
+    let muted = crate::modules::NAMES.iter().filter(|(m, _)| !notifications::listed(cx.options, *m));
     Ok(Snapshot {
+        muted: muted.map(|(_, n)| (*n).to_string()).collect(),
         tz: c.tz().iana_name().unwrap_or("UTC").into(),
         fahrenheit: cx.options.get(Module::Feeds, crate::modules::weather::UNIT) == Some("°F"),
         sunday_first: crate::modules::events::week_of(Date::constant(2026, 12, 27), cx.options)
@@ -238,6 +247,48 @@ pub fn snapshot(cx: &Ctx<'_>, applied_through: i64) -> StoreResult<Snapshot> {
         place,
         applied_through,
     })
+}
+
+/// Takes in what the desktop sent, on the server: its film list and place become the ones here.
+/// Matches and forecasts belong to the server. Returns which feeds have something new to fetch.
+pub fn take(db: &Db, s: &Snapshot) -> Result<Vec<Source>, String> {
+    let have = db.read(async |x| live::<FilmEntry>(x, true).await).map_err(|e| store_msg(&e))?;
+    let place = db.read(async |x| live::<Location>(x, true).await).map_err(|e| store_msg(&e))?.pop();
+    let mut news = vec![];
+    db.write(async |tx| {
+        // The old ones go first: a film can be on the list once.
+        for old in have.iter().filter(|h| !s.films.contains(h)) {
+            tx.purge::<FilmEntry>(old.meta.id).await?;
+        }
+        for new in s.films.iter().filter(|n| !have.contains(n)) {
+            tx.create_film_entry(new).await?;
+            if !have.iter().any(|h| h.imdb_id == new.imdb_id) {
+                news.push(Source::Films);
+            }
+        }
+        let Some(WeatherPlace { location: new }) = &s.place else { return Ok(()) };
+        // There is one place here, which changes.
+        match &place {
+            None => {
+                tx.create(new).await?;
+                tx.create_weather_location(&WeatherLocation::try_new(db.clock(), new, true)?).await?;
+                news.push(Source::Weather);
+            }
+            Some(old) if old.name != new.name || old.coordinates != new.coordinates => {
+                let after = Location { name: new.name.clone(), coordinates: new.coordinates, ..old.clone() };
+                tx.save("edit", old, &after).await?;
+                news.push(Source::Weather);
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    })
+    .map_err(|e| store_msg(&e))?;
+    news.dedup();
+    if news.contains(&Source::Films) {
+        news.push(Source::Trailers);
+    }
+    Ok(news)
 }
 
 /// Makes a change from the phone. One that is there already is fine, and so is one for a film that
@@ -262,7 +313,7 @@ pub fn apply(db: &Db, change: &FilmChange) -> Result<(), String> {
     match change {
         FilmChange::Add { entry, imdb } => {
             let imdb = crate::modules::feeds::imdb_id(imdb).ok_or("that isn't an IMDb id")?;
-            let have = db.read(async |x| idazmahai_store::queries::live::<FilmEntry>(x, true).await);
+            let have = db.read(async |x| live::<FilmEntry>(x, true).await);
             if have.map_err(|e| store_msg(&e))?.iter().any(|e| e.meta.id == *entry || e.imdb_id.as_str() == imdb) {
                 return Ok(());
             }

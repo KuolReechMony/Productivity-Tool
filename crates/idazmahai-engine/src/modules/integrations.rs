@@ -255,21 +255,9 @@ impl View for Integrations {
                 format!("{} on", i.name.as_str()),
             ),
             Action::TestKey => tested(Check::new(cx, id).and_then(|c| c.run_on(cx))),
+            Action::RevokeKey if key_ending(cx, id).is_none() => Act::Err("no key to revoke".into()),
             Action::RevokeKey => {
-                let now = cx.clock.now();
-                let cred = cx.db.read(async |c| default_credential(c, id, now).await);
-                match cred {
-                    Ok(Some(c)) => {
-                        let cid = c.meta.id;
-                        let r = cx.db.write(async |tx| {
-                            tx.disable_integration(id).await?;
-                            tx.revoke_credential(cid).await
-                        });
-                        Act::from(r, format!("key revoked; {} is off", i.name.as_str()))
-                    }
-                    Ok(None) => Act::Err("no key to revoke".into()),
-                    Err(e) => Act::Err(store_msg(&e)),
-                }
+                tested(revoke_key(cx, id).map(|()| format!("key revoked; {} is off", i.name.as_str())))
             }
             _ => Act::Unhandled,
         }
@@ -311,6 +299,20 @@ pub fn save_key(cx: &Ctx<'_>, id: Id, key: &SecretString) -> Result<(), String> 
                 tx.enable_integration(id).await?;
             }
             Ok(())
+        })
+        .map_err(|e| store_msg(&e))
+}
+
+/// Forgets the key of integration `id` and turns the integration off.
+pub fn revoke_key(cx: &Ctx<'_>, id: Id) -> Result<(), String> {
+    let now = cx.clock.now();
+    cx.db
+        .write(async |tx| {
+            tx.disable_integration(id).await?;
+            match default_credential(tx.conn(), id, now).await? {
+                Some(c) => tx.revoke_credential(c.meta.id).await,
+                None => Ok(()),
+            }
         })
         .map_err(|e| store_msg(&e))
 }

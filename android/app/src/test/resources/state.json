@@ -1,0 +1,951 @@
+{
+  "agenda": [
+    {
+      "all_day": false,
+      "done": true,
+      "end": null,
+      "id": "01a2c1a0-5c07-77f0-9bab-1fbe35d4c512",
+      "kind": "F1",
+      "module": "Feeds",
+      "place": "",
+      "start": 1796376600,
+      "title": "Abu Dhabi Grand Prix · Practice 1"
+    },
+    {
+      "all_day": false,
+      "done": true,
+      "end": null,
+      "id": "01a2c1a0-5c07-77f0-9bab-1fbe35d4c512",
+      "kind": "F1",
+      "module": "Feeds",
+      "place": "",
+      "start": 1796479200,
+      "title": "Abu Dhabi Grand Prix · Qualifying"
+    },
+    {
+      "all_day": false,
+      "done": true,
+      "end": null,
+      "id": "01a2c1a0-5c07-77f0-9bab-1fbe35d4c512",
+      "kind": "F1",
+      "module": "Feeds",
+      "place": "",
+      "start": 1796562000,
+      "title": "Abu Dhabi Grand Prix · Race"
+    },
+    {
+      "all_day": false,
+      "done": true,
+      "end": null,
+      "id": "01a2c1a0-5bc7-7350-ba2f-5c950b56c9ee",
+      "kind": "Soccer",
+      "module": "Feeds",
+      "place": "",
+      "start": 1796569200,
+      "title": "Liverpool – Arsenal"
+    },
+    {
+      "all_day": false,
+      "done": true,
+      "end": null,
+      "id": "01a2c1a0-5bd3-7306-a3af-a9fdde0c2ecf",
+      "kind": "Soccer",
+      "module": "Feeds",
+      "place": "",
+      "start": 1796661000,
+      "title": "Chelsea FC – Arsenal"
+    },
+    {
+      "all_day": false,
+      "done": false,
+      "end": null,
+      "id": "01a2c1a0-5bc6-731a-805f-a6dfc57427c2",
+      "kind": "Soccer",
+      "module": "Feeds",
+      "place": "",
+      "start": 1797235200,
+      "title": "Real Madrid – Liverpool"
+    },
+    {
+      "all_day": false,
+      "done": false,
+      "end": 1797336000,
+      "id": "01a2c1a0-5a9d-747b-b710-bb3c7c1acec3",
+      "kind": "Lecture",
+      "module": "Tasks",
+      "place": "Room 5",
+      "start": 1797329400,
+      "title": "Algorithms"
+    },
+    {
+      "all_day": false,
+      "done": false,
+      "end": null,
+      "id": "01a2c1a0-5c09-767c-9779-d10bb52c5814",
+      "kind": "F1",
+      "module": "Feeds",
+      "place": "",
+      "start": 1797692400,
+      "title": "Desert Night Grand Prix · Qualifying"
+    },
+    {
+      "all_day": false,
+      "done": false,
+      "end": null,
+      "id": "01a2c1a0-5bc3-738e-a6ac-14f63b20d693",
+      "kind": "Soccer",
+      "module": "Feeds",
+      "place": "",
+      "start": 1797692400,
+      "title": "Liverpool – Chelsea FC"
+    },
+    {
+      "all_day": false,
+      "done": false,
+      "end": null,
+      "id": "01a2c1a0-5c09-767c-9779-d10bb52c5814",
+      "kind": "F1",
+      "module": "Feeds",
+      "place": "",
+      "start": 1797778800,
+      "title": "Desert Night Grand Prix · Race"
+    }
+  ],
+  "credits": [
+    "Data by BigBallsData",
+    "Weather data by Open-Meteo.com (CC BY 4.0)",
+    "Data by OMDb API (CC BY-NC 4.0)"
+  ],
+  "due": [
+    {
+      "all_day": false,
+      "at": 1797264000,
+      "id": "01a2c1a0-5a9d-747b-b710-bb3b6f20bc43",
+      "module": "Tasks",
+      "title": "Pay rent",
+      "what": "Task due"
+    }
+  ],
+  "fahrenheit": false,
+  "film_search": true,
+  "films": [
+    {
+      "genres": [
+        "Action",
+        "Sci-Fi"
+      ],
+      "id": "01a2c1a0-5aba-7568-bed3-4617d2960981",
+      "imdb": "tt0133093",
+      "imdb_rating": "8.7",
+      "length": "2h 16m",
+      "poster": null,
+      "rating": 9,
+      "seasons": [],
+      "series": false,
+      "state": "Watched",
+      "title": "The Matrix",
+      "trailer": "https://www.youtube.com/results?search_query=The+Matrix+1999+trailer",
+      "watched_on": [
+        "2026-12-13"
+      ],
+      "year": 1999
+    },
+    {
+      "genres": [
+        "Crime",
+        "Drama"
+      ],
+      "id": "01a2c1a0-5aba-7568-bed3-4618ba2f0c1a",
+      "imdb": "tt0903747",
+      "imdb_rating": "9.5",
+      "length": "49m",
+      "poster": "c27e181dd933817f",
+      "rating": null,
+      "seasons": [
+        {
+          "episodes": 7,
+          "number": 1,
+          "watched": [
+            1,
+            2
+          ]
+        },
+        {
+          "episodes": 13,
+          "number": 2,
+          "watched": []
+        }
+      ],
+      "series": true,
+      "state": "Watching",
+      "title": "Breaking Bad",
+      "trailer": "https://www.youtube.com/results?search_query=Breaking+Bad+2008+trailer",
+      "watched_on": [],
+      "year": 2008
+    }
+  ],
+  "matches": [
+    {
+      "at": 1796569200,
+      "away": {
+        "badge": null,
+        "code": "ARS",
+        "flag": null,
+        "name": "Arsenal"
+      },
+      "competition": "Premier League",
+      "details": {
+        "away": {
+          "bench": [],
+          "formation": "4-2-3-1",
+          "starting": [
+            "22 Raya"
+          ]
+        },
+        "events": [
+          {
+            "home": true,
+            "minute": "12'",
+            "player": "Salah (Szoboszlai)",
+            "what": "Goal"
+          },
+          {
+            "home": false,
+            "minute": "45+2'",
+            "player": "Saka",
+            "what": "Penalty goal"
+          },
+          {
+            "home": true,
+            "minute": "81'",
+            "player": "Gakpo",
+            "what": "Goal"
+          }
+        ],
+        "home": {
+          "bench": [
+            "19 Elliott"
+          ],
+          "formation": "4-3-3",
+          "starting": [
+            "1 Alisson",
+            "11 Salah"
+          ]
+        },
+        "stats": [
+          [
+            "Possession",
+            "58%",
+            "42%"
+          ],
+          [
+            "Shots",
+            "16",
+            "9"
+          ],
+          [
+            "Corners",
+            "7",
+            "3"
+          ]
+        ]
+      },
+      "favourite": true,
+      "home": {
+        "badge": null,
+        "code": "LIV",
+        "flag": null,
+        "name": "Liverpool"
+      },
+      "id": "01a2c1a0-5bc7-7350-ba2f-5c950b56c9ee",
+      "live": false,
+      "over": true,
+      "penalties": null,
+      "score": [
+        2,
+        1
+      ],
+      "stage": "Matchday 15",
+      "state": "FT",
+      "venue": ""
+    },
+    {
+      "at": 1796661000,
+      "away": {
+        "badge": null,
+        "code": "ARS",
+        "flag": null,
+        "name": "Arsenal"
+      },
+      "competition": "Premier League",
+      "details": null,
+      "favourite": false,
+      "home": {
+        "badge": null,
+        "code": "CHE",
+        "flag": null,
+        "name": "Chelsea FC"
+      },
+      "id": "01a2c1a0-5bd3-7306-a3af-a9fdde0c2ecf",
+      "live": false,
+      "over": true,
+      "penalties": null,
+      "score": [
+        0,
+        0
+      ],
+      "stage": "Matchday 15",
+      "state": "FT",
+      "venue": ""
+    },
+    {
+      "at": 1797235200,
+      "away": {
+        "badge": null,
+        "code": "LIV",
+        "flag": null,
+        "name": "Liverpool"
+      },
+      "competition": "UEFA Champions League",
+      "details": null,
+      "favourite": true,
+      "home": {
+        "badge": null,
+        "code": "RMA",
+        "flag": null,
+        "name": "Real Madrid"
+      },
+      "id": "01a2c1a0-5bc6-731a-805f-a6dfc57427c2",
+      "live": true,
+      "over": false,
+      "penalties": null,
+      "score": [
+        1,
+        1
+      ],
+      "stage": "",
+      "state": "63'",
+      "venue": ""
+    },
+    {
+      "at": 1797692400,
+      "away": {
+        "badge": null,
+        "code": "CHE",
+        "flag": null,
+        "name": "Chelsea FC"
+      },
+      "competition": "Premier League",
+      "details": null,
+      "favourite": true,
+      "home": {
+        "badge": null,
+        "code": "LIV",
+        "flag": null,
+        "name": "Liverpool"
+      },
+      "id": "01a2c1a0-5bc3-738e-a6ac-14f63b20d693",
+      "live": false,
+      "over": false,
+      "penalties": null,
+      "score": null,
+      "stage": "Matchday 17",
+      "state": "Upcoming",
+      "venue": ""
+    }
+  ],
+  "races": [
+    {
+      "cancelled": false,
+      "flag": null,
+      "id": "01a2c1a0-5c07-77f0-9bab-1fbe35d4c512",
+      "name": "Abu Dhabi Grand Prix",
+      "place": "",
+      "round": 24,
+      "sessions": [
+        {
+          "end": null,
+          "name": "Practice 1",
+          "results": [
+            {
+              "driver": "Charles Leclerc",
+              "points": "",
+              "position": "1",
+              "team": "Ferrari",
+              "time": "1:23.456"
+            },
+            {
+              "driver": "Max Verstappen",
+              "points": "",
+              "position": "2",
+              "team": "Red Bull",
+              "time": "1:23.601"
+            }
+          ],
+          "start": 1796376600
+        },
+        {
+          "end": null,
+          "name": "Qualifying",
+          "results": [
+            {
+              "driver": "Charles Leclerc",
+              "points": "",
+              "position": "1",
+              "team": "Ferrari",
+              "time": "1:23.456"
+            },
+            {
+              "driver": "Max Verstappen",
+              "points": "",
+              "position": "2",
+              "team": "Red Bull",
+              "time": "1:23.601"
+            }
+          ],
+          "start": 1796479200
+        },
+        {
+          "end": null,
+          "name": "Race",
+          "results": [
+            {
+              "driver": "Max Verstappen",
+              "points": "25",
+              "position": "1",
+              "team": "Red Bull",
+              "time": ""
+            },
+            {
+              "driver": "Lando Norris",
+              "points": "18",
+              "position": "2",
+              "team": "McLaren",
+              "time": "+3.100"
+            }
+          ],
+          "start": 1796562000
+        }
+      ]
+    },
+    {
+      "cancelled": false,
+      "flag": null,
+      "id": "01a2c1a0-5c09-767c-9779-d10bb52c5814",
+      "name": "Desert Night Grand Prix",
+      "place": "",
+      "round": 25,
+      "sessions": [
+        {
+          "end": null,
+          "name": "Qualifying",
+          "results": [],
+          "start": 1797692400
+        },
+        {
+          "end": null,
+          "name": "Race",
+          "results": [],
+          "start": 1797778800
+        }
+      ]
+    }
+  ],
+  "sunday_first": false,
+  "tz": "Europe/Berlin",
+  "weather": {
+    "hours": [
+      {
+        "at": 1797206400,
+        "chance": 5.0,
+        "feels": -3.31,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.81,
+        "wind": 14.2
+      },
+      {
+        "at": 1797210000,
+        "chance": 5.0,
+        "feels": -3.48,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.98,
+        "wind": 14.2
+      },
+      {
+        "at": 1797213600,
+        "chance": 5.0,
+        "feels": -3.47,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.97,
+        "wind": 14.2
+      },
+      {
+        "at": 1797217200,
+        "chance": 5.0,
+        "feels": -3.27,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.77,
+        "wind": 14.2
+      },
+      {
+        "at": 1797220800,
+        "chance": 5.0,
+        "feels": -2.9,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.4,
+        "wind": 14.2
+      },
+      {
+        "at": 1797224400,
+        "chance": 5.0,
+        "feels": -2.38,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.12,
+        "wind": 14.2
+      },
+      {
+        "at": 1797228000,
+        "chance": 5.0,
+        "feels": -1.75,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.75,
+        "wind": 14.2
+      },
+      {
+        "at": 1797231600,
+        "chance": 5.0,
+        "feels": -1.03,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 1.47,
+        "wind": 14.2
+      },
+      {
+        "at": 1797235200,
+        "chance": 5.0,
+        "feels": -0.29,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.21,
+        "wind": 14.2
+      },
+      {
+        "at": 1797238800,
+        "chance": 5.0,
+        "feels": 0.45,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.95,
+        "wind": 14.2
+      },
+      {
+        "at": 1797242400,
+        "chance": 5.0,
+        "feels": 1.12,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 3.62,
+        "wind": 14.2
+      },
+      {
+        "at": 1797246000,
+        "chance": 5.0,
+        "feels": 1.7,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.2,
+        "wind": 14.2
+      },
+      {
+        "at": 1797249600,
+        "chance": 85.0,
+        "feels": 2.13,
+        "humidity": 88.0,
+        "mm": 0.6,
+        "sky": "Rain",
+        "temp": 4.63,
+        "wind": 14.2
+      },
+      {
+        "at": 1797253200,
+        "chance": 85.0,
+        "feels": 2.41,
+        "humidity": 88.0,
+        "mm": 2.4,
+        "sky": "Thunderstorm",
+        "temp": 4.91,
+        "wind": 14.2
+      },
+      {
+        "at": 1797256800,
+        "chance": 85.0,
+        "feels": 2.5,
+        "humidity": 88.0,
+        "mm": 1.6,
+        "sky": "Thunderstorm",
+        "temp": 5.0,
+        "wind": 14.2
+      },
+      {
+        "at": 1797260400,
+        "chance": 85.0,
+        "feels": 2.41,
+        "humidity": 88.0,
+        "mm": 0.2,
+        "sky": "Rain",
+        "temp": 4.91,
+        "wind": 14.2
+      },
+      {
+        "at": 1797264000,
+        "chance": 5.0,
+        "feels": 2.13,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.63,
+        "wind": 14.2
+      },
+      {
+        "at": 1797267600,
+        "chance": 5.0,
+        "feels": 1.7,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.2,
+        "wind": 14.2
+      },
+      {
+        "at": 1797271200,
+        "chance": 5.0,
+        "feels": 1.12,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 3.62,
+        "wind": 14.2
+      },
+      {
+        "at": 1797274800,
+        "chance": 5.0,
+        "feels": 0.45,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.95,
+        "wind": 14.2
+      },
+      {
+        "at": 1797278400,
+        "chance": 5.0,
+        "feels": -0.29,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.21,
+        "wind": 14.2
+      },
+      {
+        "at": 1797282000,
+        "chance": 5.0,
+        "feels": -1.03,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 1.47,
+        "wind": 14.2
+      },
+      {
+        "at": 1797285600,
+        "chance": 5.0,
+        "feels": -1.75,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.75,
+        "wind": 14.2
+      },
+      {
+        "at": 1797289200,
+        "chance": 5.0,
+        "feels": -2.38,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.12,
+        "wind": 14.2
+      },
+      {
+        "at": 1797292800,
+        "chance": 5.0,
+        "feels": -3.31,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.81,
+        "wind": 14.2
+      },
+      {
+        "at": 1797296400,
+        "chance": 5.0,
+        "feels": -3.48,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.98,
+        "wind": 14.2
+      },
+      {
+        "at": 1797300000,
+        "chance": 5.0,
+        "feels": -3.47,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.97,
+        "wind": 14.2
+      },
+      {
+        "at": 1797303600,
+        "chance": 5.0,
+        "feels": -3.27,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.77,
+        "wind": 14.2
+      },
+      {
+        "at": 1797307200,
+        "chance": 5.0,
+        "feels": -2.9,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": -0.4,
+        "wind": 14.2
+      },
+      {
+        "at": 1797310800,
+        "chance": 5.0,
+        "feels": -2.38,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.12,
+        "wind": 14.2
+      },
+      {
+        "at": 1797314400,
+        "chance": 5.0,
+        "feels": -1.75,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.75,
+        "wind": 14.2
+      },
+      {
+        "at": 1797318000,
+        "chance": 5.0,
+        "feels": -1.03,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 1.47,
+        "wind": 14.2
+      },
+      {
+        "at": 1797321600,
+        "chance": 5.0,
+        "feels": -0.29,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.21,
+        "wind": 14.2
+      },
+      {
+        "at": 1797325200,
+        "chance": 5.0,
+        "feels": 0.45,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.95,
+        "wind": 14.2
+      },
+      {
+        "at": 1797328800,
+        "chance": 5.0,
+        "feels": 1.12,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 3.62,
+        "wind": 14.2
+      },
+      {
+        "at": 1797332400,
+        "chance": 5.0,
+        "feels": 1.7,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.2,
+        "wind": 14.2
+      },
+      {
+        "at": 1797336000,
+        "chance": 5.0,
+        "feels": 2.13,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.63,
+        "wind": 14.2
+      },
+      {
+        "at": 1797339600,
+        "chance": 5.0,
+        "feels": 2.41,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.91,
+        "wind": 14.2
+      },
+      {
+        "at": 1797343200,
+        "chance": 5.0,
+        "feels": 2.5,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 5.0,
+        "wind": 14.2
+      },
+      {
+        "at": 1797346800,
+        "chance": 5.0,
+        "feels": 2.41,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.91,
+        "wind": 14.2
+      },
+      {
+        "at": 1797350400,
+        "chance": 5.0,
+        "feels": 2.13,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.63,
+        "wind": 14.2
+      },
+      {
+        "at": 1797354000,
+        "chance": 5.0,
+        "feels": 1.7,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 4.2,
+        "wind": 14.2
+      },
+      {
+        "at": 1797357600,
+        "chance": 85.0,
+        "feels": 1.12,
+        "humidity": 88.0,
+        "mm": 1.0,
+        "sky": "Snow",
+        "temp": 3.62,
+        "wind": 14.2
+      },
+      {
+        "at": 1797361200,
+        "chance": 5.0,
+        "feels": 0.45,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.95,
+        "wind": 14.2
+      },
+      {
+        "at": 1797364800,
+        "chance": 5.0,
+        "feels": -0.29,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 2.21,
+        "wind": 14.2
+      },
+      {
+        "at": 1797368400,
+        "chance": 5.0,
+        "feels": -1.03,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 1.47,
+        "wind": 14.2
+      },
+      {
+        "at": 1797372000,
+        "chance": 5.0,
+        "feels": -1.75,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.75,
+        "wind": 14.2
+      },
+      {
+        "at": 1797375600,
+        "chance": 5.0,
+        "feels": -2.38,
+        "humidity": 88.0,
+        "mm": 0.0,
+        "sky": "Cloudy",
+        "temp": 0.12,
+        "wind": 14.2
+      }
+    ],
+    "place": "Berlin",
+    "sun": [
+      [
+        1797236000,
+        1797265000
+      ],
+      [
+        1797322450,
+        1797351380
+      ]
+    ]
+  }
+}

@@ -186,20 +186,21 @@ pub fn integration(db: &Db, source: Source) -> Result<Option<Integration>, Strin
     Ok(all.into_iter().find(|i| Source::of(i) == Some(source)))
 }
 
-/// The job name of a check of a key.
-pub const TEST: &str = "test";
+struct Request {
+    integ: Integration,
+    cred: Option<CredentialData>,
+    url: String,
+    headers: Vec<(String, String)>,
+}
 
-/// GETs `path` (with `query` pairs) from the integration of `source` for `job`. `endpoint`
-/// is the path template that goes into the call log (`/v1/teams/{id}/matches`).
-pub fn get_json(
+/// A request to `source` with its key, if it may be called now.
+fn request(
     db: &Db,
     net: &Net,
     source: Source,
-    job: &str,
-    endpoint: &str,
     path: &str,
-    query: &[(&str, String)],
-) -> Result<Fetched, String> {
+    mut pairs: Vec<(String, String)>,
+) -> Result<Request, String> {
     let clock = db.clock();
     let integ = integration(db, source)?.ok_or_else(|| format!("{} is not set up", source.name()))?;
     let cred: Option<CredentialData> = if integ.auth == AuthScheme::None {
@@ -217,12 +218,7 @@ pub fn get_json(
     })?;
 
     let mut url = format!("{}{}", integ.base_url.as_str().trim_end_matches('/'), path);
-    let mut pairs: Vec<(String, String)> = query.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     let mut headers = vec![("accept".to_string(), "application/json".to_string())];
-    // A test is of the key that is kept here, not of the server's.
-    if job != TEST {
-        headers.push((super::http::SOURCE.to_string(), source.slug().to_string()));
-    }
     if let Some(c) = &cred {
         let secret = idazmahai_vault::reveal(&net.key, c).map_err(|e| crate::form::plain(&e))?;
         let s = secret.expose_secret().to_string();
@@ -236,6 +232,47 @@ pub fn get_json(
     if !pairs.is_empty() {
         url.push('?');
         url.push_str(&pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&"));
+    }
+    Ok(Request { integ, cred, url, headers })
+}
+
+/// Makes a request for someone else: `path` and `query` as they came, with the key that is kept
+/// here. It isn't logged, because it may be answered from what was fetched before.
+pub fn pass_on(
+    db: &Db,
+    net: &Net,
+    source: Source,
+    path: &str,
+    query: Vec<(String, String)>,
+) -> Result<super::http::Response, String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/-_.%".contains(&b);
+    if !path.starts_with('/') || path.contains("..") || !path.bytes().all(plain) {
+        return Err("not a path of this provider".into());
+    }
+    let r = request(db, net, source, path, query)?;
+    net.http.get(&r.url, &r.headers)
+}
+
+/// The job name of a check of a key.
+pub const TEST: &str = "test";
+
+/// GETs `path` (with `query` pairs) from the integration of `source` for `job`. `endpoint`
+/// is the path template that goes into the call log (`/v1/teams/{id}/matches`).
+pub fn get_json(
+    db: &Db,
+    net: &Net,
+    source: Source,
+    job: &str,
+    endpoint: &str,
+    path: &str,
+    query: &[(&str, String)],
+) -> Result<Fetched, String> {
+    let clock = db.clock();
+    let pairs = query.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
+    let Request { integ, cred, url, mut headers } = request(db, net, source, path, pairs)?;
+    // A test is of the key that is kept here, not of the server's.
+    if job != TEST {
+        headers.push((super::http::SOURCE.to_string(), source.slug().to_string()));
     }
 
     let started = Instant::now();

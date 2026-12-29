@@ -88,11 +88,11 @@ impl MatchFilter {
 }
 
 /// Stored soccer data for this season: matches, team names, competition names, details.
-type Season =
+pub(crate) type Season =
     (Vec<Match>, HashMap<Id, TeamName>, HashMap<Id, String>, HashMap<Id, idazmahai_core::feeds::MatchDetails>);
 
 /// The stored matches from `from` (µs) on.
-pub(super) fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
+pub(crate) fn season(cx: &Ctx<'_>, from: i64) -> StoreResult<Season> {
     let (ms, teams, comps, details) = cx.db.read(async |conn| {
         let mut ms = vec![];
         for id in match_ids(conn, from).await? {
@@ -287,7 +287,7 @@ impl FilmFacts {
 }
 
 /// The stored facts of every film, by IMDb id.
-fn film_facts(db: &Db) -> StoreResult<HashMap<String, FilmFacts>> {
+pub(crate) fn film_facts(db: &Db) -> StoreResult<HashMap<String, FilmFacts>> {
     #[derive(sqlx::FromRow)]
     struct Row {
         imdb_id: String,
@@ -381,7 +381,7 @@ pub fn updated(db: &Db, sources: &[Source]) -> Option<Timestamp> {
 const NO_PROVIDER: &str = "no matches yet: set the BigBallsData Soccer key in Me → Integrations, then sync (the teams are built in: see Following)";
 
 /// Every stored race weekend with its results.
-pub(super) fn weekends(cx: &Ctx<'_>) -> StoreResult<Vec<(F1Weekend, Vec<SessionResults>)>> {
+pub(crate) fn weekends(cx: &Ctx<'_>) -> StoreResult<Vec<(F1Weekend, Vec<SessionResults>)>> {
     cx.db.read(async |conn| {
         let mut ws = vec![];
         for id in f1_weekend_ids(conn).await? {

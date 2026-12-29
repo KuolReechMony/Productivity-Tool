@@ -157,11 +157,14 @@ impl Opt {
     }
 }
 
-/// `InProgress` → `In progress`.
+/// `InProgress` → `In progress`, `Practice1` → `Practice 1`.
 pub fn split_camel(s: &str) -> String {
     let mut out = String::new();
+    let mut digit = false;
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && c.is_uppercase() {
+        let number = c.is_ascii_digit() && !digit;
+        digit = c.is_ascii_digit();
+        if i > 0 && (c.is_uppercase() || number) {
             out.push(' ');
             out.extend(c.to_lowercase());
         } else {
