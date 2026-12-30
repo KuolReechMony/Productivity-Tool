@@ -5,7 +5,8 @@ name: ci
 on:
   push:
     branches: [main, experimental]
-    paths-ignore: ["**.md"]
+    # These are part of what is released, so only the other pages are left out.
+    paths-ignore: ["*.md", "crates/**.md"]
   workflow_dispatch:
 
 # A newer push to a branch replaces its older run.
@@ -170,7 +171,8 @@ jobs:
       - name: Pack
         run: |
           mkdir idazmahai idazmahai-server
-          cp README.md idazmahai/
+          # uninstall.cmd removes it by this name.
+          cp docs/INSTALL.md idazmahai/README.md
           cp docs/SERVER.md idazmahai-server/
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/idazmahai.exe crates/idazmahai-app/assets/app/uninstall.cmd idazmahai/
@@ -250,7 +252,11 @@ jobs:
           (cd dist && ls idazmahai-{linux-x86_64.tar.gz,windows-x86_64.zip,server-linux-x86_64.tar.gz,server-windows-x86_64.zip,android.apk})
           (cd dist && sha256sum idazmahai-* > SHA256SUMS && cat SHA256SUMS)
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          { cat .github/release-notes.md; echo; echo "Built from $GITHUB_SHA."; } > notes.md
+          {
+            cat .github/release-notes.md
+            for f in docs/INSTALL.md docs/SERVER.md; do printf '\n---\n\n'; cat "$f"; done
+            printf '\n---\n\nBuilt from %s.\n' "$GITHUB_SHA"
+          } > notes.md
           title="Newest build ($version, $(date -u +%F), ${GITHUB_SHA::7})"
           if gh release view rolling > /dev/null 2>&1; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/rolling" -f sha="$GITHUB_SHA" -F force=true

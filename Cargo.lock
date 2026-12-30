@@ -3985,7 +3985,7 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "idazmahai-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -4005,7 +4005,7 @@ dependencies = [
 
 [[package]]
 name = "idazmahai-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "email_address",
  "iso_currency",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "idazmahai-engine"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -4049,7 +4049,7 @@ dependencies = [
 
 [[package]]
 name = "idazmahai-server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "idazmahai-store"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "idazmahai-core",
  "idazmahai-vault",
@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "idazmahai-vault"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "bip39",
@@ -9803,7 +9803,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "idazmahai-core",
 ]

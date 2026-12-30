@@ -10,12 +10,16 @@ Everything is stored locally; secrets are encrypted.
 | `crates/idazmahai-server` | an optional server for a computer of your own: fetches the feeds once for all devices and sends alerts |
 | `android` | the phone app and its widgets: notifications, the calendar, sport, weather and films |
 
-[`docs/SERVER.md`](docs/SERVER.md) says how to set up the server and the phone.
+- [`docs/INSTALL.md`](docs/INSTALL.md): install the desktop and phone apps, back up before an update,
+  update, go back to a backup, uninstall.
+- [`docs/SERVER.md`](docs/SERVER.md): host the server, connect the desktop app and the phone, and back
+  up, update, move or remove the server.
+- [Releases](https://github.com/KuolReechMony/Productivity-Tool/releases): the downloads, with the same
+  instructions.
 
 The desktop app, `crates/idazmahai-app`, is built with [gpui](https://www.gpui.rs) on top of
-`idazmahai-engine` and is **still in progress**: every module can be used, but some screens
-(statistics, security, app settings) aren't finished. It opens the database and `config.toml` of
-the terminal app it replaces, whose source is in the history: `git show f339a12^`.
+`idazmahai-engine`. It opens the database and `config.toml` of the terminal app it replaces, whose
+source is in the history: `git show f339a12^`.
 
 [`DESIGN.md`](DESIGN.md) describes what the app does and how the code is organised. The exact
 rules live in the code: `idazmahai_core::rules::RULES` lists them, and the tests named
@@ -51,11 +55,8 @@ an encrypted disk.
 
 ## Uninstalling
 
-Close the app, then run `idazmahai uninstall` on Linux (`~/.local/bin/idazmahai uninstall` if that
-folder isn't in your `PATH`) or `uninstall.cmd` in the app's folder on Windows. It asks whether to
-keep or delete your settings and your data (backups included), each on its own; Enter keeps them,
-and nothing is removed until you confirm. Only files the app made are deleted, so anything else in
-those folders stays. The server and the phone app are separate and aren't touched.
+`idazmahai uninstall` on Linux, `uninstall.cmd` on Windows: see
+[`docs/INSTALL.md`](docs/INSTALL.md#uninstall-the-desktop-app).
 
 ## Development
 
@@ -69,8 +70,15 @@ No database server is needed.
 
 ```sh
 cargo run -p idazmahai-app -- --data-dir /tmp/try   # with a throwaway database
+cargo run -p idazmahai-server -- --data /tmp/server # a throwaway server
 cargo doc --workspace --no-deps --open     # API reference; start at idazmahai_engine::workspace
 ```
+
+The phone app needs JDK 17 or newer and the Android SDK (`ANDROID_HOME`):
+`cd android && ./gradlew assembleRelease` makes `android/app/build/outputs/apk/release/app-release.apk`.
+Its tests draw every screen and widget to `android/app/build/screens`, and read
+`android/app/src/test/resources/state.json`, which is what the server sends. After changing that, renew
+it with `UPDATE_PHONE_STATE=1 cargo test -p idazmahai-server --test server`.
 
 Checks. To save minutes, CI runs all of them on Linux for `main` and `experimental`, and only the
 tests on Windows, for `main`. So run them here before a push:
@@ -85,11 +93,14 @@ cargo deny check                          # licences and advisories
 cd android && ./gradlew testDebugUnitTest lintDebug      # the phone app
 ```
 
-When a push to `main` passes all of them, GitHub publishes builds for Linux,
-Windows and Android: the `rolling`
-pre-release always holds the newest one, and a new `version` in `Cargo.toml` (after 0.3.0, the
-terminal app's last) also gets a release of its own. To try the release builds of another branch,
-start the `ci` workflow by hand on it: nothing is published.
+When a push to `main` passes all of them, GitHub publishes builds for Linux, Windows and Android: the
+`rolling` pre-release always holds the newest one, and a new `version` in `Cargo.toml` also gets a
+release of its own. To try the release builds of another branch, start the `ci` workflow by hand on
+it: nothing is published.
+
+A release page is `.github/release-notes.md` (what is new, so rewrite it for each version), then
+`docs/INSTALL.md` and `docs/SERVER.md`. Release pages keep line breaks and can't follow relative links,
+so those three files have one line per paragraph and whole addresses.
 
 Conventions the checks rely on:
 
@@ -99,8 +110,8 @@ Conventions the checks rely on:
   trigger named after the id.
 - Schema changes are new files in `crates/idazmahai-store/migrations/`; released migrations are
   never edited, not even a comment (a database refuses to open if one changes). Each one's
-  checksum is pinned in `crates/idazmahai-store/tests/migrations.rs`: a new migration adds its
-  line there (`PRINT_CHECKSUMS=1 cargo test -p idazmahai-store --test migrations -- --nocapture`).
+  checksum is pinned in `crates/idazmahai-store/tests/all/migrations.rs`: a new migration adds its
+  line there (`PRINT_CHECKSUMS=1 cargo test -p idazmahai-store --test all migrations -- --nocapture`).
   `sqlx::query!` won't compile until queries match the schema.
 - `idazmahai-core` does no I/O and never reads the system clock (use `Clock`).
 - Checks, lists, forms and messages belong in `idazmahai-engine`, which never mentions a key or a

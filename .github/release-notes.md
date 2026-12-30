@@ -1,25 +1,12 @@
-**Before you open this for the first time, copy your data.** The first launch upgrades the
-database, and that can't be undone: older versions, the terminal app included, can't open it
-afterwards. Close the app first, then copy these whole folders somewhere safe:
+**Already have Idazmahai? Copy your data before you start this version:** see *Before every update: back up* below. If yours is older than 0.4.0, the first start upgrades the database, which can't be undone. From 0.4.0 the database stays as it is, but make the copy all the same.
 
-| | Data | Settings |
-|---|---|---|
-| Linux | `~/.local/share/idazmahai/` | `~/.config/idazmahai/` |
-| Windows | `%APPDATA%\idazmahai\data\` | `%APPDATA%\idazmahai\config\` |
+## New since 0.4.0
 
-If you moved the data folder in `config.toml` or with `IDAZMAHAI_DATA_DIR`, copy that one. Copy
-the folders yourself; don't rely on backups made by the terminal app. To go back, put both copies
-in place and open the version you had.
+- **Uninstaller** for the desktop app, on Linux and Windows. It asks whether to keep or delete your settings and your data, each on its own.
+- **Security fix** on Linux: the library that talks to the desktop, for notifications for example, let another program on the same computer cut that connection or use up the app's memory ([RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740)). 0.4.0 has that flaw, so update both the desktop app and the server.
+- **Instructions** for all of it, here and in the downloads: installing, hosting the server, backing up, updating, going back and uninstalling.
 
-To try the app without touching your data, start it with `--data-dir` and an empty folder.
+## Good to know
 
-- **Linux:** unpack `idazmahai-linux-x86_64.tar.gz` and run `idazmahai`, or `install.sh` to
-  put it in the app menu with its icon. It needs a Vulkan driver and glibc 2.39 or newer (Fedora 40, Ubuntu 24.04).
-- **Windows:** unpack `idazmahai-windows-x86_64.zip` and run `idazmahai.exe`. It isn't signed, so
-  Windows may ask before it opens.
-- **To uninstall:** close the app, then run `idazmahai uninstall` on Linux (or `uninstall.sh` in the
-  unpacked folder), or `uninstall.cmd` on Windows. It asks whether to keep or delete your settings
-  and your data, each on its own, and removes nothing until you confirm.
-- **Android** (9 or newer): open `idazmahai-android.apk` on the phone. It needs the server.
-- **Server**, for a computer that is always on: `idazmahai-server-…`. `SERVER.md` in it says how to
-  set up the server, the Cloudflare Tunnel and the phone.
+- If you have the phone app from 0.4.0, uninstall it before you install this one: the builds don't have a lasting signing key yet. Nothing is lost.
+- Not tried yet: the phone app on a real phone, alerts through Firebase, live feeds through the server, and a real Cloudflare Tunnel.

@@ -111,4 +111,4 @@ tables gets a section for each, which folds.
 Stay in `src/modules/<module>.rs` here and `src/modules/<module>.rs` in the engine. The shared
 files (`shell.rs`, `table.rs`, `details.rs`, `form.rs`, `keys.rs`, `modules/common.rs`) belong to
 everyone, as do `states.rs`, `palette.rs` and `column_settings.rs`: keep a change there small, and general rather than for one module. Add tests of a
-module's screens as `tests/<module>.rs`, not to `tests/ui.rs`; `tests/common` drives the app by keys.
+module's screens as `tests/all/<module>.rs`, not to `tests/all/ui.rs`; `tests/all/common` drives the app by keys.
