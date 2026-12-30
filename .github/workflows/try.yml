@@ -1,0 +1,83 @@
+name: try
+on:
+  push:
+    branches: [try-instructions]
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: {run: {shell: powershell}}
+    steps:
+      - name: install
+        run: |
+          mkdir ~\Downloads -Force
+          cd ~\Downloads
+          $url = "https://github.com/KuolReechMony/Productivity-Tool/releases/latest/download"
+          curl.exe -LO "$url/idazmahai-windows-x86_64.zip"
+          curl.exe -LO "$url/SHA256SUMS"
+          (Get-FileHash idazmahai-windows-x86_64.zip).Hash; Select-String windows-x86_64 SHA256SUMS
+          Expand-Archive idazmahai-windows-x86_64.zip "$env:LOCALAPPDATA\Programs" -Force
+          $app = "$env:LOCALAPPDATA\Programs\idazmahai"
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Idazmahai.lnk")
+          $s.TargetPath = "$app\idazmahai.exe"; $s.WorkingDirectory = $app; $s.Save()
+          dir $app; Test-Path "$([Environment]::GetFolderPath('Programs'))\Idazmahai.lnk"
+      - name: make data
+        run: |
+          mkdir "$env:APPDATA\idazmahai\data","$env:APPDATA\idazmahai\config"; New-Item "$env:APPDATA\idazmahai\data\idazmahai.db"; Set-Content "$env:APPDATA\idazmahai\config\config.toml" "[data]`nbackups_keep = 3"
+          if (!(Test-Path "$env:APPDATA\idazmahai\data\idazmahai.db")) { throw "no db" }
+          & "$env:LOCALAPPDATA\Programs\idazmahai\idazmahai.exe" doctor
+      - name: backup
+        run: |
+          $b = "$HOME\idazmahai-backup-$(Get-Date -Format yyyy-MM-dd-HHmm)"
+          Copy-Item "$env:APPDATA\idazmahai" $b -Recurse
+          dir "$b\data"                              # must list idazmahai.db
+      - name: update
+        run: |
+          cd ~\Downloads
+          cd ~\Downloads
+          $url = "https://github.com/KuolReechMony/Productivity-Tool/releases/latest/download"
+          curl.exe -LO "$url/idazmahai-windows-x86_64.zip"
+          curl.exe -LO "$url/SHA256SUMS"
+          (Get-FileHash idazmahai-windows-x86_64.zip).Hash; Select-String windows-x86_64 SHA256SUMS
+          Expand-Archive idazmahai-windows-x86_64.zip "$env:LOCALAPPDATA\Programs" -Force
+          $app = "$env:LOCALAPPDATA\Programs\idazmahai"
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Idazmahai.lnk")
+          $s.TargetPath = "$app\idazmahai.exe"; $s.WorkingDirectory = $app; $s.Save()
+      - name: restore
+        run: |
+          $b = (Get-Item "$HOME\idazmahai-backup-*").FullName
+          Move-Item "$env:APPDATA\idazmahai" "$HOME\idazmahai-replaced"
+          Copy-Item $b "$env:APPDATA\idazmahai" -Recurse
+          if (!(Test-Path "$env:APPDATA\idazmahai\data\idazmahai.db")) { throw "no db" }
+          & "$env:LOCALAPPDATA\Programs\idazmahai\idazmahai.exe" doctor
+          Get-Content "$env:APPDATA\idazmahai\config\config.toml"
+      - name: server install
+        run: |
+          mkdir ~\Downloads -Force; cd ~\Downloads; curl.exe -sLO https://github.com/KuolReechMony/Productivity-Tool/releases/latest/download/idazmahai-server-windows-x86_64.zip; Expand-Archive idazmahai-server-windows-x86_64.zip . -Force; cd idazmahai-server
+          $dir = "$env:LOCALAPPDATA\Programs\idazmahai-server"
+          mkdir $dir; copy idazmahai-server.exe $dir
+          $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\Idazmahai server.lnk")
+          $s.TargetPath = "$dir\idazmahai-server.exe"; $s.WindowStyle = 7; $s.Save()
+          start $s.FullName
+          Start-Sleep 3; $r = curl.exe -s -o NUL -w "%{http_code}" --retry 10 --retry-connrefused http://127.0.0.1:8787/api/alerts; echo $r; if ($r -ne "401") { throw $r }
+      - name: server backup
+        run: |
+          Stop-Process -Name idazmahai-server; Start-Sleep 2
+          Copy-Item "$env:APPDATA\idazmahai-server" "$HOME\idazmahai-server-backup-$(Get-Date -Format yyyy-MM-dd-HHmm)" -Recurse
+          start "$([Environment]::GetFolderPath('Startup'))\Idazmahai server.lnk"
+          Start-Sleep 3; $r = curl.exe -s -o NUL -w "%{http_code}" --retry 10 --retry-connrefused http://127.0.0.1:8787/api/alerts; echo $r; if ($r -ne "401") { throw $r }
+          dir ~\idazmahai-server-backup-*\data
+      - name: server update
+        run: |
+          cd ~\Downloads\idazmahai-server
+          Stop-Process -Name idazmahai-server; Start-Sleep 2
+          copy idazmahai-server.exe "$env:LOCALAPPDATA\Programs\idazmahai-server"
+          start "$([Environment]::GetFolderPath('Startup'))\Idazmahai server.lnk"
+          Start-Sleep 3; $r = curl.exe -s -o NUL -w "%{http_code}" --retry 10 --retry-connrefused http://127.0.0.1:8787/api/alerts; echo $r; if ($r -ne "401") { throw $r }
+      - name: server remove
+        run: |
+          Stop-Process -Name idazmahai-server; Start-Sleep 2
+          del "$([Environment]::GetFolderPath('Startup'))\Idazmahai server.lnk"
+          Remove-Item "$env:LOCALAPPDATA\Programs\idazmahai-server" -Recurse
+          if (Test-Path "$env:LOCALAPPDATA\Programs\idazmahai-server") { throw "left" }
+          Remove-Item "$env:APPDATA\idazmahai-server" -Recurse
