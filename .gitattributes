@@ -1,3 +1,4 @@
 # Migrations are pinned by checksum (crates/idazmahai-store/tests/migrations.rs) and embedded
 # in the binary, so their bytes must be the same on every OS: never convert their line endings.
 *.sql text eol=lf
+*.cmd text eol=crlf

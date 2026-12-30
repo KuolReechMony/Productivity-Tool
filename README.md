@@ -49,6 +49,14 @@ A `[ui]` section left by the terminal app is ignored.
 Task titles, notes and amounts are not encrypted (only secrets are): keep your home folder on
 an encrypted disk.
 
+## Uninstalling
+
+Close the app, then run `idazmahai uninstall` on Linux (`~/.local/bin/idazmahai uninstall` if that
+folder isn't in your `PATH`) or `uninstall.cmd` in the app's folder on Windows. It asks whether to
+keep or delete your settings and your data (backups included), each on its own; Enter keeps them,
+and nothing is removed until you confirm. Only files the app made are deleted, so anything else in
+those folders stays. The server and the phone app are separate and aren't touched.
+
 ## Development
 
 | | Fedora (and other Linux) | Windows 10/11 |

@@ -173,19 +173,45 @@ jobs:
           cp README.md idazmahai/
           cp docs/SERVER.md idazmahai-server/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/idazmahai.exe idazmahai/
+            cp target/release/idazmahai.exe crates/idazmahai-app/assets/app/uninstall.cmd idazmahai/
             cp target/release/idazmahai-server.exe idazmahai-server/
             7z a "idazmahai-${{ matrix.name }}.zip" idazmahai
             7z a "idazmahai-server-${{ matrix.name }}.zip" idazmahai-server
           else
             cp target/release/idazmahai idazmahai/
-            cp crates/idazmahai-app/assets/app/{install.sh,idazmahai.desktop,idazmahai.svg} idazmahai/
+            cp crates/idazmahai-app/assets/app/{install.sh,uninstall.sh,idazmahai.desktop,idazmahai.svg} idazmahai/
             cp target/release/idazmahai-server crates/idazmahai-server/assets/idazmahai-server.service idazmahai-server/
             tar czf "idazmahai-${{ matrix.name }}.tar.gz" idazmahai
             tar czf "idazmahai-server-${{ matrix.name }}.tar.gz" idazmahai-server
           fi
           ./idazmahai/idazmahai --version
           ./idazmahai-server/idazmahai-server --version
+      - name: The packed app uninstalls, keeping or deleting what it is told to
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            config="$APPDATA/idazmahai/config"; data="$APPDATA/idazmahai/data"
+          else
+            export HOME="$RUNNER_TEMP/home"; unset XDG_CONFIG_HOME XDG_DATA_HOME
+            config="$HOME/.config/idazmahai"; data="$HOME/.local/share/idazmahai"
+          fi
+          uninstall() { # answers
+            rm -rf "$RUNNER_TEMP/try" && cp -r idazmahai "$RUNNER_TEMP/try"
+            mkdir -p "$config" "$data/backups"
+            touch "$config/config.toml" "$data/idazmahai.db" "$data/backups/idazmahai-2026-01-01_000000.db"
+            if [ "$RUNNER_OS" = Windows ]; then
+              printf "$1" | cmd //c "$(cygpath -w "$RUNNER_TEMP/try/uninstall.cmd")" || true
+            else
+              sh "$RUNNER_TEMP/try/install.sh"
+              printf "$1" | sh "$RUNNER_TEMP/try/uninstall.sh" || true
+            fi
+          }
+          program() { [ -e "$HOME/.local/bin/idazmahai" ] || [ -e "$RUNNER_TEMP/try/idazmahai.exe" ]; }
+          set -x
+          uninstall 'd\nd\nn\n'; program; [ -e "$config/config.toml" ]; [ -e "$data/idazmahai.db" ]
+          uninstall 'd\nk\ny\n'; ! program || exit 1; [ ! -e "$config" ]; [ -e "$data/idazmahai.db" ]
+          uninstall 'k\nd\ny\n'; ! program || exit 1; [ -e "$config/config.toml" ]; [ ! -e "$data" ]
+          uninstall 'd\nd\ny\n'; ! program || exit 1; [ ! -e "$config" ]; [ ! -e "$data" ]
+          if [ "$RUNNER_OS" = Windows ]; then [ ! -e "$RUNNER_TEMP/try" ]; [ ! -e "$APPDATA/idazmahai" ]; fi
       - name: The packed server starts and answers
         run: |
           ./idazmahai-server/idazmahai-server --data "$RUNNER_TEMP/server" --quiet &

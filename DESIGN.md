@@ -275,7 +275,7 @@ idazmahai-store   SQLite: migrations, repositories, rules that need other record
 idazmahai-vault   password and two-factor login, recovery, the key hierarchy, secret encryption.
 idazmahai-engine  everything an interface needs and no interface: the workspace (login, lists,
                   search, actions, forms), every module's views, statistics and notifications,
-                  paths, config, doctor/backup, feed clients and the sync worker (`feeds/`).
+                  paths, config, doctor/backup/uninstall, feed clients and the sync worker (`feeds/`).
 idazmahai-app     the desktop app: draws the engine with gpui and passes on what is typed.
 idazmahai-server  the server: runs the engine's feeds and alerts on a database of its own and serves
                   them over HTTP (axum) to the desktop app and the phone.

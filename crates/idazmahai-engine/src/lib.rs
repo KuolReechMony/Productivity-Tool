@@ -20,7 +20,7 @@
 //! - [`columns`] and [`options`]: what the user chose in each module's settings.
 //! - [`find`]: every record by title.
 //! - [`paths`], [`config`], [`clock`]: where data lives, `config.toml`, the system clock.
-//! - [`maintenance`]: the database check (`doctor`) and backups.
+//! - [`maintenance`]: the database check (`doctor`) and backups; [`uninstall`]: removing the app.
 
 #![warn(missing_docs)]
 
@@ -48,4 +48,5 @@ pub mod remote;
 pub mod screen;
 pub mod secret;
 pub mod stats;
+pub mod uninstall;
 pub mod workspace;

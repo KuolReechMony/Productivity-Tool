@@ -14,6 +14,7 @@ use idazmahai_engine::data::Db;
 use idazmahai_engine::maintenance;
 use idazmahai_engine::options::Options;
 use idazmahai_engine::paths::Paths;
+use idazmahai_engine::uninstall;
 use idazmahai_engine::workspace::Workspace;
 use idazmahai_vault::Vault;
 
@@ -27,6 +28,7 @@ COMMANDS:
     (none)      open the app (the first run creates your account)
     doctor      show where files live and check the database
     backup      write a snapshot of the database to <data dir>/backups
+    uninstall   remove the app; asks whether to keep or delete your settings and your data
 
 OPTIONS:
     --data-dir DIR   use DIR for the database (also: IDAZMAHAI_DATA_DIR, or [data] dir in config.toml)
@@ -39,6 +41,7 @@ enum Cmd {
     Run,
     Doctor,
     Backup,
+    Uninstall,
 }
 
 fn main() {
@@ -66,6 +69,7 @@ fn real_main() -> Result<()> {
             s if s.starts_with("--data-dir=") => data_dir = Some(s["--data-dir=".len()..].into()),
             "doctor" => cmd = Cmd::Doctor,
             "backup" => cmd = Cmd::Backup,
+            "uninstall" => cmd = Cmd::Uninstall,
             other => bail!("unknown argument `{other}` (see idazmahai --help)"),
         }
     }
@@ -79,6 +83,21 @@ fn real_main() -> Result<()> {
     match cmd {
         Cmd::Doctor => print!("{}", maintenance::doctor(&paths, &config, clock)?),
         Cmd::Backup => println!("backup written: {}", maintenance::backup(&paths, &config, clock)?.display()),
+        Cmd::Uninstall => {
+            let done = uninstall::run(
+                &paths,
+                &uninstall::installed(),
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout().lock(),
+            )?;
+            if !done {
+                // uninstall.cmd leaves the program alone then.
+                std::process::exit(1);
+            }
+            if let Some(dir) = std::env::current_exe()?.parent().filter(|_| cfg!(windows)) {
+                println!("The app itself: uninstall.cmd removes it, or delete {}", dir.display());
+            }
+        }
         Cmd::Run => {
             paths.ensure_data_dir()?;
             let db = Db::open(&paths.db(), clock).with_context(|| format!("opening {}", paths.db().display()))?;
