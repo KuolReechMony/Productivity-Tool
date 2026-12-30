@@ -210,7 +210,7 @@ mod tests {
         std::fs::create_dir_all(paths.backups()).unwrap();
         std::fs::create_dir_all(paths.data_dir.join("images")).unwrap();
         std::fs::create_dir_all(&paths.config_dir).unwrap();
-        drop(open(&paths));
+        open(&paths).close();
         for f in [
             paths.config_file(),
             paths.backups().join("idazmahai-2026-12-14_100000.db"),
@@ -284,7 +284,7 @@ mod tests {
         let (done, _) = h.answer("d\nd\ny\n");
         assert!(done.unwrap_err().to_string().contains("Close it"));
         assert_eq!(h.there(), [true; 3]);
-        drop(db);
+        db.close();
         std::fs::write(h.paths.db(), "not a database, but long enough to look at".repeat(50)).unwrap();
         assert!(h.answer("d\nd\ny\n").0.unwrap());
         assert_eq!(h.there(), [false; 3]);

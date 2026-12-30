@@ -94,6 +94,13 @@ impl Store {
         Ok(self.reader.acquire().await?)
     }
 
+    /// Closes the database and waits until its files are let go of. Dropping the store closes it a
+    /// moment later, and until then Windows doesn't let anyone delete them.
+    pub async fn close(self) {
+        self.reader.close().await;
+        self.writer.close().await;
+    }
+
     /// Re-reads the foreign-key map (after a migration or in tests that add tables).
     #[doc(hidden)]
     pub async fn reload_refs(&mut self) -> StoreResult<()> {

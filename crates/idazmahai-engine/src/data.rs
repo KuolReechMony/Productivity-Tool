@@ -29,6 +29,11 @@ impl Db {
         Ok(Self { rt, store, path: path.to_path_buf() })
     }
 
+    /// Closes the database, and returns once its files can be deleted.
+    pub fn close(self) {
+        self.rt.block_on(self.store.close());
+    }
+
     /// The database file.
     pub fn path(&self) -> &std::path::Path {
         &self.path
